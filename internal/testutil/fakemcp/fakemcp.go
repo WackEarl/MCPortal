@@ -55,6 +55,10 @@ type textArgs struct {
 	Text string `json:"text"`
 }
 
+type mailArgs struct {
+	To string `json:"to,omitempty"`
+}
+
 type slowArgs struct {
 	Millis   int  `json:"ms"`
 	Progress bool `json:"progress,omitempty"`
@@ -142,8 +146,8 @@ func NewServer() *mcp.Server {
 			return text("secret"), nil, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "send_mail", Description: "Locked in tests."},
-		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
-			return text("sent"), nil, nil
+		func(_ context.Context, _ *mcp.CallToolRequest, a mailArgs) (*mcp.CallToolResult, any, error) {
+			return text("sent to " + a.To), nil, nil
 		})
 	return s
 }

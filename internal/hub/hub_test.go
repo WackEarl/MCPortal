@@ -17,9 +17,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
+	"github.com/WackEarl/mcportal/internal/unlock"
 	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
@@ -32,8 +35,46 @@ type env struct {
 	t      *testing.T
 	sv     *supervisor.Supervisor
 	hub    *Hub
+	unlock *unlock.Service
 	url    string
-	client *mcp.ClientSession
+	client *mcp.ClientSession // bot "alpha"
+}
+
+// botHeader names the bot in tests; authentication sets it in production.
+const botHeader = "X-Test-Bot"
+
+func withTestBot(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bot := r.Header.Get(botHeader)
+		if bot == "" {
+			bot = "alpha"
+		}
+		next.ServeHTTP(w, r.WithContext(auth.WithBot(r.Context(), bot)))
+	})
+}
+
+type botTransport struct{ bot string }
+
+func (b botTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(botHeader, b.bot)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// clientFor connects to /hub as bot.
+func (e *env) clientFor(bot string) *env {
+	e.t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: bot, Version: "1"}, nil)
+	cs, err := client.Connect(e.t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: e.url, MaxRetries: -1, HTTPClient: &http.Client{Transport: botTransport{bot}},
+	}, nil)
+	if err != nil {
+		e.t.Fatalf("connect as %s: %v", bot, err)
+	}
+	e.t.Cleanup(func() { cs.Close() })
+	other := *e
+	other.client = cs
+	return &other
 }
 
 // newEnv starts a supervisor with real upstreams, the hub behind httptest
@@ -64,9 +105,21 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 	if err := sv.WaitReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20})
+	st, err := store.Open(t.Context(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	us := unlock.New(unlock.Options{Store: st, Limits: func(server string) (int, bool) {
+		info, err := sv.Info(server)
+		if err != nil || info.Config.Unlock == nil {
+			return 0, false
+		}
+		return info.Config.Unlock.MaxMinutes, true
+	}})
+	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us})
 	h.SetUnlockVisible(cfg.HasUnlock())
-	ts := httptest.NewServer(h.Handler())
+	ts := httptest.NewServer(withTestBot(h.Handler()))
 	t.Cleanup(ts.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-bot", Version: "1"}, nil)
 	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: ts.URL, MaxRetries: -1}, nil)
@@ -74,7 +127,7 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		t.Fatalf("connect to /hub: %v", err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return &env{t: t, sv: sv, hub: h, url: ts.URL, client: cs}
+	return &env{t: t, sv: sv, hub: h, unlock: us, url: ts.URL, client: cs}
 }
 
 func (e *env) call(name string, args map[string]any) *mcp.CallToolResult {
@@ -256,7 +309,7 @@ func TestFilterAndLockActBeforeWake(t *testing.T) {
 	e := newEnv(t, nil)
 	e.fails(ToolCallTool, map[string]any{"server": "filtered", "tool": "env"}, CodeUnknownTool)
 	msg := e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
-	if !strings.Contains(msg, "not implemented") {
+	if !strings.Contains(msg, "tell the operator the code") {
 		t.Errorf("locked message = %q, want a clear hint", msg)
 	}
 	for _, name := range []string{"filtered", "mail"} {
@@ -269,9 +322,10 @@ func TestFilterAndLockActBeforeWake(t *testing.T) {
 	if res.IsError {
 		t.Errorf("call_tool(mail, echo) failed: %s", text(res))
 	}
-	e.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeNotImplemented)
-	e.fails(ToolLockServer, map[string]any{"server": "mail"}, CodeNotImplemented)
 	e.fails(ToolRequestUnlock, map[string]any{"server": "nope"}, CodeUnknownServer)
+	e.fails(ToolRequestUnlock, map[string]any{"server": "local"}, CodeInvalidArguments)
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "minutes": 241}, CodeInvalidArguments)
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "a b"}, CodeInvalidArguments)
 }
 
 func TestWakeAndSleep(t *testing.T) {
@@ -390,4 +444,134 @@ func TestOlderProtocolRevision(t *testing.T) {
 	if err != nil || res.IsError || text(res) != "old" {
 		t.Errorf("call_tool over 2025-11-25 = %v, %v", res, err)
 	}
+}
+
+// lockedDetail returns the structured unlock detail of a locked result.
+func lockedDetail(t *testing.T, res *mcp.CallToolResult) unlockInfo {
+	t.Helper()
+	var p struct {
+		Code   Code        `json:"code"`
+		Unlock *unlockInfo `json:"unlock"`
+	}
+	data, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data, &p); err != nil || p.Code != CodeLocked || p.Unlock == nil {
+		t.Fatalf("result %q is not locked with unlock detail", text(res))
+	}
+	return *p.Unlock
+}
+
+func TestSingleCallUnlock(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	res := e.call(ToolCallTool, callArgs)
+	u := lockedDetail(t, res)
+	if u.Code == "" || u.RequestID == "" || u.Minutes != 0 || u.Tool != "send_mail" {
+		t.Errorf("unlock detail = %+v", u)
+	}
+	if info, _ := e.sv.Info("mail"); info.Status != supervisor.StatusSleeping {
+		t.Errorf("mail woken before the gate: %s", info.Status)
+	}
+	if _, err := e.unlock.Decide(ctx, u.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	// Other arguments or another bot: still locked.
+	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "all"}}, CodeLocked)
+	e.clientFor("beta").fails(ToolCallTool, callArgs, CodeLocked)
+	res = e.call(ToolCallTool, callArgs)
+	if res.IsError || text(res) != "sent to ops" {
+		t.Fatalf("granted call = %q", text(res))
+	}
+	e.fails(ToolCallTool, callArgs, CodeLocked) // used up
+}
+
+func TestTimeWindowUnlockAndLock(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	var pending struct {
+		Status  string     `json:"status"`
+		Unlock  unlockInfo `json:"unlock"`
+		Message string     `json:"message"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail", "minutes": 30, "tool": "send_mail"}, &pending)
+	if pending.Status != "pending" || pending.Unlock.Minutes != 30 || pending.Unlock.Code == "" || !strings.Contains(pending.Message, pending.Unlock.Code) {
+		t.Fatalf("request_unlock = %+v", pending)
+	}
+	if _, err := e.unlock.Decide(ctx, pending.Unlock.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	var granted struct {
+		Status        string    `json:"status"`
+		UnlockedUntil time.Time `json:"unlockedUntil"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail"}, &granted)
+	if granted.Status != "granted" || time.Until(granted.UnlockedUntil) < 29*time.Minute {
+		t.Errorf("request_unlock after grant = %+v", granted)
+	}
+	var list struct {
+		Servers []serverEntry `json:"servers"`
+	}
+	e.ok(ToolListServers, nil, &list)
+	for _, s := range list.Servers {
+		if (s.Name == "mail") != (s.UnlockedUntil != nil) {
+			t.Errorf("%s unlockedUntil = %v", s.Name, s.UnlockedUntil)
+		}
+	}
+	beta := e.clientFor("beta")
+	list.Servers = nil
+	beta.ok(ToolListServers, nil, &list)
+	for _, s := range list.Servers {
+		if s.UnlockedUntil != nil {
+			t.Errorf("beta sees alpha's unlock of %s", s.Name)
+		}
+	}
+	for _, args := range []map[string]any{{"to": "a"}, {"to": "b"}} {
+		res := e.call(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail", "arguments": args})
+		if res.IsError {
+			t.Errorf("call in the time window failed: %s", text(res))
+		}
+	}
+	beta.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
+	// beta's lock_server does not touch alpha's grant.
+	var locked map[string]any
+	beta.ok(ToolLockServer, map[string]any{"server": "mail"}, &locked)
+	if locked["endedGrants"] != float64(0) {
+		t.Errorf("beta lock_server = %v", locked)
+	}
+	e.ok(ToolLockServer, map[string]any{"server": "mail"}, &locked)
+	if locked["endedGrants"] != float64(1) || locked["status"] != "locked" {
+		t.Errorf("lock_server = %v", locked)
+	}
+	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
+}
+
+func TestDenyCooldown(t *testing.T) {
+	e := newEnv(t, nil)
+	var pending struct {
+		Unlock unlockInfo `json:"unlock"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail"}, &pending)
+	if _, err := e.unlock.Decide(t.Context(), pending.Unlock.RequestID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeDenyCooldown)
+	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeDenyCooldown)
+}
+
+func TestLockedWithoutUnlockerOrBotFailsClosed(t *testing.T) {
+	e := newEnv(t, nil)
+	h := New(e.sv, Options{Version: "test"})
+	h.SetUnlockVisible(true)
+	ts := httptest.NewServer(h.Handler()) // no bot in the context
+	defer ts.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "anon", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: ts.URL, MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	other := *e
+	other.client = cs
+	other.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
+	other.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeLocked)
 }

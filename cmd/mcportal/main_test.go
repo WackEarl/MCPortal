@@ -21,7 +21,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/approk"
+	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/testutil/approkfake"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 // TestMain lets the test binary act as the mcportal binary, so that serve
@@ -278,5 +282,135 @@ func TestShutdownWithRunningCall(t *testing.T) {
 	case <-callDone:
 	case <-time.After(5 * time.Second):
 		t.Error("the running call did not end with the server")
+	}
+}
+
+func TestUnlockCLI(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "unlock": {"maxMinutes": 30}}}}`)
+	data := filepath.Join(t.TempDir(), "data")
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": data}[k]
+	}
+	db, err := store.Open(t.Context(), data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := unlock.New(unlock.Options{Store: db, Limits: func(string) (int, bool) { return 30, true }})
+	st, err := svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	id := st.Request.ID
+
+	cli := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(t.Context(), args, &out, &errOut, getenv)
+		return code, out.String(), errOut.String()
+	}
+	if code, out, _ := cli("unlock", "list"); code != 0 || !strings.Contains(out, id) || !strings.Contains(out, st.Request.Code) {
+		t.Errorf("unlock list = %d, %q", code, out)
+	}
+	if code, out, errOut := cli("unlock", "grant", id, "--minutes", "90"); code != 0 || !strings.HasPrefix(out, "granted: alpha on mail") {
+		t.Errorf("unlock grant = %d, %q, %q", code, out, errOut)
+	}
+	if code, _, errOut := cli("unlock", "deny", id); code != 1 || !strings.Contains(errOut, "not pending") {
+		t.Errorf("second decision = %d, %q", code, errOut)
+	}
+	if code, _, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--minutes", "31"); code != 1 {
+		t.Errorf("grant over maxMinutes = %d, want 1", code)
+	}
+	if code, _, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--minutes", "10"); code != 0 {
+		t.Errorf("grant in advance = %d", code)
+	}
+	if code, out, _ := cli("unlock", "list"); code != 0 || strings.Count(out, "window") != 2 {
+		t.Errorf("unlock list with grants = %q", out)
+	}
+	if code, out, _ := cli("unlock", "revoke", "--server", "mail", "--bot", "alpha"); code != 0 || out != "revoked 1 grants\n" {
+		t.Errorf("revoke = %d, %q", code, out)
+	}
+	if code, out, _ := cli("audit", "--limit", "10"); code != 0 || !strings.Contains(out, "granted_via_cli") || !strings.Contains(out, "grant_revoked") {
+		t.Errorf("audit = %d, %q", code, out)
+	}
+	if code, _, _ := cli("unlock", "grant", "no-such-id"); code != 1 {
+		t.Errorf("grant unknown = %d", code)
+	}
+	for _, args := range [][]string{{"unlock"}, {"unlock", "bogus"}, {"unlock", "grant"}, {"unlock", "list", "x", "y"}} {
+		if code, _, _ := cli(args...); code != 2 {
+			t.Errorf("%v = %d, want 2", args, code)
+		}
+	}
+}
+
+// TestUnlockThroughApprok runs serve as a real process against the
+// in-process approk fake: a locked call creates a run with only the five
+// parameters, approk's signed callback leads to a read-back, and the
+// repeated call passes exactly once.
+func TestUnlockThroughApprok(t *testing.T) {
+	fake := approkfake.New(approk.DefaultAction)
+	defer fake.Close()
+	exe, args := fakemcp.StdioCommand()
+	cfgJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"mail": map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv(), "unlock": map[string]any{"tools": []string{"send_*"}}},
+	}})
+	_, base, _ := startServe(t, writeConfig(t, string(cfgJSON)),
+		"MCPORTAL_APPROK_URL="+fake.URL, "MCPORTAL_APPROK_TOKEN="+approkfake.Token, "MCPORTAL_APPROK_CALLBACK_SECRET=whsec_cli")
+	fake.Callback, fake.Secret = base+"/approk/callback", "whsec_cli"
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/hub", MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "private-recipient"}}
+	callMail := func() *mcp.CallToolResult {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: callArgs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := callMail()
+	var locked struct {
+		Code   string `json:"code"`
+		Unlock struct {
+			Code        string `json:"code"`
+			ApprovalURL string `json:"approvalUrl"`
+		} `json:"unlock"`
+	}
+	data, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data, &locked); err != nil || !res.IsError || locked.Code != "locked" || locked.Unlock.ApprovalURL == "" {
+		t.Fatalf("locked call = %s", data)
+	}
+	runs := fake.Runs()
+	if len(runs) != 1 || runs[0].Params["code"] != locked.Unlock.Code || runs[0].Params["bot"] != "anonymous" || runs[0].Params["minutes"] != "0" {
+		t.Fatalf("approk runs = %+v", runs)
+	}
+	for _, b := range fake.Bodies() {
+		if bytes.Contains(b, []byte("private-recipient")) {
+			t.Fatalf("arguments sent to approk: %s", b)
+		}
+	}
+	fake.SetState(runs[0].ID, "succeeded")
+	if status, _, err := fake.Notify(t.Context(), runs[0].ID, "run_finished"); err != nil || status != http.StatusOK {
+		t.Fatalf("callback = %d, %v", status, err)
+	}
+	if res := callMail(); res.IsError {
+		t.Fatalf("call after approval failed: %+v", res.Content)
+	}
+	if res := callMail(); !res.IsError {
+		t.Error("single-call grant used twice")
+	}
+	// A forged callback is refused without a reason.
+	resp, err := http.Post(base+"/approk/callback", "application/json", strings.NewReader(`{"delivery_id":"x","run_id":"y"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unsigned callback = %d, want 401", resp.StatusCode)
 	}
 }

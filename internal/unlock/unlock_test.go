@@ -1,0 +1,415 @@
+package unlock
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/store"
+)
+
+// fakeApprover records requests and answers Reconcile from a table.
+type fakeApprover struct {
+	mu       sync.Mutex
+	requests []ApprovalRequest
+	outcomes map[string]Outcome
+	fail     error
+	n        int
+}
+
+func (f *fakeApprover) Request(_ context.Context, r ApprovalRequest) (RunRef, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return RunRef{}, f.fail
+	}
+	f.n++
+	f.requests = append(f.requests, r)
+	return RunRef{ID: "run-" + strconv.Itoa(f.n), ApprovalURL: "https://approve.example/" + strconv.Itoa(f.n)}, nil
+}
+
+func (f *fakeApprover) Reconcile(_ context.Context, run RunRef) (Outcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return Outcome{}, f.fail
+	}
+	return f.outcomes[run.ID], nil
+}
+
+func (f *fakeApprover) set(runID string, o Outcome) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outcomes[runID] = o
+}
+
+func (f *fakeApprover) last() ApprovalRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[len(f.requests)-1]
+}
+
+type env struct {
+	svc   *Service
+	st    *store.Store
+	clk   *clock.Fake
+	appr  *fakeApprover
+	ended chan string
+}
+
+func newEnv(t *testing.T, withApprover bool) *env {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e := &env{st: st, clk: clk, appr: &fakeApprover{outcomes: map[string]Outcome{}}, ended: make(chan string, 10)}
+	opts := Options{
+		Store: st, Clock: clk,
+		Limits: func(server string) (int, bool) {
+			switch server {
+			case "mail":
+				return 30, true
+			case "once-only":
+				return 0, true
+			}
+			return 0, false
+		},
+		OnGrantsEnded: func(_ context.Context, server string) { e.ended <- server },
+	}
+	if withApprover {
+		opts.Approver = e.appr
+	}
+	e.svc = New(opts)
+	return e
+}
+
+func call(bot, tool, args string) Call {
+	return Call{Bot: bot, Server: "mail", Tool: tool, Args: json.RawMessage(args)}
+}
+
+func lockedErr(t *testing.T, err error) *LockedError {
+	t.Helper()
+	le, ok := errors.AsType[*LockedError](err)
+	if !ok {
+		t.Fatalf("error = %v, want *LockedError", err)
+	}
+	return le
+}
+
+func TestGateCreatesSingleCallRequestAndConsumesGrantOnce(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"to": "x", "n": 1}`)))
+	r := le.Request
+	if r.Minutes != 0 || r.Tool != "send" || r.ArgHash == "" || le.Other || r.Code == "" {
+		t.Errorf("request = %+v, other %v", r, le.Other)
+	}
+	// Same call again (keys reordered): the same open request.
+	if le2 := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"n":1,"to":"x"}`))); le2.Request.ID != r.ID || le2.Other {
+		t.Errorf("repeated call: request %s other %v, want %s", le2.Request.ID, le2.Other, r.ID)
+	}
+	// Another call while one request is open: reported as another call.
+	if le3 := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"to": "y"}`))); le3.Request.ID != r.ID || !le3.Other {
+		t.Errorf("other call: request %s other %v", le3.Request.ID, le3.Other)
+	}
+	if _, err := e.svc.Decide(ctx, r.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	// The grant is bound to bot, tool and arguments.
+	if err := e.svc.Gate(ctx, call("beta", "send", `{"to": "x", "n": 1}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("other bot: %v, want locked", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{"to": "x", "n": 2}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("other arguments: %v, want locked", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{"to": "x", "n": 1}`)); err != nil {
+		t.Errorf("granted call: %v, want nil", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{"to": "x", "n": 1}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("second use of a single-call grant: %v, want locked", err)
+	}
+}
+
+func TestTimeWindowGrantCoversAllToolsUntilExpiry(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	minutes := 20
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send", Minutes: &minutes})
+	if err != nil || st.Granted || st.Request.Minutes != 20 || st.Request.State != store.StatePending {
+		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
+	}
+	if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"send", "delete"} {
+		if err := e.svc.Gate(ctx, call("alpha", tool, `{}`)); err != nil {
+			t.Errorf("Gate(%s) = %v, want nil", tool, err)
+		}
+	}
+	again, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	if err != nil || !again.Granted || !again.UnlockedUntil.Equal(e.clk.Now().Add(20*time.Minute)) {
+		t.Errorf("RequestUnlock(granted) = %+v, %v", again, err)
+	}
+	e.clk.Advance(20 * time.Minute)
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(after expiry) = %v, want locked", err)
+	}
+}
+
+func TestRequestUnlockLimits(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	big, zero := 500, 0
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Minutes: &big})
+	if err != nil || !st.Capped || st.Request.Minutes != 30 {
+		t.Errorf("RequestUnlock(500 min) = %+v, %v; want capped to 30", st, err)
+	}
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "mail", Minutes: &zero}); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("RequestUnlock(0 min) = %v, want ErrNotAllowed", err)
+	}
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "once-only"}); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("RequestUnlock(maxMinutes 0) = %v, want ErrNotAllowed", err)
+	}
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "open"}); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("RequestUnlock(not locked) = %v, want ErrNotAllowed", err)
+	}
+	// Default duration: 60, capped to maxMinutes 30.
+	if st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "gamma", Server: "mail"}); err != nil || st.Request.Minutes != 30 {
+		t.Errorf("RequestUnlock(default) minutes = %d, %v", st.Request.Minutes, err)
+	}
+	// The operator's choice is capped as well.
+	r := st.Request
+	more := 120
+	if _, err := e.svc.Decide(ctx, r.ID, true, &more, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); !until.Equal(e.clk.Now().Add(30 * time.Minute)) {
+		t.Errorf("unlocked until %v, want capped to 30 min", until)
+	}
+}
+
+func TestDenialCooldown(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Decide(ctx, st.Request.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"}); !errors.Is(err, ErrDenied) {
+		t.Errorf("RequestUnlock(after denial) = %v, want ErrDenied", err)
+	}
+	err = e.svc.Gate(ctx, call("alpha", "send", `{}`))
+	ce, ok := errors.AsType[*CooldownError](err)
+	if !ok || !ce.Until.Equal(e.clk.Now().Add(2*time.Minute)) {
+		t.Errorf("Gate(after denial) = %v, want cooldown until +2 min", err)
+	}
+	if err := e.svc.Gate(ctx, call("beta", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("other bot during cooldown: %v, want locked", err)
+	}
+	e.clk.Advance(2 * time.Minute)
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(after cooldown) = %v, want locked", err)
+	}
+}
+
+func TestLockEndsOwnGrantsOnly(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	for _, bot := range []string{"alpha", "beta"} {
+		if _, err := e.svc.GrantInAdvance(ctx, bot, "mail", 10, "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := e.svc.Lock(ctx, "alpha", "mail"); err != nil || n != 1 {
+		t.Errorf("Lock() = %d, %v", n, err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("alpha after lock: %v", err)
+	}
+	if err := e.svc.Gate(ctx, call("beta", "send", `{}`)); err != nil {
+		t.Errorf("beta after alpha's lock: %v", err)
+	}
+	if n, _ := e.svc.Lock(ctx, "alpha", "mail"); n != 0 {
+		t.Errorf("second Lock() = %d", n)
+	}
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 31, "operator"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("GrantInAdvance(over max) = %v", err)
+	}
+}
+
+func TestApprovalBinding(t *testing.T) {
+	type tamper func(o *Outcome, r store.UnlockRequest)
+	cases := []struct {
+		name      string
+		decision  Decision
+		tamper    tamper
+		wantState string
+	}{
+		{"approved", Approved, nil, store.StateGranted},
+		{"undecided", Undecided, nil, store.StatePending},
+		{"rejected", Rejected, nil, store.StateDenied},
+		{"ended", Ended, nil, store.StateExpired},
+		{"other code", Approved, func(o *Outcome, _ store.UnlockRequest) { o.Params["code"] = "ZZZZZZ" }, store.StateExpired},
+		{"other minutes", Approved, func(o *Outcome, _ store.UnlockRequest) { o.Params["minutes"] = "240" }, store.StateExpired},
+		{"other bot", Approved, func(o *Outcome, _ store.UnlockRequest) { o.Params["bot"] = "beta" }, store.StateExpired},
+		{"missing params", Approved, func(o *Outcome, _ store.UnlockRequest) { o.Params = nil }, store.StateExpired},
+		{"older run", Approved, func(o *Outcome, r store.UnlockRequest) { o.CreatedAt = r.CreatedAt.Add(-2 * time.Minute) }, store.StateExpired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, true)
+			ctx := t.Context()
+			st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
+			if err != nil || st.Request.RunID == "" || st.Request.ApprovalURL == "" {
+				t.Fatalf("RequestUnlock() = %+v, %v", st, err)
+			}
+			sent := e.appr.last()
+			if sent.Code != st.Request.Code || sent.Bot != "alpha" || sent.Server != "mail" || sent.Tool != "send" || sent.Minutes != 30 {
+				t.Errorf("approval request = %+v", sent)
+			}
+			r := st.Request
+			o := Outcome{Decision: tc.decision, CreatedAt: r.CreatedAt, Params: map[string]string{
+				"server": "mail", "minutes": "30", "tool": "send", "code": r.Code, "bot": "alpha",
+			}}
+			if tc.tamper != nil {
+				tc.tamper(&o, r)
+			}
+			e.appr.set(r.RunID, o)
+			if err := e.svc.ReconcileRun(ctx, r.RunID); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := e.st.GetRequest(ctx, r.ID)
+			if got.State != tc.wantState {
+				t.Errorf("state = %q, want %q", got.State, tc.wantState)
+			}
+			_, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+			if granted != (tc.wantState == store.StateGranted) {
+				t.Errorf("granted = %v", granted)
+			}
+			if tc.wantState == store.StatePending {
+				return
+			}
+			// A decided run is never applied twice.
+			e.appr.set(r.RunID, Outcome{Decision: Rejected})
+			if err := e.svc.ReconcileRun(ctx, r.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := e.st.GetRequest(ctx, r.ID); again.State != got.State {
+				t.Errorf("second reconcile changed %q to %q", got.State, again.State)
+			}
+		})
+	}
+}
+
+func TestReconcileUnknownRunIsIgnored(t *testing.T) {
+	e := newEnv(t, true)
+	if err := e.svc.ReconcileRun(t.Context(), "no-such-run"); err != nil {
+		t.Errorf("ReconcileRun(unknown) = %v, want nil", err)
+	}
+}
+
+func TestApproverUnavailableFailsClosedAndRetries(t *testing.T) {
+	e := newEnv(t, true)
+	ctx := t.Context()
+	e.appr.fail = errors.New("connection refused")
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`)))
+	if le.ApprovalError == "" || le.Request.RunID != "" {
+		t.Errorf("LockedError = %+v, want an approval error and no run", le)
+	}
+	e.appr.fail = nil
+	le = lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`)))
+	if le.ApprovalError != "" || le.Request.RunID == "" {
+		t.Errorf("retry: LockedError = %+v, want a run", le)
+	}
+	// Submitted once only.
+	if le = lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`))); le.Request.RunID != "run-1" || len(e.appr.requests) != 1 {
+		t.Errorf("third call: run %q, %d submissions", le.Request.RunID, len(e.appr.requests))
+	}
+}
+
+func TestRunPollsSweepsAndStopsWithContext(t *testing.T) {
+	e := newEnv(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Run(ctx) }()
+
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := st.Request
+	e.appr.set(r.RunID, Outcome{Decision: Approved, CreatedAt: r.CreatedAt, Params: map[string]string{
+		"server": "mail", "minutes": "30", "tool": "send", "code": r.Code, "bot": "alpha",
+	}})
+	tick := func() {
+		t.Helper()
+		if !e.clk.WaitForTimers(1, 5*time.Second) {
+			t.Fatal("sweeper timer not armed")
+		}
+		e.clk.Advance(5 * time.Second)
+	}
+	// Without any callback, polling grants.
+	tick()
+	waitFor(t, func() bool { _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); return ok })
+	// Expiry: the sweeper reports the server whose last grant ended.
+	e.clk.Advance(30 * time.Minute)
+	select {
+	case server := <-e.ended:
+		if server != "mail" {
+			t.Errorf("ended server = %q", server)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnGrantsEnded not called after expiry")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Run() = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop after cancel")
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPendingRequestExpires(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(10 * time.Minute)
+	if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); !errors.Is(err, store.ErrNotPending) {
+		t.Errorf("Decide(expired) = %v, want ErrNotPending", err)
+	}
+	var wg sync.WaitGroup
+	e.svc.tick(ctx, &wg)
+	wg.Wait()
+	if r, _ := e.st.GetRequest(ctx, st.Request.ID); r.State != store.StateExpired {
+		t.Errorf("state = %q, want expired", r.State)
+	}
+}

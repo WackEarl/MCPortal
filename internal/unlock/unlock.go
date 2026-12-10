@@ -1,0 +1,500 @@
+// Package unlock implements locked servers: unlock requests with codes,
+// time-window and single-call grants, the gate before every forward, the
+// sweeper and the binding of approvals from an approval service (approk).
+package unlock
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/store"
+)
+
+// Sentinel errors.
+var (
+	// ErrLocked: the call needs an unlock; see *LockedError.
+	ErrLocked = errors.New("locked")
+	// ErrDenied: the operator denied a request recently; see *CooldownError.
+	ErrDenied = errors.New("unlock denied recently")
+	// ErrNotAllowed: the request cannot be made this way.
+	ErrNotAllowed = errors.New("unlock not allowed")
+)
+
+// LockedError reports a locked call and the pending request that unlocks it.
+type LockedError struct {
+	Request store.UnlockRequest
+	// Other is set when the pending request of the bot for this server is
+	// for another call (only one request per bot and server is open).
+	Other bool
+	// ApprovalError is set when the approval service could not be asked.
+	ApprovalError string
+}
+
+func (e *LockedError) Error() string { return "locked, unlock request " + e.Request.ID + " is pending" }
+
+// Unwrap makes errors.Is(err, ErrLocked) work.
+func (e *LockedError) Unwrap() error { return ErrLocked }
+
+// CooldownError reports a recent denial.
+type CooldownError struct{ Until time.Time }
+
+func (e *CooldownError) Error() string {
+	return "unlock denied, cooldown until " + e.Until.UTC().Format(time.RFC3339)
+}
+
+// Unwrap makes errors.Is(err, ErrDenied) work.
+func (e *CooldownError) Unwrap() error { return ErrDenied }
+
+// ApprovalRequest is what an approval service learns about a request:
+// server, tool, duration, code and bot name, never arguments.
+type ApprovalRequest struct {
+	RequestID string
+	Server    string
+	Tool      string
+	Minutes   int
+	Code      string
+	Bot       string
+}
+
+// RunRef identifies a request at the approval service.
+type RunRef struct {
+	ID          string
+	ApprovalURL string
+}
+
+// Decision of the approval service about a run.
+type Decision int
+
+// Decisions.
+const (
+	Undecided Decision = iota // still waiting or running
+	Approved                  // approved and finished successfully
+	Rejected                  // denied by a person
+	Ended                     // ended without approval (expired, cancelled, failed)
+)
+
+// Outcome is the state of a run as reported by the approval service.
+type Outcome struct {
+	Decision Decision
+	// Params are the parameters the run was approved with.
+	Params map[string]string
+	// CreatedAt is when the run was created at the approval service.
+	CreatedAt time.Time
+	// Detail names the state for logs and the audit.
+	Detail string
+}
+
+// Approver is an approval service such as approk. Implementations must be
+// safe for concurrent use.
+type Approver interface {
+	Request(ctx context.Context, req ApprovalRequest) (RunRef, error)
+	Reconcile(ctx context.Context, run RunRef) (Outcome, error)
+}
+
+// Limits returns the current unlock settings of a server: whether it is
+// locked and its maxMinutes.
+type Limits func(server string) (maxMinutes int, locked bool)
+
+// Options configure a Service.
+type Options struct {
+	Store  *store.Store
+	Clock  clock.Clock
+	Logger *slog.Logger
+	// Approver is optional; without it requests are decided through the CLI.
+	Approver Approver
+	Limits   Limits
+	// OnGrantsEnded is called (in its own goroutine) when the last grant of
+	// a server expired, so that the server can be put to sleep.
+	OnGrantsEnded func(ctx context.Context, server string)
+
+	RequestTTL      time.Duration // 10 min, validity of a pending request
+	OnceTTL         time.Duration // 10 min, validity of a single-call grant
+	Cooldown        time.Duration // 2 min after a denial
+	SweepInterval   time.Duration // 5 s, sweeper and approval polling
+	DefaultMinutes  int           // 60, duration if the bot names none (capped)
+	ApproverTimeout time.Duration // 15 s per call to the approval service
+	// ClockSkew tolerates a clock difference to the approval service when
+	// checking that a run was created after its request. Default 1 min.
+	ClockSkew time.Duration
+}
+
+func (o *Options) defaults() {
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Limits == nil {
+		o.Limits = func(string) (int, bool) { return 0, false }
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.RequestTTL, 10*time.Minute)
+	def(&o.OnceTTL, 10*time.Minute)
+	def(&o.Cooldown, 2*time.Minute)
+	def(&o.SweepInterval, 5*time.Second)
+	def(&o.ApproverTimeout, 15*time.Second)
+	def(&o.ClockSkew, time.Minute)
+	if o.DefaultMinutes <= 0 {
+		o.DefaultMinutes = 60
+	}
+}
+
+// Service decides whether calls to locked servers may pass. It keeps no
+// state in memory: every check reads the store, so CLI changes act at once.
+type Service struct {
+	opts Options
+	log  *slog.Logger
+}
+
+// New returns a Service.
+func New(opts Options) *Service {
+	opts.defaults()
+	return &Service{opts: opts, log: opts.Logger}
+}
+
+// Call is a call to a locked tool.
+type Call struct {
+	Bot    string
+	Server string
+	Tool   string
+	Args   json.RawMessage
+}
+
+// Gate lets a call to a locked tool pass (nil) if the bot holds a
+// time-window grant for the server or a single-call grant for exactly this
+// tool and these arguments, which is then used up. Otherwise it returns a
+// *CooldownError after a recent denial or a *LockedError with the pending
+// request, creating a single-call request for this call if none is open.
+func (s *Service) Gate(ctx context.Context, c Call) error {
+	_, window, err := s.opts.Store.WindowUntil(ctx, c.Bot, c.Server)
+	if err != nil {
+		return err
+	}
+	if window {
+		s.audit(ctx, store.AuditEntry{Actor: c.Bot, Event: "grant_used", Bot: c.Bot, Server: c.Server, Tool: c.Tool, Detail: "kind=window"})
+		return nil
+	}
+	hash, err := ArgHash(c.Args)
+	if err != nil {
+		return err
+	}
+	used, err := s.opts.Store.ConsumeOnce(ctx, c.Bot, c.Server, c.Tool, hash)
+	if err != nil || used {
+		return err
+	}
+	if err := s.cooldown(ctx, c.Bot, c.Server); err != nil {
+		return err
+	}
+	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
+		ID: newID(), Code: newCode(), Bot: c.Bot, Server: c.Server, Tool: c.Tool, ArgHash: hash, Minutes: 0,
+		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL),
+	})
+	if err != nil {
+		return err
+	}
+	le := &LockedError{Request: r, Other: r.Minutes != 0 || r.Tool != c.Tool || r.ArgHash != hash}
+	le.Request, le.ApprovalError = s.submit(ctx, r, created)
+	return le
+}
+
+func (s *Service) cooldown(ctx context.Context, bot, server string) error {
+	at, ok, err := s.opts.Store.LastDenial(ctx, bot, server)
+	if err != nil {
+		return err
+	}
+	if until := at.Add(s.opts.Cooldown); ok && s.opts.Clock.Now().Before(until) {
+		return &CooldownError{Until: until}
+	}
+	return nil
+}
+
+// submit asks the approval service about a new request, or again about an
+// open one whose submission failed before. The call gets its own timeout
+// and is not cancelled with the bot's request: a half-submitted request
+// would leave an approval behind that MCPortal does not know about.
+func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created bool) (store.UnlockRequest, string) {
+	if s.opts.Approver == nil || (!created && r.RunID != "") {
+		return r, ""
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opts.ApproverTimeout)
+	defer cancel()
+	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
+		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
+	})
+	if err != nil {
+		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
+		return r, "the approval service could not be asked; the operator can still approve the request directly"
+	}
+	if err := s.opts.Store.SetRun(actx, r.ID, run.ID, run.ApprovalURL); err != nil {
+		s.log.Error("recording the approval run failed", "request", r.ID, "error", err.Error())
+		return r, "the approval request could not be recorded; the operator can still approve the request directly"
+	}
+	r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	return r, ""
+}
+
+// Ask is a bot's request_unlock.
+type Ask struct {
+	Bot    string
+	Server string
+	Tool   string // optional, shown to the operator
+	// Minutes is the wished duration; nil means the default (60, capped).
+	Minutes *int
+}
+
+// Status answers request_unlock.
+type Status struct {
+	// Granted is set when the bot already holds a time-window grant.
+	Granted       bool
+	UnlockedUntil time.Time
+	Request       store.UnlockRequest
+	Capped        bool // the wished duration was capped to maxMinutes
+	ApprovalError string
+}
+
+// RequestUnlock returns the bot's active grant for the server or the
+// pending request for it, creating one if none is open.
+func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
+	maxMinutes, locked := s.opts.Limits(a.Server)
+	if !locked {
+		return Status{}, fmt.Errorf("%w: server %q is not locked", ErrNotAllowed, a.Server)
+	}
+	minutes := min(s.opts.DefaultMinutes, maxMinutes)
+	if a.Minutes != nil {
+		minutes = *a.Minutes
+	}
+	var st Status
+	if minutes > maxMinutes {
+		s.log.Info("unlock duration capped", "bot", a.Bot, "server", a.Server, "wished", minutes, "maxMinutes", maxMinutes)
+		minutes, st.Capped = maxMinutes, true
+	}
+	if minutes <= 0 {
+		return Status{}, fmt.Errorf("%w: single-call unlocks are requested by calling the tool itself", ErrNotAllowed)
+	}
+	until, ok, err := s.opts.Store.WindowUntil(ctx, a.Bot, a.Server)
+	if err != nil {
+		return Status{}, err
+	}
+	if ok {
+		return Status{Granted: true, UnlockedUntil: until}, nil
+	}
+	if err := s.cooldown(ctx, a.Bot, a.Server); err != nil {
+		return Status{}, err
+	}
+	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
+		ID: newID(), Code: newCode(), Bot: a.Bot, Server: a.Server, Tool: a.Tool, Minutes: minutes,
+		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL),
+	})
+	if err != nil {
+		return Status{}, err
+	}
+	st.Request, st.ApprovalError = s.submit(ctx, r, created)
+	return st, nil
+}
+
+// Lock ends the bot's grants for server. It never unlocks anything.
+func (s *Service) Lock(ctx context.Context, bot, server string) (int, error) {
+	return s.opts.Store.RevokeGrants(ctx, bot, server, bot)
+}
+
+// UnlockedUntil returns the end of the bot's time-window grant for server.
+func (s *Service) UnlockedUntil(ctx context.Context, bot, server string) (time.Time, bool, error) {
+	return s.opts.Store.WindowUntil(ctx, bot, server)
+}
+
+// Decide grants or denies a pending request from the operator (CLI or
+// password page). minutes overrides the requested duration of a
+// time-window request (capped to maxMinutes); nil keeps it.
+func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error) {
+	r, err := s.opts.Store.GetRequest(ctx, requestID)
+	if err != nil {
+		return r, err
+	}
+	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
+	if grant {
+		d.Duration, d.Detail = s.duration(r, minutes)
+	}
+	return s.opts.Store.Decide(ctx, d)
+}
+
+// duration returns the grant duration for r, capped to the server's
+// current maxMinutes.
+func (s *Service) duration(r store.UnlockRequest, override *int) (time.Duration, string) {
+	if r.Minutes == 0 {
+		return s.opts.OnceTTL, "single call"
+	}
+	minutes := r.Minutes
+	if override != nil && *override > 0 {
+		minutes = *override
+	}
+	if maxMinutes, locked := s.opts.Limits(r.Server); locked && minutes > maxMinutes {
+		s.log.Info("unlock duration capped", "server", r.Server, "request", r.ID, "minutes", minutes, "maxMinutes", maxMinutes)
+		minutes = maxMinutes
+	}
+	return time.Duration(minutes) * time.Minute, "minutes=" + strconv.Itoa(minutes)
+}
+
+// GrantInAdvance creates a time-window grant without a request (CLI).
+func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minutes int, actor string) (store.Grant, error) {
+	maxMinutes, locked := s.opts.Limits(server)
+	if !locked {
+		return store.Grant{}, fmt.Errorf("%w: server %q is not locked", ErrNotAllowed, server)
+	}
+	if minutes <= 0 || minutes > maxMinutes {
+		return store.Grant{}, fmt.Errorf("%w: minutes must be between 1 and %d for server %q", ErrNotAllowed, maxMinutes, server)
+	}
+	return s.opts.Store.GrantWindow(ctx, newID(), bot, server, time.Duration(minutes)*time.Minute, "cli", actor)
+}
+
+// ReconcileRun checks the run of a pending request at the approval service
+// and applies its outcome. Unknown runs and runs of requests that are no
+// longer pending are ignored, so every run grants at most once.
+func (s *Service) ReconcileRun(ctx context.Context, runID string) error {
+	r, err := s.opts.Store.RequestByRun(ctx, runID)
+	if errors.Is(err, store.ErrNotFound) {
+		s.log.Debug("approval for an unknown run ignored", "run", runID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.State != store.StatePending || s.opts.Approver == nil {
+		return nil
+	}
+	out, err := s.opts.Approver.Reconcile(ctx, RunRef{ID: runID, ApprovalURL: r.ApprovalURL})
+	if err != nil {
+		return err
+	}
+	return s.apply(ctx, r, out)
+}
+
+func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome) error {
+	var err error
+	switch out.Decision {
+	case Undecided:
+		return nil
+	case Approved:
+		if problem := s.mismatch(r, out); problem != "" {
+			s.log.Warn("approval does not match the request; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
+			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval did not match: "+problem)
+			break
+		}
+		d := store.Decision{RequestID: r.ID, Grant: true, Via: "approk", Actor: "approk"}
+		d.Duration, d.Detail = s.duration(r, nil)
+		_, err = s.opts.Store.Decide(ctx, d)
+		if err == nil {
+			s.log.Info("unlock granted", "via", "approk", "bot", r.Bot, "server", r.Server, "request", r.ID)
+		}
+	case Rejected:
+		_, err = s.opts.Store.Decide(ctx, store.Decision{RequestID: r.ID, Via: "approk", Actor: "approk", Detail: out.Detail})
+	default:
+		err = s.opts.Store.EndRequest(ctx, r.ID, "approk", out.Detail)
+	}
+	if errors.Is(err, store.ErrNotPending) {
+		return nil // another decision won
+	}
+	return err
+}
+
+// mismatch compares the approved parameters with MCPortal's own record.
+// Duration and binding always come from the record, never from approk.
+func (s *Service) mismatch(r store.UnlockRequest, out Outcome) string {
+	want := map[string]string{
+		"server": r.Server, "minutes": strconv.Itoa(r.Minutes), "tool": r.Tool, "code": r.Code, "bot": r.Bot,
+	}
+	for k, v := range want {
+		if out.Params[k] != v {
+			return "parameter " + k
+		}
+	}
+	if out.CreatedAt.Before(r.CreatedAt.Add(-s.opts.ClockSkew)) {
+		return "run is older than the request"
+	}
+	return ""
+}
+
+// Run sweeps expired requests and grants and polls the approval service
+// for open requests every SweepInterval until ctx is done. Callbacks only
+// make the decision faster; polling alone is enough.
+func (s *Service) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	t := s.opts.Clock.NewTimer(s.opts.SweepInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C():
+		}
+		s.tick(ctx, &wg)
+		t.Reset(s.opts.SweepInterval)
+	}
+}
+
+// tick runs one sweep and one poll. Goroutines started for OnGrantsEnded
+// are added to wg.
+func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
+	ended, err := s.opts.Store.Sweep(ctx)
+	if err != nil {
+		s.log.Error("unlock sweep failed", "error", err.Error())
+	}
+	s.grantsEndedAsync(ctx, wg, ended)
+	if s.opts.Approver == nil {
+		return
+	}
+	pending, err := s.opts.Store.ListRequests(ctx, true)
+	if err != nil {
+		s.log.Error("listing open unlock requests failed", "error", err.Error())
+		return
+	}
+	for _, r := range pending {
+		if r.RunID == "" || ctx.Err() != nil {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)
+		if err := s.ReconcileRun(pctx, r.RunID); err != nil {
+			s.log.Warn("polling the approval failed", "request", r.ID, "error", err.Error())
+		}
+		cancel()
+	}
+}
+
+func (s *Service) grantsEnded(ctx context.Context, servers []string) {
+	if s.opts.OnGrantsEnded == nil {
+		return
+	}
+	for _, server := range servers {
+		if has, err := s.opts.Store.HasGrants(ctx, server); err == nil && !has {
+			s.opts.OnGrantsEnded(ctx, server)
+		}
+	}
+}
+
+func (s *Service) grantsEndedAsync(ctx context.Context, wg *sync.WaitGroup, servers []string) {
+	if s.opts.OnGrantsEnded == nil || len(servers) == 0 {
+		return
+	}
+	// Putting a server to sleep waits for its running calls; the sweeper
+	// must not wait for that. The goroutine ends with OnGrantsEnded, which
+	// ends with ctx.
+	wg.Go(func() { s.grantsEnded(ctx, servers) })
+}
+
+func (s *Service) audit(ctx context.Context, e store.AuditEntry) {
+	if err := s.opts.Store.Audit(ctx, e); err != nil {
+		s.log.Error("writing the audit log failed", "event", e.Event, "error", err.Error())
+	}
+}

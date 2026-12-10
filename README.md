@@ -6,10 +6,9 @@ An MCP hub written in Go that bundles many MCP servers (stdio and HTTP) behind o
 
 **Work in progress, for test setups only.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
 
-Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, and the `/hub` endpoint with its meta-tools. Bot authentication and unlocks are not implemented yet:
+Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, and locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal unlock` and `mcportal audit` commands and [approvals through approk](docs/approk.md). Bot authentication is not implemented yet:
 
-- `mcportal serve` only starts with `MCPORTAL_INSECURE_NO_AUTH=1`, which serves `/hub` **without authentication**. Never expose such a setup.
-- Tools covered by `unlock` stay locked; `request_unlock` and `lock_server` answer `not_implemented`.
+- `mcportal serve` only starts with `MCPORTAL_INSECURE_NO_AUTH=1`, which serves `/hub` **without authentication**; all requests then act as the bot `anonymous`. Never expose such a setup.
 
 ## Development
 

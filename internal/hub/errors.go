@@ -27,15 +27,15 @@ const (
 	CodeUpstreamError    Code = "upstream_error"
 	CodeTimeout          Code = "timeout"
 	CodeConfigError      Code = "config_error"
-	CodeNotImplemented   Code = "not_implemented"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
 // The message names the state and the next step, never hosts, headers,
 // environment values or paths.
 type toolError struct {
-	code Code
-	msg  string
+	code   Code
+	msg    string
+	unlock *unlockInfo // set for locked calls with a pending request
 }
 
 func (e *toolError) Error() string { return string(e.code) + ": " + e.msg }
@@ -46,15 +46,16 @@ func errorf(code Code, format string, args ...any) *toolError {
 
 // errorPayload is the structured content of an error result.
 type errorPayload struct {
-	Code    Code   `json:"code"`
-	Message string `json:"message"`
+	Code    Code        `json:"code"`
+	Message string      `json:"message"`
+	Unlock  *unlockInfo `json:"unlock,omitempty"`
 }
 
 func errorResult(e *toolError) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError:           true,
 		Content:           []mcp.Content{&mcp.TextContent{Text: e.Error()}},
-		StructuredContent: errorPayload{Code: e.code, Message: e.msg},
+		StructuredContent: errorPayload{Code: e.code, Message: e.msg, Unlock: e.unlock},
 	}
 }
 

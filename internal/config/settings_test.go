@@ -53,9 +53,29 @@ func TestLoadSettingsErrors(t *testing.T) {
 		{"MCPORTAL_CHILD_UID": "-1", "MCPORTAL_CHILD_GID": "1"},
 		{"MCPORTAL_LOG_LEVEL": "loud"},
 		{"MCPORTAL_LISTEN_FILE": "/nonexistent/file"},
+		{"MCPORTAL_APPROK_URL": "https://approk.example"},
+		{"MCPORTAL_APPROK_TOKEN": "t"},
+		{"MCPORTAL_APPROK_CALLBACK_SECRET": "s"},
 	} {
 		if _, err := LoadSettings(getenv(m)); err == nil {
 			t.Errorf("LoadSettings(%v) error = nil, want error", m)
 		}
+	}
+}
+
+func TestLoadSettingsApprok(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(f, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(getenv(map[string]string{
+		"MCPORTAL_APPROK_URL": "https://approk.example", "MCPORTAL_APPROK_TOKEN_FILE": f,
+		"MCPORTAL_APPROK_CALLBACK_SECRET": "whsec_x",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ApprokToken != "tok" || s.ApprokAction != "mcportal-unlock" || s.ApprokCallbackSecret != "whsec_x" {
+		t.Errorf("approk settings = %q %q %q", s.ApprokToken, s.ApprokAction, s.ApprokCallbackSecret)
 	}
 }

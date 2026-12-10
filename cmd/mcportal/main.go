@@ -26,6 +26,8 @@ const usage = `usage: mcportal <command>
 commands:
   serve                     run the hub
   validate [--config FILE]  check the config and list warnings
+  unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
+  audit [--limit N]         print the newest audit entries
   version                   print the version
 `
 
@@ -39,6 +41,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return serve(ctx, stderr, getenv)
 	case "validate":
 		return validate(ctx, args[1:], stdout, stderr, getenv)
+	case "unlock":
+		return unlockCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "audit":
+		return auditCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "mcportal", version)
 		return 0

@@ -6,6 +6,8 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,8 +17,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 // Backend is what the hub needs from the supervisor.
@@ -30,10 +35,21 @@ type Backend interface {
 	Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error)
 }
 
+// Unlocker is what the hub needs from the unlock service.
+type Unlocker interface {
+	Gate(ctx context.Context, c unlock.Call) error
+	RequestUnlock(ctx context.Context, a unlock.Ask) (unlock.Status, error)
+	Lock(ctx context.Context, bot, server string) (int, error)
+	UnlockedUntil(ctx context.Context, bot, server string) (time.Time, bool, error)
+}
+
 // Options configure the hub.
 type Options struct {
-	Logger  *slog.Logger
-	Version string
+	// Unlocker decides about locked tools. Without it locked tools stay
+	// closed.
+	Unlocker Unlocker
+	Logger   *slog.Logger
+	Version  string
 	// MaxBodyBytes limits a request body (MCPORTAL_MAX_BODY_MB).
 	MaxBodyBytes int64
 }
@@ -152,7 +168,7 @@ func (h *Hub) tools() []metaTool {
 			"minutes": map[string]any{"type": "integer", "minimum": 0, "maximum": config.MaxUnlockMinutes, "description": "Duration; 0 means only the next call"},
 			"tool":    toolProp,
 		}, "server"),
-			Description: "Ask the operator to unlock a locked server."}, h.requestUnlock},
+			Description: "Ask the operator to unlock a locked server for some minutes. Answers with a code to tell the operator. A locked call without unlock creates a request for exactly that call."}, h.requestUnlock},
 		{&mcp.Tool{Name: ToolLockServer, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
 			Description: "End your own unlocks of a server. Never unlocks anything."}, h.lockServer},
 	}
@@ -226,7 +242,8 @@ type serverEntry struct {
 	UnlockedUntil *time.Time `json:"unlockedUntil,omitempty"`
 }
 
-func (h *Hub) listServers(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	bot, _ := auth.Bot(ctx)
 	servers := []serverEntry{}
 	for _, info := range h.b.List() {
 		cfg := info.Config
@@ -243,6 +260,15 @@ func (h *Hub) listServers(context.Context, *mcp.CallToolRequest) (*mcp.CallToolR
 		if cfg.Unlock != nil {
 			e.Locked = true
 			e.LockedTools = cfg.Unlock.Tools
+			if h.opts.Unlocker != nil && bot != "" {
+				until, ok, err := h.opts.Unlocker.UnlockedUntil(ctx, bot, info.Name)
+				if err != nil {
+					h.log.Error("reading grants failed", "server", info.Name, "error", err.Error())
+				} else if ok {
+					u := until.UTC()
+					e.UnlockedUntil = &u
+				}
+			}
 		}
 		servers = append(servers, e)
 	}
@@ -370,9 +396,11 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool)), nil
 	}
-	// Gate: until grants exist, locked tools stay closed (fail closed).
+	// Gate before every forward to a locked tool (fail closed).
 	if info.Config.Locked(a.Tool) {
-		return errorResult(errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not implemented in this version yet", a.Tool, a.Server)), nil
+		if te := h.gate(ctx, a); te != nil {
+			return errorResult(te), nil
+		}
 	}
 	var callArgs any
 	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
@@ -434,10 +462,44 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(a.Server); err != nil {
+	info, err := h.serverInfo(a.Server)
+	if err != nil {
 		return h.fail(ctx, ToolRequestUnlock, a.Server, err)
 	}
-	return errorResult(errorf(CodeNotImplemented, "unlocking is not implemented in this version yet")), nil
+	if info.Config.Unlock == nil {
+		return errorResult(errorf(CodeInvalidArguments, "server %q is not locked; call its tools directly", a.Server)), nil
+	}
+	if a.Minutes != nil && (*a.Minutes < 0 || *a.Minutes > config.MaxUnlockMinutes) {
+		return errorResult(errorf(CodeInvalidArguments, "\"minutes\" must be between 0 and %d", config.MaxUnlockMinutes)), nil
+	}
+	if !validToolName(a.Tool) {
+		return errorResult(errorf(CodeInvalidArguments, "\"tool\" must be a tool name from list_tools")), nil
+	}
+	bot, ok := auth.Bot(ctx)
+	if !ok || h.opts.Unlocker == nil {
+		return errorResult(errorf(CodeLocked, "unlocking is not available on this MCPortal; ask the operator")), nil
+	}
+	st, err := h.opts.Unlocker.RequestUnlock(ctx, unlock.Ask{Bot: bot, Server: a.Server, Tool: a.Tool, Minutes: a.Minutes})
+	if err != nil {
+		return errorResult(h.unlockError(ctx, ToolRequestUnlock, a.Server, err)), nil
+	}
+	if st.Granted {
+		return result(map[string]any{
+			"server": a.Server, "status": "granted", "unlockedUntil": st.UnlockedUntil.UTC(),
+			"message": fmt.Sprintf("server %q is unlocked for you until %s; call its tools", a.Server, st.UnlockedUntil.UTC().Format(time.RFC3339)),
+		})
+	}
+	info2 := newUnlockInfo(st.Request, st.ApprovalError)
+	msg := fmt.Sprintf("unlock request pending: tell the operator the code %s and wait for the approval, then call the tool again; the request expires at %s",
+		st.Request.Code, st.Request.ExpiresAt.UTC().Format(time.RFC3339))
+	if st.Request.Minutes == 0 {
+		msg = fmt.Sprintf("an unlock request for a single call of %q is already pending (code %s); wait until it is decided or expires at %s",
+			st.Request.Tool, st.Request.Code, st.Request.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if st.Capped {
+		msg += fmt.Sprintf("; the duration was capped to %d minutes", st.Request.Minutes)
+	}
+	return result(map[string]any{"server": a.Server, "status": "pending", "unlock": info2, "message": msg})
 }
 
 func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -448,5 +510,91 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if _, err := h.serverInfo(a.Server); err != nil {
 		return h.fail(ctx, ToolLockServer, a.Server, err)
 	}
-	return errorResult(errorf(CodeNotImplemented, "unlocking is not implemented in this version yet, so there is nothing to lock")), nil
+	n := 0
+	if bot, ok := auth.Bot(ctx); ok && h.opts.Unlocker != nil {
+		var err error
+		if n, err = h.opts.Unlocker.Lock(ctx, bot, a.Server); err != nil {
+			h.log.Error("ending grants failed", "server", a.Server, "error", err.Error())
+			return errorResult(errorf(CodeUpstreamError, "your unlocks of server %q could not be ended; try again", a.Server)), nil
+		}
+	}
+	return result(map[string]any{"server": a.Server, "status": "locked", "endedGrants": n})
+}
+
+// gate checks a call to a locked tool. nil lets the call pass.
+func (h *Hub) gate(ctx context.Context, a args) *toolError {
+	bot, ok := auth.Bot(ctx)
+	if !ok || h.opts.Unlocker == nil {
+		return errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", a.Tool, a.Server)
+	}
+	err := h.opts.Unlocker.Gate(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
+	if err == nil {
+		return nil
+	}
+	return h.unlockError(ctx, ToolCallTool, a.Server, err)
+}
+
+// unlockError maps errors of the unlock service.
+func (h *Hub) unlockError(ctx context.Context, tool, server string, err error) *toolError {
+	if le, ok := errors.AsType[*unlock.LockedError](err); ok {
+		r := le.Request
+		var msg string
+		switch {
+		case le.Other && r.Minutes > 0:
+			msg = fmt.Sprintf("server %q is locked; your unlock request for it is pending (code %s): tell the operator the code, wait for the approval and call again; it expires at %s",
+				server, r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
+		case le.Other:
+			msg = fmt.Sprintf("server %q is locked; your unlock request for a single call of %q is pending (code %s), so this call cannot be requested before it is decided or expires at %s",
+				server, r.Tool, r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
+		default:
+			msg = fmt.Sprintf("this call is locked; an unlock request for exactly this call is pending: tell the operator the code %s, wait for the approval and repeat the same call (same arguments); it expires at %s",
+				r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
+		}
+		te := errorf(CodeLocked, "%s", msg)
+		te.unlock = newUnlockInfo(r, le.ApprovalError)
+		return te
+	}
+	if ce, ok := errors.AsType[*unlock.CooldownError](err); ok {
+		return errorf(CodeDenyCooldown, "the operator denied unlocking server %q; do not ask again before %s", server, ce.Until.UTC().Format(time.RFC3339))
+	}
+	if errors.Is(err, unlock.ErrNotAllowed) {
+		return errorf(CodeInvalidArguments, "%s", strings.TrimPrefix(err.Error(), unlock.ErrNotAllowed.Error()+": "))
+	}
+	if ctx.Err() != nil {
+		return errorf(CodeTimeout, "the request was cancelled")
+	}
+	h.log.Error("unlock check failed", "tool", tool, "server", server, "error", err.Error())
+	return errorf(CodeLocked, "the unlock state of server %q could not be checked, so the call stays locked; try again", server)
+}
+
+// unlockInfo is the structured detail of a pending unlock request.
+type unlockInfo struct {
+	RequestID     string    `json:"requestId"`
+	Code          string    `json:"code"`
+	Tool          string    `json:"tool,omitempty"`
+	Minutes       int       `json:"minutes"`
+	ExpiresAt     time.Time `json:"expiresAt"`
+	ApprovalURL   string    `json:"approvalUrl,omitempty"`
+	ApprovalError string    `json:"approvalError,omitempty"`
+}
+
+func newUnlockInfo(r store.UnlockRequest, approvalErr string) *unlockInfo {
+	return &unlockInfo{
+		RequestID: r.ID, Code: r.Code, Tool: r.Tool, Minutes: r.Minutes, ExpiresAt: r.ExpiresAt.UTC(),
+		ApprovalURL: r.ApprovalURL, ApprovalError: approvalErr,
+	}
+}
+
+// validToolName accepts what approk's unlock action accepts for "tool".
+func validToolName(s string) bool {
+	if len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		alnum := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if !alnum && !strings.ContainsRune("_.*-", r) {
+			return false
+		}
+	}
+	return true
 }
