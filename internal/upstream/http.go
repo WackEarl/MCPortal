@@ -23,7 +23,10 @@ func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return h.base.RoundTrip(req)
 }
 
-func httpTransport(srv *config.Server) mcp.Transport {
+// httpTransport returns the transport and a function that closes its idle
+// connections. Every session has its own http.Transport, so its connections
+// must not outlive it.
+func httpTransport(srv *config.Server) (mcp.Transport, func()) {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.ResponseHeaderTimeout = 0 // long tool calls answer late
 	base.IdleConnTimeout = 90 * time.Second
@@ -34,5 +37,5 @@ func httpTransport(srv *config.Server) mcp.Transport {
 		// with its own backoff), so the transport does not retry.
 		MaxRetries:           -1,
 		DisableStandaloneSSE: true,
-	}
+	}, base.CloseIdleConnections
 }

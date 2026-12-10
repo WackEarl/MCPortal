@@ -105,7 +105,7 @@ type Options struct {
 	CallTimeout      time.Duration // 5 min, reset by progress
 	DrainTimeout     time.Duration // 30 s for running calls on sleep
 	CloseTimeout     time.Duration // 20 s for closing a session
-	ShutdownTimeout  time.Duration // 4 s for closing sessions on shutdown
+	ShutdownTimeout  time.Duration // 2 s for closing sessions on shutdown
 	BackoffMin       time.Duration // 1 s
 	BackoffMax       time.Duration // 30 s
 	StableAfter      time.Duration // 60 s up resets the backoff
@@ -126,7 +126,7 @@ func (o *Options) defaults() {
 	def(&o.CallTimeout, 5*time.Minute)
 	def(&o.DrainTimeout, 30*time.Second)
 	def(&o.CloseTimeout, 20*time.Second)
-	def(&o.ShutdownTimeout, 4*time.Second)
+	def(&o.ShutdownTimeout, 2*time.Second)
 	def(&o.BackoffMin, time.Second)
 	def(&o.BackoffMax, 30*time.Second)
 	def(&o.StableAfter, 60*time.Second)

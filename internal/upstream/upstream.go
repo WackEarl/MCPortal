@@ -66,13 +66,15 @@ func (o *Options) defaults() {
 // Session is an established connection to one upstream server. Its methods
 // are safe for concurrent use.
 type Session struct {
-	cs       *mcp.ClientSession
-	clock    clock.Clock
-	progress *progressRouter
-	proc     *process // nil for HTTP
-	done     chan struct{}
-	closing  sync.Once
-	closeErr error
+	cs        *mcp.ClientSession
+	clock     clock.Clock
+	progress  *progressRouter
+	proc      *process // nil for HTTP
+	scrub     scrubber
+	closeIdle func() // closes the idle connections of an HTTP session
+	done      chan struct{}
+	closing   sync.Once
+	closeErr  error
 }
 
 // Connector creates sessions.
@@ -100,6 +102,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	var (
 		transport mcp.Transport
 		proc      *process
+		closeIdle func()
 		err       error
 	)
 	switch srv.Kind {
@@ -109,7 +112,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 			return nil, err
 		}
 	case config.KindHTTP:
-		transport = httpTransport(srv)
+		transport, closeIdle = httpTransport(srv)
 	default:
 		return nil, fmt.Errorf("unsupported server kind %q", srv.Kind)
 	}
@@ -128,7 +131,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		}
 		return nil, fmt.Errorf("%w: handshake failed", ErrTransport)
 	}
-	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, proc: proc, done: make(chan struct{})}
+	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, proc: proc, closeIdle: closeIdle, scrub: newScrubber(srv), done: make(chan struct{})}
 	// Ends when the session ends: on Close, on a broken connection or when
 	// the child exits.
 	go func() {
@@ -155,7 +158,7 @@ func (s *Session) Tools(ctx context.Context) ([]*mcp.Tool, error) {
 	var out []*mcp.Tool
 	for t, err := range s.cs.Tools(ctx, nil) {
 		if err != nil {
-			return nil, classify(ctx, err)
+			return nil, s.classify(ctx, err)
 		}
 		out = append(out, t)
 	}
@@ -170,7 +173,7 @@ func (s *Session) Ping(ctx context.Context) error {
 		_, err = s.cs.Discover(ctx, nil)
 	}
 	if err != nil {
-		return classify(ctx, err)
+		return s.classify(ctx, err)
 	}
 	return nil
 }
@@ -193,7 +196,7 @@ func (s *Session) Call(ctx context.Context, name string, args any, idle time.Dur
 		if errors.Is(context.Cause(ctx), ErrCallTimeout) {
 			return nil, ErrCallTimeout
 		}
-		return nil, classify(ctx, err)
+		return nil, s.classify(ctx, err)
 	}
 	return res, nil
 }
@@ -203,26 +206,30 @@ func (s *Session) Call(ctx context.Context, name string, args any, idle time.Dur
 // returns early when ctx is done, after killing the process group.
 func (s *Session) Close(ctx context.Context) error {
 	s.closing.Do(func() {
-		s.closeErr = s.cs.Close()
+		s.closeErr = s.scrub.scrub(s.cs.Close())
 		if s.proc != nil {
 			s.proc.stop(ctx, s.proc.grace)
+		}
+		if s.closeIdle != nil {
+			s.closeIdle()
 		}
 	})
 	return s.closeErr
 }
 
 // classify maps SDK errors to ErrProtocol or ErrTransport. Context errors of
-// the caller are returned unchanged.
-func classify(ctx context.Context, err error) error {
+// the caller are returned unchanged. The text of the result never contains
+// the configured URL or header values (see scrubber).
+func (s *Session) classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	// -32005 is the SDK's "rejected by transport": the request never
 	// reached the server.
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Code != codeRejectedByTransport {
-		return fmt.Errorf("%w: %w", ErrProtocol, err)
+		return s.scrub.scrub(fmt.Errorf("%w: %w", ErrProtocol, err))
 	}
-	return fmt.Errorf("%w: %w", ErrTransport, err)
+	return s.scrub.scrub(fmt.Errorf("%w: %w", ErrTransport, err))
 }
 
 // progressRouter maps progress tokens of running calls to their timeout

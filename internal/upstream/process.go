@@ -47,15 +47,24 @@ func ChildEnv(lookup config.LookupFunc, serverEnv map[string]string) []string {
 	return out
 }
 
-// stderrLimit bounds the kept stderr of a child.
-const stderrLimit = 16 << 10
+// stderrLimit bounds the kept stderr of a child; stderrLineLimit the part of
+// one line that is logged.
+const (
+	stderrLimit     = 16 << 10
+	stderrLineLimit = 4 << 10
+)
 
 type process struct {
 	cmd    *exec.Cmd
-	pgid   int
 	grace  time.Duration
 	exited chan struct{}
 	stderr *ringBuffer
+	kill   func(pid int, sig syscall.Signal) error // syscall.Kill; replaced in tests
+
+	// mu guards pgid. It is held from before Start until pgid is set,
+	// because exec runs the cancel hook concurrently with Start.
+	mu   sync.Mutex
+	pgid int // 0 until the child has started
 }
 
 func startProcess(ctx context.Context, srv *config.Server, opts Options) (*process, mcp.Transport, error) {
@@ -87,16 +96,19 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 	if opts.ChildUID != nil && opts.ChildGID != nil {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: *opts.ChildUID, Gid: *opts.ChildGID, Groups: []uint32{}}
 	}
-	p := &process{cmd: cmd, grace: opts.Grace, exited: make(chan struct{}), stderr: newRingBuffer(stderrLimit)}
+	p := &process{cmd: cmd, grace: opts.Grace, exited: make(chan struct{}), stderr: newRingBuffer(stderrLimit), kill: syscall.Kill}
 	cmd.Cancel = func() error { return p.signal(syscall.SIGTERM) }
 	cmd.WaitDelay = opts.Grace
+	p.mu.Lock()
 	if err := cmd.Start(); err != nil {
+		p.mu.Unlock()
 		closeAll(stdinR, stdinW, stdoutR, stdoutW, stderrR, stderrW)
 		return nil, nil, fmt.Errorf("start %s: %w", srv.Name, errors.Unwrap(err))
 	}
+	p.pgid = cmd.Process.Pid
+	p.mu.Unlock()
 	// The child holds its own copies now.
 	closeAll(stdinR, stdoutW, stderrW)
-	p.pgid = cmd.Process.Pid
 
 	log := opts.Logger.With("server", srv.Name)
 	// Reaper: ends when the child exits. Afterwards the rest of the process
@@ -110,13 +122,23 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 		close(p.exited)
 	}()
 	// Stderr reader: ends at EOF, i.e. when the last process of the group
-	// that holds the pipe has exited.
+	// that holds the pipe has exited. It always drains the pipe: a child
+	// blocks on a full pipe and dies on SIGPIPE when the read end closes.
 	go func() {
 		defer stderrR.Close()
-		sc := bufio.NewScanner(io.TeeReader(stderrR, p.stderr))
-		sc.Buffer(make([]byte, 4096), 64<<10)
-		for sc.Scan() {
-			log.Debug("child stderr", "line", sc.Text())
+		lines := bufio.NewReaderSize(io.TeeReader(stderrR, p.stderr), stderrLineLimit)
+		for {
+			line, long, err := lines.ReadLine()
+			if err != nil {
+				return
+			}
+			log.Debug("child stderr", "line", string(line), "truncated", long)
+			for long && err == nil { // skip the rest of a long line
+				_, long, err = lines.ReadLine()
+			}
+			if err != nil {
+				return
+			}
 		}
 	}()
 	return p, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, nil
@@ -129,7 +151,14 @@ func closeAll(files ...*os.File) {
 }
 
 func (p *process) signal(sig syscall.Signal) error {
-	err := syscall.Kill(-p.pgid, sig)
+	p.mu.Lock()
+	pgid := p.pgid
+	p.mu.Unlock()
+	if pgid <= 0 {
+		// Not started (yet): kill(0, sig) would signal our own process group.
+		return nil
+	}
+	err := p.kill(-pgid, sig)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}

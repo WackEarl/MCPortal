@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -410,4 +412,140 @@ func TestCloseWithDeadlineFitsBudget(t *testing.T) {
 		t.Errorf("stop() took %v, want about the 900 ms budget", d)
 	}
 	waitGone(t, p.pgid)
+}
+
+// TestHugeStderrLineKeepsChildAlive: a stderr line longer than the line
+// buffer must neither close the pipe (the child would die on SIGPIPE) nor
+// stop it from being drained (the child would block).
+func TestHugeStderrLineKeepsChildAlive(t *testing.T) {
+	s := connect(t.Context(), t, stdioServer(map[string]string{"FAKE_STDERR_BYTES": "300000"}), Options{})
+	res, err := s.Call(t.Context(), "echo", map[string]any{"text": "still alive"}, time.Minute)
+	if err != nil {
+		t.Fatalf("Call(echo) after a 300 kB stderr line error = %v", err)
+	}
+	if got := resultText(t, res); got != "still alive" {
+		t.Errorf("Call(echo) = %q", got)
+	}
+	if got := s.Stderr(); len(got) > stderrLimit {
+		t.Errorf("Stderr() has %d bytes, want at most %d", len(got), stderrLimit)
+	}
+}
+
+// TestSignalBeforeStartNeverKillsOwnGroup: the process group id is unknown
+// until the child has started. kill(0, sig) would signal MCPortal's own
+// process group, so signal must do nothing then.
+func TestSignalBeforeStartNeverKillsOwnGroup(t *testing.T) {
+	var pids []int
+	p := &process{kill: func(pid int, _ syscall.Signal) error {
+		pids = append(pids, pid)
+		return nil
+	}}
+	if err := p.signal(syscall.SIGTERM); err != nil {
+		t.Errorf("signal() error = %v", err)
+	}
+	if len(pids) != 0 {
+		t.Errorf("signal() before start called kill(%v), want no call", pids)
+	}
+	p.pgid = 4242
+	_ = p.signal(syscall.SIGTERM)
+	if len(pids) != 1 || pids[0] != -4242 {
+		t.Errorf("signal() after start called kill(%v), want [-4242]", pids)
+	}
+}
+
+// TestCancelDuringStartTerminatesChild: cancelling the context while the
+// child starts must still end it (the cancel hook runs concurrently with
+// Start and must see the process group id).
+func TestCancelDuringStartTerminatesChild(t *testing.T) {
+	srv := &config.Server{Name: "sleeper", Kind: config.KindStdio, Command: "sleep", Args: []string{"300"}}
+	opts := Options{Lookup: testLookup, Grace: time.Second}
+	opts.defaults()
+	for range 20 {
+		ctx, cancel := context.WithCancel(t.Context())
+		type started struct {
+			p   *process
+			err error
+		}
+		ch := make(chan started, 1)
+		go func() {
+			p, _, err := startProcess(ctx, srv, opts)
+			ch <- started{p, err}
+		}()
+		cancel()
+		r := <-ch
+		if r.err != nil {
+			continue // cancelled before the child started
+		}
+		select {
+		case <-r.p.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("child %d still running after its context was cancelled", r.p.pgid)
+		}
+	}
+}
+
+// TestTransportErrorsDoNotLeakConfiguredValues: the URL (query string,
+// credentials) and the header values are resolved secrets; they must not
+// appear in errors, which end up in the log.
+func TestTransportErrorsDoNotLeakConfiguredValues(t *testing.T) {
+	ts := httpServer(t)
+	srv := &config.Server{
+		Name: "remote", Kind: config.KindHTTP, URL: ts.URL + "/mcp?token=QUERYSECRET",
+		Headers: map[string]string{"Authorization": "Bearer upstream-token", "X-Key": "HEADERSECRET"},
+	}
+	s := connect(t.Context(), t, srv, Options{})
+	ts.CloseClientConnections()
+	ts.Close()
+	_, callErr := s.Call(t.Context(), "echo", map[string]any{"text": "x"}, time.Minute)
+	_, toolsErr := s.Tools(t.Context())
+	for name, err := range map[string]error{"Call": callErr, "Tools": toolsErr, "Ping": s.Ping(t.Context())} {
+		if !errors.Is(err, ErrTransport) {
+			t.Errorf("%s() after the server stopped error = %v, want ErrTransport", name, err)
+			continue
+		}
+		for _, secret := range []string{"QUERYSECRET", "upstream-token", "HEADERSECRET", "/mcp"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s() error %q contains %q", name, err, secret)
+			}
+		}
+	}
+}
+
+// TestCloseReleasesIdleHTTPConnections: every session has its own
+// transport, so its idle connections must not outlive it.
+func TestCloseReleasesIdleHTTPConnections(t *testing.T) {
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fakemcp.NewServer() }, nil)
+	var open atomic.Int32
+	ts := httptest.NewUnstartedServer(h)
+	ts.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	ts.Start()
+	t.Cleanup(ts.Close)
+	srv := &config.Server{Name: "remote", Kind: config.KindHTTP, URL: ts.URL}
+	s, err := NewConnector(Options{}).Connect(t.Context(), srv, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tools(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if open.Load() == 0 {
+		t.Fatal("no connection to the server; the test does not test anything")
+	}
+	if err := s.Close(t.Context()); err != nil {
+		t.Logf("Close() = %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for open.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := open.Load(); n > 0 {
+		t.Errorf("%d connections still open 3 s after Close()", n)
+	}
 }

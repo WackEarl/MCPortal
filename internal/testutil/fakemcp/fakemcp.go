@@ -29,6 +29,11 @@ func MaybeRunStdio(ctx context.Context) {
 		os.Exit(7)
 	}
 	fmt.Fprintln(os.Stderr, "fake server starting")
+	if n, err := strconv.Atoi(os.Getenv("FAKE_STDERR_BYTES")); err == nil && n > 0 {
+		// One huge line without a newline, written before the handshake.
+		_, _ = os.Stderr.Write([]byte(strings.Repeat("x", n)))
+		fmt.Fprintln(os.Stderr)
+	}
 	err := NewServer().Run(ctx, &mcp.StdioTransport{})
 	if err != nil {
 		os.Exit(1)

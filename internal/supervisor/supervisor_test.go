@@ -527,3 +527,14 @@ func TestSnapshotServesToolsWithoutWake(t *testing.T) {
 		t.Error("snapshot used although the start parameters changed")
 	}
 }
+
+// TestDefaultShutdownFitsBudget: serve gives running requests 5 s and
+// has to exit within 8 s in total (docker stop sends SIGKILL after 10 s), so
+// closing the sessions may take at most 2 s.
+func TestDefaultShutdownFitsBudget(t *testing.T) {
+	var o Options
+	o.defaults()
+	if o.ShutdownTimeout > 2*time.Second {
+		t.Errorf("default ShutdownTimeout = %v, want at most 2s", o.ShutdownTimeout)
+	}
+}
