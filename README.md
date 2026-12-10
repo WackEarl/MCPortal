@@ -40,7 +40,7 @@ With `MCPORTAL_PUBLIC_URL` set, a locked call answers with `unlockUrl`, the link
 
 ## Container
 
-The image `ghcr.io/wackearl/mcportal` brings Node.js, uv with CPython 3.12 and 3.13, and git for the stdio servers, and runs them under their own UID. Setup, permissions and `mcportal doctor`: [docs/deployment.md](docs/deployment.md); verifying a release: [docs/releasing.md](docs/releasing.md).
+The image `ghcr.io/wackearl/mcportal` brings Node.js, uv with CPython 3.12 and 3.13, and git for the stdio servers, and runs them under their own UID. Setup, permissions and `mcportal doctor`: [docs/deployment.md](docs/deployment.md); verifying a release: [docs/releasing.md](docs/releasing.md); moving bots from another hub: [docs/migration.md](docs/migration.md).
 
 ## Development
 
