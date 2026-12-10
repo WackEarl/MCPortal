@@ -1,9 +1,11 @@
 package dockerctl
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,5 +174,30 @@ func TestMalformedInspect(t *testing.T) {
 	t.Cleanup(srv.Close)
 	if _, err := New(srv.URL, nil).Running(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "malformed") {
 		t.Errorf("Running() = %v, want malformed answer", err)
+	}
+}
+
+// When the answer to the start request is lost (timeout, cancelled context),
+// the container may be running because of us: the caller must stop it.
+func TestStartWithLostAnswerReportsStarted(t *testing.T) {
+	var running atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"State":{"Running":` + strconv.FormatBool(running.Load()) + `}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			running.Store(true)
+			<-r.Context().Done() // the answer never comes
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	started, err := New(srv.URL, nil).Start(ctx, "browser")
+	if err == nil {
+		t.Fatal("Start() succeeded without an answer")
+	}
+	if !started {
+		t.Error("started = false: the container is running and nobody would stop it")
 	}
 }

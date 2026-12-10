@@ -179,8 +179,35 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Servers[name] = s
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
+	rejectSharedContainers(cfg)
 	slices.Sort(cfg.Warnings)
 	return cfg, nil
+}
+
+// rejectSharedContainers gives every container to one server only: the
+// server that starts a container stops it again when it is idle, which
+// would pull it away from a second server that uses it. Of two servers (in
+// name order) the first keeps the container, the second is in error.
+func rejectSharedContainers(cfg *Config) {
+	owner := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Servers)) {
+		s := cfg.Servers[name]
+		if s.Error != "" || s.Wake == nil {
+			continue
+		}
+		for _, c := range s.Wake.Containers {
+			if first, ok := owner[c]; ok {
+				s.Error = fmt.Sprintf("wake: container %q is already used by server %q; a container can belong to one server only", c, first)
+				break
+			}
+		}
+		if s.Error != "" {
+			continue
+		}
+		for _, c := range s.Wake.Containers {
+			owner[c] = name
+		}
+	}
 }
 
 // jsonErrorText describes a JSON error without quoting input.

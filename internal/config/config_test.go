@@ -243,6 +243,29 @@ func TestParseWake(t *testing.T) {
 	}
 }
 
+// A container shared by two servers would be stopped under the second one
+// when the first goes idle.
+func TestWakeContainerBelongsToOneServer(t *testing.T) {
+	cfg, err := Parse([]byte(`{"mcpServers": {
+		"a": {"url": "http://x", "wake": {"containers": ["db", "browser"]}},
+		"b": {"url": "http://y", "wake": {"containers": ["cache", "browser"]}},
+		"c": {"url": "http://z", "wake": {"containers": ["cache"]}}
+	}}`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Servers["a"].Error; got != "" {
+		t.Errorf("server a error = %q, want none", got)
+	}
+	if got := cfg.Servers["b"].Error; !strings.Contains(got, `"browser" is already used by server "a"`) {
+		t.Errorf("server b error = %q, want a shared container error", got)
+	}
+	// b is out, so its other container is free for c.
+	if got := cfg.Servers["c"].Error; got != "" {
+		t.Errorf("server c error = %q, want none", got)
+	}
+}
+
 func TestDiffWake(t *testing.T) {
 	parse := func(js string) *Config {
 		t.Helper()
@@ -255,13 +278,13 @@ func TestDiffWake(t *testing.T) {
 	oldCfg := parse(`{"mcpServers": {
 		"plain": {"url": "http://x"},
 		"order": {"url": "http://x", "wake": {"containers": ["a", "b"]}},
-		"idle": {"url": "http://x", "wake": {"containers": ["a"]}},
-		"dropped": {"url": "http://x", "wake": {"containers": ["a"]}}
+		"idle": {"url": "http://x", "wake": {"containers": ["c"]}},
+		"dropped": {"url": "http://x", "wake": {"containers": ["d"]}}
 	}}`)
 	newCfg := parse(`{"mcpServers": {
-		"plain": {"url": "http://x", "wake": {"containers": ["a"]}},
+		"plain": {"url": "http://x", "wake": {"containers": ["e"]}},
 		"order": {"url": "http://x", "wake": {"containers": ["b", "a"]}},
-		"idle": {"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 5, "readyTimeoutSeconds": 10}},
+		"idle": {"url": "http://x", "wake": {"containers": ["c"], "idleMinutes": 5, "readyTimeoutSeconds": 10}},
 		"dropped": {"url": "http://x"}
 	}}`)
 	want := []Change{

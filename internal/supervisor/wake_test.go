@@ -17,6 +17,9 @@ type fakeContainers struct {
 	running  map[string]bool
 	ops      []string
 	startErr map[string]error
+	// startLost lists containers whose start is carried out but whose
+	// answer is lost: Start reports started together with the error.
+	startLost map[string]bool
 	// stopGate, when set, blocks every stop until it is closed.
 	stopGate chan struct{}
 }
@@ -32,6 +35,11 @@ func newFakeContainers(running ...string) *fakeContainers {
 func (f *fakeContainers) Start(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.startLost[name] {
+		f.running[name] = true
+		f.ops = append(f.ops, "start-lost "+name)
+		return true, errBoom
+	}
 	if err := f.startErr[name]; err != nil {
 		f.ops = append(f.ops, "start-failed "+name)
 		return false, err
@@ -201,6 +209,16 @@ func TestWakeStartFailureStopsEarlierContainers(t *testing.T) {
 	if n := h.conn.count.Load(); n != 0 {
 		t.Errorf("connects = %d, want 0", n)
 	}
+}
+
+func TestWakeStopsContainerWhoseStartAnswerWasLost(t *testing.T) {
+	fc := newFakeContainers()
+	fc.startLost = map[string]bool{"app": true}
+	h := newWakeHarness(t, fc, wakeCfg)
+	if err := h.sv.Wake(t.Context(), "w"); !errors.Is(err, ErrServerDown) {
+		t.Fatalf("Wake() error = %v, want ErrServerDown", err)
+	}
+	fc.waitLog(t, "start db, start-lost app, stop app, stop db")
 }
 
 func TestWakeWithoutDockerIsAConfigError(t *testing.T) {

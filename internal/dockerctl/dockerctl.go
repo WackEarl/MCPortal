@@ -103,7 +103,10 @@ func (c *Client) Running(ctx context.Context, name string) (bool, error) {
 
 // Start starts the container. It reports started=false when the container
 // was already running; such a container belongs to someone else and must
-// not be stopped by the caller.
+// not be stopped by the caller. When the request was sent but its answer
+// is lost (timeout, cancelled context), the container may be running
+// because of this call: started is then true together with the error, so
+// that the caller stops it again (stopping a stopped container is harmless).
 func (c *Client) Start(ctx context.Context, name string) (started bool, err error) {
 	running, err := c.Running(ctx, name)
 	if err != nil {
@@ -114,7 +117,7 @@ func (c *Client) Start(ctx context.Context, name string) (started bool, err erro
 	}
 	r, err := c.do(ctx, http.MethodPost, containerPath(name)+"/start")
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	switch r.code {
 	case http.StatusNoContent:

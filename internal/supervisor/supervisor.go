@@ -90,7 +90,8 @@ func Upstream(c *upstream.Connector) Connector {
 // Containers starts and stops the containers of servers with "wake".
 type Containers interface {
 	// Start starts a container. started is false when it was already
-	// running; such a container is never stopped.
+	// running; such a container is never stopped. started is also true
+	// together with an error when the start may have happened.
 	Start(ctx context.Context, name string) (started bool, err error)
 	// Stop stops a container; Docker kills it after timeout.
 	Stop(ctx context.Context, name string, timeout time.Duration) error

@@ -341,11 +341,11 @@ func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stopped <-c
 	var started []string
 	for _, name := range cfg.Wake.Containers {
 		ok, err := o.Containers.Start(ready, name)
+		if ok { // also with err: the start may have happened
+			started = append(started, name)
+		}
 		if err != nil {
 			return fail(started, err)
-		}
-		if ok {
-			started = append(started, name)
 		}
 	}
 	for {
