@@ -137,9 +137,13 @@ func (p *process) signal(sig syscall.Signal) error {
 }
 
 // stop waits for the child to exit after its stdin was closed, then sends
-// SIGTERM and finally SIGKILL to the process group. When ctx is done the
+// SIGTERM and finally SIGKILL to the process group. With a deadline on ctx
+// the steps are shortened so that all of them fit; when ctx is done the
 // group is killed immediately.
 func (p *process) stop(ctx context.Context, grace time.Duration) {
+	if deadline, ok := ctx.Deadline(); ok {
+		grace = min(grace, time.Until(deadline)/3)
+	}
 	steps := []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL}
 	for _, sig := range steps {
 		if sig != 0 {

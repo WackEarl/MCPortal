@@ -411,7 +411,11 @@ func (a *actor) detach(ctx context.Context) {
 // CloseTimeout and survives the cancellation of the runtime context, so
 // that a child is always terminated in order (stdin, SIGTERM, SIGKILL).
 func (a *actor) closeLease(ctx context.Context, l *lease) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts().CloseTimeout)
+	a.closeLeaseWithin(ctx, l, a.opts().CloseTimeout)
+}
+
+func (a *actor) closeLeaseWithin(ctx context.Context, l *lease, timeout time.Duration) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	a.bg.Go(func() {
 		defer cancel()
 		_ = l.conn.Close(cctx) // nothing to do about a failed close
@@ -506,16 +510,23 @@ func (a *actor) pinged(ctx context.Context, r pingResult) {
 	a.ping = a.opts().Clock.NewTimer(a.opts().PingInterval)
 }
 
+// shutdown closes every session within ShutdownTimeout: the process has to
+// exit before the container runtime sends SIGKILL.
 func (a *actor) shutdown(ctx context.Context) {
 	a.cancelConnect(ErrStopped)
 	a.failWaiters(ErrStopped)
 	stopTimer(&a.backoff)
-	a.detach(ctx)
+	stopTimer(&a.idle)
+	stopTimer(&a.ping)
+	if a.current != nil {
+		a.draining[a.current] = true
+		a.current = nil
+	}
 	for l := range a.draining {
 		if l.drain != nil {
 			l.drain.Stop()
 		}
-		a.closeLease(ctx, l)
+		a.closeLeaseWithin(ctx, l, a.opts().ShutdownTimeout)
 	}
 	a.draining = nil
 	// Drain results so that background goroutines never block, then wait.
@@ -528,7 +539,7 @@ func (a *actor) shutdown(ctx context.Context) {
 		select {
 		case r := <-a.connResults:
 			if r.conn != nil {
-				a.closeLease(ctx, &lease{conn: r.conn, cancel: r.cancel})
+				a.closeLeaseWithin(ctx, &lease{conn: r.conn, cancel: r.cancel}, a.opts().ShutdownTimeout)
 			} else {
 				r.cancel()
 			}

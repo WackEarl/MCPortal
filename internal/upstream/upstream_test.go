@@ -391,3 +391,23 @@ func TestRingBuffer(t *testing.T) {
 		t.Errorf("ringBuffer.String() = %q, want %q", got, "cdefg")
 	}
 }
+
+func TestCloseWithDeadlineFitsBudget(t *testing.T) {
+	// A child that ignores stdin EOF and SIGTERM is killed within the
+	// deadline of the close context.
+	srv := &config.Server{Name: "stubborn", Kind: config.KindStdio, Command: "sh", Args: []string{"-c", `trap "" TERM; exec 0<&-; while :; do sleep 1; done`}}
+	opts := Options{Lookup: testLookup, Grace: 5 * time.Second}
+	opts.defaults()
+	p, _, err := startProcess(t.Context(), srv, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	p.stop(ctx, 5*time.Second)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("stop() took %v, want about the 900 ms budget", d)
+	}
+	waitGone(t, p.pgid)
+}
