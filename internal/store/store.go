@@ -14,9 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	_ "modernc.org/sqlite" // database/sql driver "sqlite"
+
+	"github.com/WackEarl/mcportal/internal/clock"
 )
 
 //go:embed migrations/*.sql
@@ -27,15 +28,20 @@ var ErrNotFound = errors.New("not found")
 
 // Store is the SQLite database. It is safe for concurrent use.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	clock clock.Clock
 }
 
 // FileName is the database file inside the data directory.
 const FileName = "mcportal.db"
 
 // Open opens (and creates) the database in dir, which is created with mode
-// 0700, and applies all pending migrations.
-func Open(ctx context.Context, dir string) (*Store, error) {
+// 0700, and applies all pending migrations. clk is the source of all times
+// the store writes itself; nil means the wall clock.
+func Open(ctx context.Context, dir string, clk clock.Clock) (*Store, error) {
+	if clk == nil {
+		clk = clock.Real()
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
@@ -49,7 +55,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, clock: clk}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close() // the migration error is the one that matters
 		return nil, err
@@ -133,7 +139,7 @@ func (s *Store) apply(ctx context.Context, m migration) error {
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", m.version, time.Now().Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", m.version, s.clock.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()

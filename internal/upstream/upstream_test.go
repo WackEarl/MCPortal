@@ -549,3 +549,19 @@ func TestCloseReleasesIdleHTTPConnections(t *testing.T) {
 		t.Errorf("%d connections still open 3 s after Close()", n)
 	}
 }
+
+// A child that ignores SIGTERM and never answers the handshake must not
+// block Connect for the three grace steps of a normal stop: after a failed
+// handshake the whole cleanup gets one grace period.
+func TestFailedHandshakeBoundsCleanupOfHungChild(t *testing.T) {
+	srv := &config.Server{Name: "hung", Kind: config.KindStdio, Command: "sh", Args: []string{"-c", `trap "" TERM; sleep 30`}}
+	const grace = 2 * time.Second
+	start := time.Now()
+	_, err := NewConnector(Options{Lookup: testLookup, Grace: grace}).Connect(t.Context(), srv, 200*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Connect(hung) error = %v, want DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > grace+time.Second {
+		t.Errorf("Connect(hung) took %v, want at most handshake + grace (%v)", d, grace+200*time.Millisecond)
+	}
+}

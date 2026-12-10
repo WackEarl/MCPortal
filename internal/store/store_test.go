@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/WackEarl/mcportal/internal/clock"
 )
 
 func openTest(t *testing.T) (*Store, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
-	s, err := Open(t.Context(), dir)
+	s, err := Open(t.Context(), dir, nil)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -49,7 +51,7 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("SchemaVersion() = %d, %v, want >= 1", v1, err)
 	}
 	s.Close()
-	s2, err := Open(t.Context(), dir)
+	s2, err := Open(t.Context(), dir, nil)
 	if err != nil {
 		t.Fatalf("second Open() error = %v", err)
 	}
@@ -89,7 +91,23 @@ func TestCancelledContext(t *testing.T) {
 	if err := s.SaveSnapshot(ctx, Snapshot{Server: "a"}); err == nil {
 		t.Error("SaveSnapshot(cancelled ctx) error = nil, want error")
 	}
-	if _, err := Open(ctx, t.TempDir()); err == nil {
+	if _, err := Open(ctx, t.TempDir(), nil); err == nil {
 		t.Error("Open(cancelled ctx) error = nil, want error")
+	}
+}
+
+func TestMigrationsUseInjectedClock(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "data"), clock.NewFake(at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var applied int64
+	if err := s.db.QueryRowContext(t.Context(), "SELECT MIN(applied_at) FROM schema_migrations").Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied != at.Unix() {
+		t.Errorf("applied_at = %v, want the injected clock's %v", time.Unix(applied, 0).UTC(), at)
 	}
 }

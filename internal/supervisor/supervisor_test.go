@@ -493,7 +493,7 @@ func TestShutdownClosesEverything(t *testing.T) {
 }
 
 func TestSnapshotServesToolsWithoutWake(t *testing.T) {
-	st, err := store.Open(t.Context(), t.TempDir())
+	st, err := store.Open(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
