@@ -43,6 +43,11 @@ func TestLoadSettingsValuesAndFile(t *testing.T) {
 func TestLoadSettingsErrors(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"MCPORTAL_IDLE_MINUTES": "0"},
+		// Larger values would overflow time.Duration and the byte limit.
+		{"MCPORTAL_IDLE_MINUTES": "9223372036854775807"},
+		{"MCPORTAL_IDLE_MINUTES": "10081"},
+		{"MCPORTAL_MAX_BODY_MB": "9223372036854775807"},
+		{"MCPORTAL_MAX_BODY_MB": "4097"},
 		{"MCPORTAL_MAX_BODY_MB": "x"},
 		{"MCPORTAL_CHILD_UID": "1000"},
 		{"MCPORTAL_CHILD_UID": "-1", "MCPORTAL_CHILD_GID": "1"},

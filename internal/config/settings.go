@@ -53,7 +53,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 			*dst, err = get(name, def)
 		}
 	}
-	num := func(dst *int, name string, def, minVal int) {
+	num := func(dst *int, name string, def, minVal, maxVal int) {
 		if err != nil {
 			return
 		}
@@ -62,8 +62,8 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 			return
 		}
 		n, convErr := strconv.Atoi(v)
-		if convErr != nil || n < minVal {
-			err = fmt.Errorf("%s must be an integer >= %d", name, minVal)
+		if convErr != nil || n < minVal || n > maxVal {
+			err = fmt.Errorf("%s must be an integer from %d to %d", name, minVal, maxVal)
 			return
 		}
 		*dst = n
@@ -89,8 +89,8 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.DataDir, "MCPORTAL_DATA", "/data")
 	str(&s.Listen, "MCPORTAL_LISTEN", ":8080")
 	str(&s.PublicURL, "MCPORTAL_PUBLIC_URL", "")
-	num(&s.IdleMinutes, "MCPORTAL_IDLE_MINUTES", 60, 1)
-	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1)
+	num(&s.IdleMinutes, "MCPORTAL_IDLE_MINUTES", 60, 1, MaxIdleMinutes)
+	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1, MaxBodyMB)
 	s.ChildUID = id("MCPORTAL_CHILD_UID")
 	s.ChildGID = id("MCPORTAL_CHILD_GID")
 	var level string

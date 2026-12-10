@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -155,8 +158,8 @@ func waitExit(t *testing.T, cmd *exec.Cmd, start time.Time) {
 		if err != nil {
 			t.Errorf("serve exited with %v, want exit code 0", err)
 		}
-		if d := time.Since(start); d > 15*time.Second {
-			t.Errorf("shutdown took %v, want < 15s", d)
+		if d := time.Since(start); d > 8*time.Second {
+			t.Errorf("shutdown took %v, want < 8s (docker stop sends SIGKILL after 10s)", d)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("serve did not exit within 20s after SIGTERM")
@@ -173,5 +176,53 @@ func TestServeRejectsInvalidConfig(t *testing.T) {
 	}
 	if code := run(ctx, []string{"serve"}, io.Discard, &errOut, getenv); code != 1 {
 		t.Errorf("run(serve) with invalid config = %d, want 1; log: %s", code, errOut.String())
+	}
+}
+
+// TestShutdownServerCancelsRunningRequests: a request that only ends when
+// its context is cancelled must not hold the shutdown longer than the grace
+// period, and the server must not keep idle connections forever.
+func TestShutdownServerCancelsRunningRequests(t *testing.T) {
+	reqCtx, cancelRequests := context.WithCancel(context.WithoutCancel(t.Context()))
+	defer cancelRequests()
+	started := make(chan struct{})
+	handlerDone := make(chan error, 1)
+	srv := newHTTPServer(reqCtx, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		handlerDone <- r.Context().Err()
+	}))
+	if srv.IdleTimeout <= 0 {
+		t.Errorf("IdleTimeout = %v, want a positive timeout", srv.IdleTimeout)
+	}
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String(), nil)
+	go func() {
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+
+	// The signal context is already cancelled when shutdown starts.
+	sigCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	const grace = 300 * time.Millisecond
+	start := time.Now()
+	shutdownServer(sigCtx, slog.New(slog.DiscardHandler), srv, cancelRequests, grace)
+	if d := time.Since(start); d < grace || d > grace+2*time.Second {
+		t.Errorf("shutdownServer took %v, want about %v", d, grace)
+	}
+	select {
+	case err := <-handlerDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("request context error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the running request was not cancelled after the grace period")
 	}
 }

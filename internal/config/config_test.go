@@ -172,17 +172,20 @@ func TestParseTopLevelErrors(t *testing.T) {
 
 func TestParseServerFieldErrors(t *testing.T) {
 	tests := map[string]string{
-		`{"command": 1}`:                            "command",
-		`{"command": "x", "args": "a"}`:             "args",
-		`{"command": "x", "idleMinutes": 0}`:        "idleMinutes",
-		`{"type": "http"}`:                          "without url",
-		`{"url": "ftp://x"}`:                        "http://",
-		`{"command": "x", "url": "http://x"}`:       "both",
-		`{}`:                                        "neither",
-		`{"type": "docker"}`:                        "docker",
-		`{"type": "weird", "command": "x"}`:         "not supported",
-		`{"command": "x", "unlock": {"tools": []}}`: "tools",
-		`{"command": "x", "unlock": "yes"}`:         "unlock",
+		`{"command": 1}`:                     "command",
+		`{"command": "x", "args": "a"}`:      "args",
+		`{"command": "x", "idleMinutes": 0}`: "idleMinutes",
+		// Larger values would overflow time.Duration.
+		`{"command": "x", "idleMinutes": 9223372036854775807}`: "idleMinutes",
+		`{"command": "x", "idleMinutes": 10081}`:               "idleMinutes",
+		`{"type": "http"}`:                                     "without url",
+		`{"url": "ftp://x"}`:                                   "http://",
+		`{"command": "x", "url": "http://x"}`:                  "both",
+		`{}`:                                                   "neither",
+		`{"type": "docker"}`:                                   "docker",
+		`{"type": "weird", "command": "x"}`:                    "not supported",
+		`{"command": "x", "unlock": {"tools": []}}`:            "tools",
+		`{"command": "x", "unlock": "yes"}`:                    "unlock",
 	}
 	for in, want := range tests {
 		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))

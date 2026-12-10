@@ -19,10 +19,40 @@ import (
 	"github.com/WackEarl/mcportal/internal/web"
 )
 
-// drainTimeout is how long running requests get on shutdown; the rest of
-// the shutdown must fit into the 15 s a container runtime waits before
-// SIGKILL.
-const drainTimeout = 10 * time.Second
+// drainTimeout is how long running requests get on SIGTERM before they are
+// cancelled. The whole shutdown (drain, closing the servers' sessions,
+// closing the store) has to fit into 8 s: a container runtime sends SIGKILL
+// after 10 s by default, which would end the process with exit code 137.
+const drainTimeout = 5 * time.Second
+
+// newHTTPServer returns the HTTP server. Requests derive their context from
+// baseCtx, so that they can be cancelled independently of the signal
+// context.
+func newHTTPServer(baseCtx context.Context, h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Idle keep-alive connections of crashed clients must not live
+		// forever. There is no write timeout: /hub answers late.
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
+		BaseContext:    func(net.Listener) context.Context { return baseCtx },
+	}
+}
+
+// shutdownServer stops accepting connections and gives running requests
+// grace to finish. Afterwards it cancels them (cancelRequests) and cuts the
+// remaining connections, so it returns after at most grace plus a moment.
+func shutdownServer(ctx context.Context, log *slog.Logger, srv *http.Server, cancelRequests context.CancelFunc, grace time.Duration) {
+	// The signal context is cancelled already; shutdown gets its own budget.
+	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
+	defer cancel()
+	if err := srv.Shutdown(drainCtx); err != nil {
+		log.Warn("aborting running requests", "error", err.Error())
+		cancelRequests()
+		_ = srv.Close() // the listener is already closed; remaining connections are cut
+	}
+}
 
 func serve(ctx context.Context, stderr io.Writer, getenv func(string) string) int {
 	settings, err := config.LoadSettings(getenv)
@@ -59,12 +89,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-	}
+	// Requests get their own base context: on SIGTERM they may finish
+	// within drainTimeout and are cancelled only afterwards.
+	reqCtx, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRequests()
+	srv := newHTTPServer(reqCtx, mux)
 	log.Info("listening", "addr", ln.Addr().String())
 
 	var wg sync.WaitGroup
@@ -87,13 +116,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
-	// The signal context is cancelled; shutdown gets its own budget.
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
-	defer cancel()
-	if err := srv.Shutdown(drainCtx); err != nil {
-		log.Warn("aborting running requests", "error", err.Error())
-		_ = srv.Close() // the listener is already closed; remaining connections are cut
-	}
+	shutdownServer(ctx, log, srv, cancelRequests, drainTimeout)
 	wg.Wait()
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

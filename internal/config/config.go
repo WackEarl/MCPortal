@@ -31,6 +31,15 @@ const (
 	MaxUnlockMinutes        = 240
 )
 
+// Limits of the numeric settings. They keep the products with time.Minute
+// and the shift to bytes far away from overflowing.
+const (
+	// MaxIdleMinutes is the longest idle time of a server (one week).
+	MaxIdleMinutes = 7 * 24 * 60
+	// MaxBodyMB is the largest request body limit in MiB.
+	MaxBodyMB = 4096
+)
+
 // ErrInvalidConfig is returned when the file as a whole cannot be used.
 var ErrInvalidConfig = errors.New("invalid config")
 
@@ -234,8 +243,8 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		}
 	}
 	if v, ok := fields["idleMinutes"]; ok {
-		if err := json.Unmarshal(v, &s.IdleMinutes); err != nil || s.IdleMinutes < 1 {
-			return fail("field \"idleMinutes\" must be a positive integer")
+		if err := json.Unmarshal(v, &s.IdleMinutes); err != nil || s.IdleMinutes < 1 || s.IdleMinutes > MaxIdleMinutes {
+			return fail("field \"idleMinutes\" must be an integer from 1 to %d", MaxIdleMinutes)
 		}
 	}
 	if v, ok := fields["unlock"]; ok {

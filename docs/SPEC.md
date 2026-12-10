@@ -14,7 +14,7 @@ This is the English repo version of the specification. It is written neutrally a
 - **Config:** MCPortal reads a Claude-style `mcp.json` (`mcpServers`). Features that are not supported do not work, but say so clearly.
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
-- **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.15.0, current base images and Actions.
+- **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
 - **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked as sister projects. Logo, colour and typeface ("MCP" highlighted, "ortal" styled like "appr") will be presented as 2–3 variants.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
@@ -105,7 +105,7 @@ Every change is logged with server name and field names (without values).
 2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true`; otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
 3. **Clear errors** with a code and a cause (see 5.2).
 4. **Clean process hygiene:** children in their own process group, stderr in a bounded ring buffer plus debug log with server name, zombies handled by a `cmd.Wait` goroutine and `tini` in the image.
-5. **Clean shutdown:** SIGTERM → stop accepting, after 10 s abort running calls, stop children, close DB, **exit code 0 within 15 s** (CI test; avoids SIGKILL exit 137 on container stop).
+5. **Clean shutdown:** SIGTERM → stop accepting, after 5 s abort running calls, stop children by process group (at most 2 s), close DB, **exit code 0 within 8 s** (CI test). Docker's default stop timeout is 10 s; exceeding it ends in SIGKILL and exit code 137.
 6. **Process environment:** children do **not** receive the environment of MCPortal (via `${VAR}` it holds the secrets of all servers), only `PATH`, `HOME`, `LANG`, `TZ`, cache variables and the `env` of the respective server.
 
 ### 4.4 Container wake and sandbox
@@ -273,9 +273,9 @@ Logging `log/slog` JSON (server and bot as fields, no secrets/arguments), versio
 
 ## 11. Tests
 
-Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.15.0, `govulncheck`, CodeQL as with approk). Every fix gets a regression test (red first, then green).
+Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.16.0, `govulncheck`, CodeQL as with approk). Every fix gets a regression test (red first, then green).
 - **Unit:** config (Claude-style format, `${VAR}`, escape, missing variable, strict `unlock` fields, reload diff), tool filter, argument hash (canonical, numbers), unlock state machine (atomic transitions, deny cooldown, dedup, capping), token/password/TOTP/session logic, callback check (time window, replay, wrong signature, unknown run ID, mismatched parameters).
-- **Integration with real transports:** fake MCP servers (stdio via re-exec of the test binary, HTTP via `httptest`), in-process approk fake (signed callbacks, `GET /runs/{id}`), tests for wake/idle/crash/reconnect/backoff with a controllable clock, gate before wake, single-call grant consumption, parallel wakes (`singleflight`), shutdown exit code 0 in < 15 s.
+- **Integration with real transports:** fake MCP servers (stdio via re-exec of the test binary, HTTP via `httptest`), in-process approk fake (signed callbacks, `GET /runs/{id}`), tests for wake/idle/crash/reconnect/backoff with a controllable clock, gate before wake, single-call grant consumption, parallel wakes (`singleflight`), shutdown exit code 0 in < 8 s, also with a running call.
 - **Security:** a child cannot read MCPortal's env and SQLite (UID separation, container test only), body/header limits, CSRF, session fixation, no secrets in logs (log scan in the test), fuzzing for config parser and callback body.
 - **Compatibility:** synthetic fixture with the same field combinations as a real production `mcp.json` (without real values); comparison of the previous setup and MCPortal per meta-tool; contract test against an approk release image (load action, create run, callback signature, `GET /runs`).
 - **Container tests** (image build in CI): `node`, `npx`, `uvx`, `git`, Python 3.12/3.13 present; one `uvx --python 3.13` start.
