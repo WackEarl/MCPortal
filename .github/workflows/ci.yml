@@ -32,6 +32,8 @@ jobs:
         run: sudo env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test -race -count=1 -v -run 'TestChildUIDAndGID' ./internal/upstream
       - name: Fuzz the config parser (short)
         run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s ./internal/config
+      - name: Fuzz the approk callback body (short)
+        run: go test -run '^$' -fuzz '^FuzzCallbackBody$' -fuzztime 15s ./internal/approk
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 

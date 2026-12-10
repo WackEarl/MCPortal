@@ -1,0 +1,246 @@
+// Package approk binds MCPortal to approk (github.com/WackEarl/approk) as an
+// ordinary API client: it requests runs of the unlock action, reads them
+// back and receives approk's signed callbacks. approk itself needs no
+// changes, only the action, an API client and optionally a callback URL.
+package approk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/unlock"
+)
+
+// DefaultAction is the ID of the unlock action in approk.
+const DefaultAction = "mcportal-unlock"
+
+// Errors.
+var (
+	// ErrInvalidParams: a value does not fit the parameter patterns of the
+	// unlock action, so approk would refuse it.
+	ErrInvalidParams = errors.New("value not accepted by the approk unlock action")
+	// ErrUnavailable: approk could not be reached or answered with an error.
+	ErrUnavailable = errors.New("approk unavailable")
+	// ErrRefused: approk refused the request (4xx).
+	ErrRefused = errors.New("approk refused the request")
+)
+
+// The parameter patterns of the unlock action (see docs/approk.md).
+var (
+	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	toolPattern = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
+	codePattern = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
+)
+
+// ValidServerName reports whether approk's unlock action accepts a server
+// name. Locked servers with other names can only be unlocked through the
+// CLI.
+func ValidServerName(name string) bool { return namePattern.MatchString(name) }
+
+// maxResponse limits what is read from an approk answer.
+const maxResponse = 1 << 20
+
+// Options configure the client.
+type Options struct {
+	// BaseURL is approk's address, e.g. https://approk.example.com.
+	BaseURL string
+	// Token is the API token of MCPortal's approk client.
+	Token string
+	// Action is the unlock action; default "mcportal-unlock".
+	Action string
+	// HTTPClient defaults to a client with a 15 s timeout that does not
+	// follow redirects.
+	HTTPClient *http.Client
+}
+
+// Client is an approk API client. It implements unlock.Approver.
+type Client struct {
+	base   *url.URL
+	token  string
+	action string
+	http   *http.Client
+}
+
+// New returns a client.
+func New(opts Options) (*Client, error) {
+	u, err := url.Parse(strings.TrimRight(opts.BaseURL, "/"))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("approk URL must be an absolute http(s) URL without credentials, query or fragment")
+	}
+	if opts.Token == "" {
+		return nil, errors.New("approk token is missing")
+	}
+	if opts.Action == "" {
+		opts.Action = DefaultAction
+	}
+	if !namePattern.MatchString(opts.Action) {
+		return nil, errors.New("approk action ID is invalid")
+	}
+	if opts.HTTPClient == nil {
+		// Never follow redirects: the API answers directly, and a redirect
+		// must not carry the bearer token or the run parameters elsewhere.
+		opts.HTTPClient = &http.Client{
+			Timeout:       15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	return &Client{base: u, token: opts.Token, action: opts.Action, http: opts.HTTPClient}, nil
+}
+
+// Action returns the unlock action ID.
+func (c *Client) Action() string { return c.action }
+
+type runRequest struct {
+	Params map[string]any `json:"params"`
+	Reason string         `json:"reason"`
+}
+
+type runResponse struct {
+	RunID       string `json:"run_id"`
+	State       string `json:"state"`
+	ApprovalURL string `json:"approval_url"`
+}
+
+// Request creates a run of the unlock action with exactly the parameters
+// server, minutes, tool, code and bot (POST /api/v1/actions/{action}/runs).
+// Tool arguments are never sent.
+func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.RunRef, error) {
+	switch {
+	case !namePattern.MatchString(r.Server):
+		return unlock.RunRef{}, fmt.Errorf("%w: server name", ErrInvalidParams)
+	case !namePattern.MatchString(r.Bot):
+		return unlock.RunRef{}, fmt.Errorf("%w: bot name", ErrInvalidParams)
+	case !toolPattern.MatchString(r.Tool):
+		return unlock.RunRef{}, fmt.Errorf("%w: tool name", ErrInvalidParams)
+	case !codePattern.MatchString(r.Code):
+		return unlock.RunRef{}, fmt.Errorf("%w: code", ErrInvalidParams)
+	case r.Minutes < 0 || r.Minutes > 240:
+		return unlock.RunRef{}, fmt.Errorf("%w: minutes", ErrInvalidParams)
+	}
+	short := r.RequestID
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	body, err := json.Marshal(runRequest{
+		Params: map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot},
+		Reason: "MCPortal unlock request " + short,
+	})
+	if err != nil {
+		return unlock.RunRef{}, err
+	}
+	var out runResponse
+	if err := c.do(ctx, http.MethodPost, "/api/v1/actions/"+url.PathEscape(c.action)+"/runs", body, &out); err != nil {
+		return unlock.RunRef{}, err
+	}
+	if out.RunID == "" {
+		return unlock.RunRef{}, fmt.Errorf("%w: answer without run_id", ErrUnavailable)
+	}
+	return unlock.RunRef{ID: out.RunID, ApprovalURL: out.ApprovalURL}, nil
+}
+
+type runEnvelope struct {
+	Run struct {
+		ID        string            `json:"id"`
+		ActionID  string            `json:"action_id"`
+		Kind      string            `json:"kind"`
+		Params    map[string]string `json:"params"`
+		State     string            `json:"state"`
+		CreatedAt time.Time         `json:"created_at"`
+	} `json:"run"`
+}
+
+// Reconcile reads the run back (GET /api/v1/runs/{id}). Only a fixed run
+// of the unlock action in state "succeeded" counts as approved; its
+// parameters are returned for the comparison with MCPortal's own record.
+func (c *Client) Reconcile(ctx context.Context, run unlock.RunRef) (unlock.Outcome, error) {
+	var env runEnvelope
+	if err := c.do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(run.ID), nil, &env); err != nil {
+		return unlock.Outcome{}, err
+	}
+	r := env.Run
+	out := unlock.Outcome{Params: r.Params, CreatedAt: r.CreatedAt, Detail: "approk state " + r.State}
+	if r.ID != run.ID || r.ActionID != c.action || r.Kind != "fixed" {
+		out.Decision, out.Detail = unlock.Ended, "approk run is not a run of the unlock action"
+		return out, nil
+	}
+	out.Decision = decision(r.State)
+	return out, nil
+}
+
+// decision maps approk's run states.
+func decision(state string) unlock.Decision {
+	switch state {
+	case "pending_approval", "dry_run", "queued", "running":
+		return unlock.Undecided
+	case "succeeded":
+		return unlock.Approved
+	case "denied":
+		return unlock.Rejected
+	default: // expired, stale, cancelled, queued_timeout, interrupted, reverting, reverted, halted, ...
+		return unlock.Ended
+	}
+}
+
+type apiError struct {
+	Code string `json:"code"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base.String()+path, rd)
+	if err != nil {
+		return fmt.Errorf("%w: build request", ErrUnavailable)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// The error text may contain the URL; it is not passed on.
+		return fmt.Errorf("%w: connection failed", ErrUnavailable)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return fmt.Errorf("%w: reading the answer failed", ErrUnavailable)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var ae apiError
+		_ = json.Unmarshal(data, &ae) // the code is optional detail
+		kind := ErrUnavailable
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
+			kind = ErrRefused
+		}
+		return fmt.Errorf("%w: HTTP %d %s", kind, resp.StatusCode, sanitizeCode(ae.Code))
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%w: invalid answer", ErrUnavailable)
+	}
+	return nil
+}
+
+// sanitizeCode keeps an approk error code short and printable.
+func sanitizeCode(code string) string {
+	if len(code) > 40 {
+		code = code[:40]
+	}
+	return strconv.Quote(code)
+}

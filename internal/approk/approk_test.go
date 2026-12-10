@@ -1,0 +1,444 @@
+package approk_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/approk"
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/testutil/approkfake"
+	"github.com/WackEarl/mcportal/internal/unlock"
+)
+
+const secret = "whsec_test"
+
+type env struct {
+	fake   *approkfake.Fake
+	client *approk.Client
+	svc    *unlock.Service
+	st     *store.Store
+	clk    *clock.Fake
+	cb     *httptest.Server
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	fake := approkfake.New(approk.DefaultAction)
+	t.Cleanup(fake.Close)
+	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Now())
+	fake.Now = clk.Now
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Approver: client,
+		Limits: func(server string) (int, bool) { return 60, server == "mail" }})
+	cb := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: secret, Clock: clk, Deliveries: st, Reconciler: svc,
+	}))
+	t.Cleanup(cb.Close)
+	fake.Callback, fake.Secret = cb.URL, secret
+	return &env{fake: fake, client: client, svc: svc, st: st, clk: clk, cb: cb}
+}
+
+func (e *env) request(t *testing.T) store.UnlockRequest {
+	t.Helper()
+	minutes := 15
+	st, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail", Minutes: &minutes})
+	if err != nil || st.ApprovalError != "" || st.Request.RunID == "" {
+		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
+	}
+	return st.Request
+}
+
+func granted(t *testing.T, e *env) bool {
+	t.Helper()
+	_, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+func TestRunRequestCarriesOnlyTheFiveParameters(t *testing.T) {
+	e := newEnv(t)
+	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{
+		Bot: "alpha", Server: "mail", Tool: "send_mail", Args: []byte(`{"to": "secret-recipient@example.com", "body": "top secret"}`),
+	}))
+	if !ok || le.ApprovalError != "" {
+		t.Fatalf("Gate() = %v", le)
+	}
+	runs := e.fake.Runs()
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(runs))
+	}
+	p := runs[0].Params
+	if p["server"] != "mail" || p["minutes"] != "0" || p["tool"] != "send_mail" || p["code"] != le.Request.Code || p["bot"] != "alpha" || len(p) != 5 {
+		t.Errorf("run params = %v", p)
+	}
+	for _, body := range e.fake.Bodies() {
+		if bytes.Contains(body, []byte("secret-recipient")) || bytes.Contains(body, []byte("top secret")) {
+			t.Errorf("tool arguments sent to approk: %s", body)
+		}
+		if !bytes.Contains(body, []byte(`"reason":"MCPortal unlock request `+le.Request.ID[:8]+`"`)) {
+			t.Errorf("reason missing: %s", body)
+		}
+	}
+}
+
+func TestCallbackTriggersReadBackAndGrantsOnce(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	r := e.request(t)
+	// approved but not finished: nothing yet.
+	e.fake.SetState(r.RunID, "running")
+	if status, _, err := e.fake.Notify(ctx, r.RunID, "approved"); err != nil || status != http.StatusOK {
+		t.Fatalf("Notify(approved) = %d, %v", status, err)
+	}
+	if granted(t, e) {
+		t.Fatal("granted before the run succeeded")
+	}
+	e.fake.SetState(r.RunID, "succeeded")
+	status, delivery, err := e.fake.Notify(ctx, r.RunID, "run_finished")
+	if err != nil || status != http.StatusOK || !granted(t, e) {
+		t.Fatalf("Notify(run_finished) = %d, %v, granted %v", status, err, granted(t, e))
+	}
+	until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+	if !until.Equal(e.clk.Now().Add(15 * time.Minute).Truncate(time.Millisecond)) {
+		t.Errorf("unlocked until %v, want +15 min from the request", until)
+	}
+	if known, _ := e.st.DeliveryKnown(ctx, delivery); !known {
+		t.Error("delivery not recorded")
+	}
+	got, _ := e.st.GetRequest(ctx, r.ID)
+	if got.State != store.StateGranted || got.DecidedVia != "approk" {
+		t.Errorf("request = %+v", got)
+	}
+}
+
+func TestPollingWorksWithoutCallback(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	if err := e.svc.ReconcileRun(t.Context(), r.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if !granted(t, e) {
+		t.Error("poll did not grant")
+	}
+}
+
+func TestDeniedRunEndsRequestWithCooldown(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "denied")
+	if status, _, _ := e.fake.Notify(t.Context(), r.RunID, "denied"); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if _, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail"}); !errors.Is(err, unlock.ErrDenied) {
+		t.Errorf("RequestUnlock(after denial) = %v, want ErrDenied", err)
+	}
+}
+
+func TestTamperedRunIsNotGranted(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetParam(r.RunID, "minutes", "240")
+	e.fake.SetState(r.RunID, "succeeded")
+	if status, _, _ := e.fake.Notify(t.Context(), r.RunID, "run_finished"); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if granted(t, e) {
+		t.Error("run with other parameters granted")
+	}
+}
+
+func TestCallbackChecks(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	body := []byte(`{"source":"approk","event":"run_finished","delivery_id":"d-1","run_id":"` + r.RunID + `"}`)
+	post := func(method string, body []byte, sig, delivery string) int {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, method, e.cb.URL, bytes.NewReader(body))
+		if sig != "" {
+			req.Header.Set(approk.HeaderSignature, sig)
+		}
+		if delivery != "" {
+			req.Header.Set(approk.HeaderDelivery, delivery)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var b bytes.Buffer
+		_, _ = b.ReadFrom(resp.Body)
+		if resp.StatusCode == http.StatusUnauthorized && b.Len() > 0 {
+			t.Errorf("401 with a reason in the body: %q", b.String())
+		}
+		return resp.StatusCode
+	}
+	now := e.clk.Now()
+	cases := []struct {
+		name   string
+		method string
+		body   []byte
+		sig    string
+		want   int
+	}{
+		{"GET", http.MethodGet, body, approk.Sign(secret, now, body), http.StatusUnauthorized},
+		{"no signature", http.MethodPost, body, "", http.StatusUnauthorized},
+		{"wrong secret", http.MethodPost, body, approk.Sign("other", now, body), http.StatusUnauthorized},
+		{"other body", http.MethodPost, append(bytes.Clone(body), ' '), approk.Sign(secret, now, body), http.StatusUnauthorized},
+		{"too old", http.MethodPost, body, approk.Sign(secret, now.Add(-6*time.Minute), body), http.StatusUnauthorized},
+		{"in the future", http.MethodPost, body, approk.Sign(secret, now.Add(2*time.Minute), body), http.StatusUnauthorized},
+		{"garbage signature", http.MethodPost, body, "t=abc,v1=zz", http.StatusUnauthorized},
+		{"too large", http.MethodPost, bytes.Repeat([]byte("x"), 65<<10), approk.Sign(secret, now, bytes.Repeat([]byte("x"), 65<<10)), http.StatusUnauthorized},
+		{"not JSON", http.MethodPost, []byte("hello"), approk.Sign(secret, now, []byte("hello")), http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		if got := post(tc.method, tc.body, tc.sig, ""); got != tc.want {
+			t.Errorf("%s: status %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if granted(t, e) {
+		t.Fatal("a rejected callback granted")
+	}
+	if got := post(http.MethodPost, body, approk.Sign(secret, now, body), "other-delivery"); got != http.StatusUnauthorized {
+		t.Errorf("delivery header differing from the body: %d", got)
+	}
+	// 4:59 old is still fine.
+	if got := post(http.MethodPost, body, approk.Sign(secret, now.Add(-299*time.Second), body), "d-1"); got != http.StatusOK || !granted(t, e) {
+		t.Fatalf("valid callback: status %d, granted %v", got, granted(t, e))
+	}
+	// Replay of the same delivery: no effect. Revoke first to see it.
+	if _, err := e.svc.Lock(ctx, "alpha", "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if got := post(http.MethodPost, body, approk.Sign(secret, now, body), "d-1"); got != http.StatusOK || granted(t, e) {
+		t.Errorf("replay: status %d, granted %v", got, granted(t, e))
+	}
+	// A new delivery for the same run: the run grants only once.
+	body2 := []byte(`{"delivery_id":"d-2","run_id":"` + r.RunID + `"}`)
+	if got := post(http.MethodPost, body2, approk.Sign(secret, now, body2), ""); got != http.StatusOK || granted(t, e) {
+		t.Errorf("second delivery for the run: status %d, granted %v", got, granted(t, e))
+	}
+	// Unknown run: 200, ignored.
+	body3 := []byte(`{"delivery_id":"d-3","run_id":"unknown"}`)
+	if got := post(http.MethodPost, body3, approk.Sign(secret, now, body3), ""); got != http.StatusOK {
+		t.Errorf("unknown run: status %d, want 200", got)
+	}
+}
+
+func TestCallbackReturns503WhenReadBackFails(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetFail(true)
+	status, delivery, err := e.fake.Notify(t.Context(), r.RunID, "run_finished")
+	if err != nil || status != http.StatusServiceUnavailable {
+		t.Errorf("Notify() = %d, %v, want 503", status, err)
+	}
+	if known, _ := e.st.DeliveryKnown(t.Context(), delivery); known {
+		t.Error("failed delivery recorded; approk's retry would be dropped")
+	}
+	// The retry succeeds once approk answers again.
+	e.fake.SetFail(false)
+	e.fake.SetState(r.RunID, "succeeded")
+	if status, _, _ := e.fake.Notify(t.Context(), r.RunID, "run_finished"); status != http.StatusOK || !granted(t, e) {
+		t.Errorf("retry: %d, granted %v", status, granted(t, e))
+	}
+}
+
+func TestClientErrors(t *testing.T) {
+	for _, raw := range []string{"", "ftp://x", "https://user:pw@x", "https://x?q=1", "/relative"} {
+		if _, err := approk.New(approk.Options{BaseURL: raw, Token: "t"}); err == nil {
+			t.Errorf("New(%q) error = nil", raw)
+		}
+	}
+	if _, err := approk.New(approk.Options{BaseURL: "https://x"}); err == nil {
+		t.Error("New(no token) error = nil")
+	}
+	fake := approkfake.New(approk.DefaultAction)
+	defer fake.Close()
+	ctx := t.Context()
+	good := unlock.ApprovalRequest{RequestID: "0123456789", Server: "mail", Tool: "send", Minutes: 5, Code: "ABC234", Bot: "alpha"}
+
+	wrongToken, _ := approk.New(approk.Options{BaseURL: fake.URL, Token: "wrong"})
+	if _, err := wrongToken.Request(ctx, good); !errors.Is(err, approk.ErrRefused) {
+		t.Errorf("wrong token: %v, want ErrRefused", err)
+	}
+	if strings.Contains(fmtErr(ctx, wrongToken, good), "wrong") {
+		t.Error("error text contains the token")
+	}
+	c, _ := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token})
+	for name, r := range map[string]unlock.ApprovalRequest{
+		"server": {Server: "Mail.Server", Bot: "alpha", Code: "ABC234"},
+		"bot":    {Server: "mail", Bot: "Alpha", Code: "ABC234"},
+		"tool":   {Server: "mail", Bot: "alpha", Code: "ABC234", Tool: "a b"},
+		"code":   {Server: "mail", Bot: "alpha", Code: "ABC10O"},
+	} {
+		if _, err := c.Request(ctx, r); !errors.Is(err, approk.ErrInvalidParams) {
+			t.Errorf("invalid %s: %v, want ErrInvalidParams", name, err)
+		}
+	}
+	fake.SetFail(true)
+	if _, err := c.Request(ctx, good); !errors.Is(err, approk.ErrUnavailable) {
+		t.Errorf("approk down: %v, want ErrUnavailable", err)
+	}
+	if _, err := c.Reconcile(ctx, unlock.RunRef{ID: "x"}); !errors.Is(err, approk.ErrUnavailable) {
+		t.Errorf("Reconcile(approk down): %v", err)
+	}
+	fake.SetFail(false)
+	if _, err := c.Reconcile(ctx, unlock.RunRef{ID: "missing"}); !errors.Is(err, approk.ErrRefused) {
+		t.Errorf("Reconcile(unknown run): %v, want ErrRefused", err)
+	}
+	other, _ := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token, Action: "other-action"})
+	if _, err := other.Request(ctx, good); !errors.Is(err, approk.ErrRefused) {
+		t.Errorf("unknown action: %v", err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.Request(cctx, good); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled ctx: %v, want context.Canceled", err)
+	}
+}
+
+func fmtErr(ctx context.Context, c *approk.Client, r unlock.ApprovalRequest) string {
+	_, err := c.Request(ctx, r)
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func TestReconcileChecksActionAndKind(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"run":{"id":"r1","action_id":"other","kind":"fixed","state":"succeeded","params":{},"created_at":"2026-12-10T12:00:00Z"}}`))
+	}))
+	defer srv.Close()
+	c, _ := approk.New(approk.Options{BaseURL: srv.URL, Token: "t"})
+	out, err := c.Reconcile(t.Context(), unlock.RunRef{ID: "r1"})
+	if err != nil || out.Decision != unlock.Ended {
+		t.Errorf("Reconcile(other action) = %+v, %v, want Ended", out, err)
+	}
+}
+
+func FuzzCallbackBody(f *testing.F) {
+	f.Add([]byte(`{"delivery_id":"d","run_id":"r"}`))
+	f.Add([]byte(`{"delivery_id":"","run_id":null}`))
+	f.Add([]byte(`[]`))
+	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
+	h := approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: secret, Clock: clk, Deliveries: memDeliveries{}, Reconciler: nopReconciler{},
+	})
+	f.Fuzz(func(t *testing.T, body []byte) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/approk/callback", bytes.NewReader(body))
+		req.Header.Set(approk.HeaderSignature, approk.Sign(secret, clk.Now(), body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusUnauthorized {
+			t.Errorf("status %d for %q", rec.Code, body)
+		}
+	})
+}
+
+type memDeliveries struct{}
+
+func (memDeliveries) DeliveryKnown(context.Context, string) (bool, error) { return false, nil }
+func (memDeliveries) RecordDelivery(context.Context, string) error        { return nil }
+
+type nopReconciler struct{}
+
+func (nopReconciler) ReconcileRun(context.Context, string) error { return nil }
+
+func TestCallbackWithoutSecretRejectsEverything(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: "", Clock: e.clk, Deliveries: e.st, Reconciler: e.svc,
+	}))
+	t.Cleanup(srv.Close)
+	// With an empty secret anybody could compute a valid signature.
+	body := []byte(`{"delivery_id":"d-1","run_id":"` + r.RunID + `"}`)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, bytes.NewReader(body))
+	req.Header.Set(approk.HeaderSignature, approk.Sign("", e.clk.Now(), body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || granted(t, e) {
+		t.Errorf("callback signed with an empty secret: status %d, granted %v; want 401 and no grant", resp.StatusCode, granted(t, e))
+	}
+}
+
+func TestCallbackBodyReadHasADeadline(t *testing.T) {
+	e := newEnv(t)
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: secret, Clock: e.clk, Deliveries: e.st, Reconciler: e.svc, ReadTimeout: 300 * time.Millisecond,
+	}))
+	t.Cleanup(srv.Close)
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Promise a body and never send it (slow-body client).
+	if _, err := conn.Write([]byte("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	start := time.Now()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil && line == "" && time.Since(start) >= 3*time.Second-100*time.Millisecond {
+		t.Fatalf("a stalled callback body was not cut off within 3 s: %v", err)
+	}
+	if line != "" && !strings.Contains(line, "401") {
+		t.Errorf("response = %q, want 401", line)
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	t.Cleanup(other.Close)
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	c, err := approk.New(approk.Options{BaseURL: redirector.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Reconcile(t.Context(), unlock.RunRef{ID: "run1"}); err == nil {
+		t.Error("Reconcile() followed a redirect without an error")
+	}
+	if _, err := c.Request(t.Context(), unlock.ApprovalRequest{Server: "mail", Bot: "alpha", Tool: "t", Code: "ABC234", RequestID: "0123456789abcdef"}); err == nil {
+		t.Error("Request() followed a redirect without an error")
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the redirect target received %d requests, want 0", hits.Load())
+	}
+}

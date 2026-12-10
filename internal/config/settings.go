@@ -21,6 +21,13 @@ type Settings struct {
 	ChildUID    *uint32
 	ChildGID    *uint32
 	LogLevel    slog.Level
+	// approk binding (all optional). Without URL and token the approk path
+	// is off; without the callback secret there is no callback endpoint and
+	// MCPortal only polls.
+	ApprokURL            string
+	ApprokToken          string
+	ApprokCallbackSecret string
+	ApprokAction         string
 	// InsecureNoAuth allows serving /hub without bot authentication. Bot
 	// tokens are not implemented yet; without this switch serve refuses to
 	// start.
@@ -93,6 +100,10 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1, MaxBodyMB)
 	s.ChildUID = id("MCPORTAL_CHILD_UID")
 	s.ChildGID = id("MCPORTAL_CHILD_GID")
+	str(&s.ApprokURL, "MCPORTAL_APPROK_URL", "")
+	str(&s.ApprokToken, "MCPORTAL_APPROK_TOKEN", "")
+	str(&s.ApprokCallbackSecret, "MCPORTAL_APPROK_CALLBACK_SECRET", "")
+	str(&s.ApprokAction, "MCPORTAL_APPROK_ACTION", "mcportal-unlock")
 	var level string
 	str(&level, "MCPORTAL_LOG_LEVEL", "info")
 	var insecure string
@@ -102,6 +113,12 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	}
 	if (s.ChildUID == nil) != (s.ChildGID == nil) {
 		return nil, errors.New("MCPORTAL_CHILD_UID and MCPORTAL_CHILD_GID must be set together")
+	}
+	if (s.ApprokURL == "") != (s.ApprokToken == "") {
+		return nil, errors.New("MCPORTAL_APPROK_URL and MCPORTAL_APPROK_TOKEN must be set together")
+	}
+	if s.ApprokCallbackSecret != "" && s.ApprokURL == "" {
+		return nil, errors.New("MCPORTAL_APPROK_CALLBACK_SECRET needs MCPORTAL_APPROK_URL and MCPORTAL_APPROK_TOKEN")
 	}
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)

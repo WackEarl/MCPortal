@@ -1,0 +1,256 @@
+// Package approkfake is an in-process approk for tests: it accepts run
+// requests for one action, serves GET /api/v1/runs/{id} and sends signed
+// callbacks like approk does.
+package approkfake
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/approk"
+)
+
+// Token is the API token the fake accepts.
+const Token = "test-approk-token"
+
+// Run is a run in the fake.
+type Run struct {
+	ID        string
+	Action    string
+	Params    map[string]string
+	State     string
+	CreatedAt time.Time
+}
+
+// Fake is the fake approk server.
+type Fake struct {
+	*httptest.Server
+	Action string
+
+	mu       sync.Mutex
+	runs     map[string]*Run
+	bodies   [][]byte // raw run requests, for leak checks
+	Now      func() time.Time
+	Fail     bool // answer 503 to everything
+	Callback string
+	Secret   string
+}
+
+var (
+	name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	tool = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
+	code = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
+)
+
+// New starts a fake with the given unlock action.
+func New(action string) *Fake {
+	f := &Fake{Action: action, runs: map[string]*Run{}, Now: time.Now}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/actions/{id}/runs", f.requestRun)
+	mux.HandleFunc("GET /api/v1/runs/{id}", f.getRun)
+	f.Server = httptest.NewServer(f.auth(mux))
+	return f
+}
+
+func (f *Fake) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		fail := f.Fail
+		f.mu.Unlock()
+		if fail {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "down", "code": "internal"})
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+Token {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized", "code": "unauthorized"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func newID() string {
+	b := make([]byte, 10)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// requestRun checks the parameters like approk's action definition does
+// (types, patterns, ranges, no unknown parameters).
+func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("id") != f.Action {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such action", "code": "not_found"})
+		return
+	}
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(r.Body)
+	var req struct {
+		Params map[string]any `json:"params"`
+		Reason string         `json:"reason"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json", "code": "bad_request"})
+		return
+	}
+	params := map[string]string{}
+	bad := func(p string) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid", "code": "validation_failed", "details": []string{p}})
+	}
+	for k, v := range req.Params {
+		switch k {
+		case "server", "bot", "tool", "code":
+			s, ok := v.(string)
+			pat := map[string]*regexp.Regexp{"server": name, "bot": name, "tool": tool, "code": code}[k]
+			if !ok || !pat.MatchString(s) {
+				bad(k)
+				return
+			}
+			params[k] = s
+		case "minutes":
+			n, ok := v.(float64)
+			if !ok || n != float64(int(n)) || n < 0 || n > 240 {
+				bad(k)
+				return
+			}
+			params[k] = strconv.Itoa(int(n))
+		default:
+			bad("unknown parameter " + k)
+			return
+		}
+	}
+	for _, k := range []string{"server", "minutes", "code", "bot"} {
+		if _, ok := params[k]; !ok {
+			bad(k)
+			return
+		}
+	}
+	if _, ok := params["tool"]; !ok {
+		params["tool"] = ""
+	}
+	f.mu.Lock()
+	run := &Run{ID: newID(), Action: f.Action, Params: params, State: "pending_approval", CreatedAt: f.Now().UTC()}
+	f.runs[run.ID] = run
+	f.bodies = append(f.bodies, buf.Bytes())
+	f.mu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"run_id": run.ID, "state": run.State, "approval_url": f.URL + "/approvals/" + run.ID, "warnings": []string{},
+	})
+}
+
+func (f *Fake) getRun(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	run, ok := f.runs[r.PathValue("id")]
+	var out map[string]any
+	if ok {
+		out = map[string]any{"run": map[string]any{
+			"id": run.ID, "action_id": run.Action, "kind": "fixed", "params": run.Params, "state": run.State,
+			"created_at": run.CreatedAt, "started_at": time.Time{}, "finished_at": time.Time{}, "parts": []any{},
+		}}
+	}
+	f.mu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found", "code": "not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// SetFail makes every API call fail with 503.
+func (f *Fake) SetFail(fail bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Fail = fail
+}
+
+// Runs returns copies of all runs.
+func (f *Fake) Runs() []Run {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]Run, 0, len(f.runs))
+	for _, r := range f.runs {
+		out = append(out, *r)
+	}
+	return out
+}
+
+// Bodies returns the raw bodies of all run requests.
+func (f *Fake) Bodies() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]byte(nil), f.bodies...)
+}
+
+// SetState changes a run's state (and optionally a parameter, to simulate
+// tampering).
+func (f *Fake) SetState(runID, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.runs[runID]; ok {
+		r.State = state
+	}
+}
+
+// SetParam changes a parameter of a run.
+func (f *Fake) SetParam(runID, key, value string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.runs[runID]; ok {
+		r.Params[key] = value
+	}
+}
+
+// Notify sends a signed callback for the run to f.Callback, like approk.
+// It returns the HTTP status and the delivery ID.
+func (f *Fake) Notify(ctx context.Context, runID, event string) (int, string, error) {
+	f.mu.Lock()
+	run, ok := f.runs[runID]
+	state := ""
+	if ok {
+		state = run.State
+	}
+	f.mu.Unlock()
+	delivery := newID()
+	body, err := json.Marshal(map[string]any{
+		"source": "approk", "event": event, "delivery_id": delivery, "run_id": runID,
+		"action": f.Action, "kind": "fixed", "state": state,
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	status, err := f.Deliver(ctx, body, delivery, event, f.Now())
+	return status, delivery, err
+}
+
+// Deliver posts a raw callback body signed at time t.
+func (f *Fake) Deliver(ctx context.Context, body []byte, delivery, event string, t time.Time) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.Callback, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(approk.HeaderSignature, approk.Sign(f.Secret, t, body))
+	req.Header.Set(approk.HeaderDelivery, delivery)
+	req.Header.Set(approk.HeaderEvent, event)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("deliver callback: %w", err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
+}

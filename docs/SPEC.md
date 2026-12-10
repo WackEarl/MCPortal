@@ -210,7 +210,8 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 3. **Mapping:** `run_id` must belong to one of MCPortal's own requests in state `pending`; unknown → 200, ignored (no retry storms; approk retries only on 5xx/408/429).
 4. **Query back:** `GET /api/v1/runs/{id}` with MCPortal's own token. Grant **only** if action = `mcportal-unlock`, state = `succeeded`, the run's parameters match the request (server, minutes, tool, code, bot; if the run does not expose `params`, see 15.4) and the run started after the request. `denied`/`expired`/`stale`/`cancelled` end the request (denial with cooldown).
 5. **Exactly once:** state change `pending → granted` is atomic; a second callback or poll for the same `run_id` changes nothing. Duration and binding come **from MCPortal's own request**, never from the callback.
-6. **Poll as fallback:** while requests are open, MCPortal polls the runs every 5 s. If the callback fails (or no URL/secret is configured) it still works; without a secret MCPortal has **no** inbound endpoint for approk.
+6. **Details decided during implementation:** the delivery ID is taken from the signed body (`delivery_id`), the header must agree; a failed query back answers `503` and records no delivery, so approk retries; a run counts as "started after the request" if its `created_at` is at most 1 minute (clock tolerance) before the request; only `denied` starts the cooldown, other final states end the request without one; a single-call grant is valid 10 minutes; `request_unlock` without `minutes` asks for 60 minutes (capped to `maxMinutes`); `request_unlock` with `minutes: 0` is refused, single-call requests come from the locked call itself.
+7. **Poll as fallback:** while requests are open, MCPortal polls the runs every 5 s. If the callback fails (or no URL/secret is configured) it still works; without a secret MCPortal has **no** inbound endpoint for approk.
 
 ### 8.4 Threat model
 | Risk | Effect in MCPortal | Countermeasure |
@@ -329,7 +330,7 @@ Approved on 2026-12-10 (all points accepted, following the recommendations):
 1. **Grant binding:** time-window grant = bot + server; single-call grant = bot + server + tool + argument hash (7.2).
 2. **Bot name in approk:** yes. The action `mcportal-unlock` gets the parameter `bot` (pattern like `server`); approk shows the bot name (8.1). Arguments stay in MCPortal.
 3. **UID separation:** ops clarifies which UID/GID the stdio children get without failing on write permissions of the data volumes; to be agreed during implementation.
-4. **Does the approk run expose `params`?** Check in a spike against approk 1.0. If not, the binding stays via run ID and MCPortal's own record and the parameter comparison is dropped.
+4. **Does the approk run expose `params`?** Yes (spike against approk 1.0.0-rc4, `api/openapi.yaml`): `GET /api/v1/runs/{id}` returns `run.params` as a map of strings (integers formatted in decimal, secret values masked), plus `run.action_id`, `run.kind`, `run.state` and `run.created_at`. The parameter comparison is kept (details in [approk.md](approk.md)).
 5. **Container wake for the emulator chain** (emulator + device bridge): not in v1, stays with the existing test-container server; v1 covers single containers only (12.1).
 6. **Docker sandbox:** in v1, but as the last package (10). May slip past 1.0.0 if it blocks the migration.
 7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.

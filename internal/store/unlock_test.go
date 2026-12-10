@@ -1,0 +1,208 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+)
+
+func openFake(t *testing.T) (*Store, *clock.Fake) {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, clk
+}
+
+func newReq(id, bot, server string, minutes int, now time.Time) UnlockRequest {
+	return UnlockRequest{ID: id, Code: "ABC234", Bot: bot, Server: server, Tool: "send", ArgHash: "h", Minutes: minutes, ExpiresAt: now.Add(10 * time.Minute)}
+}
+
+func TestCreateRequestDedupPerBotAndServer(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	r1, created, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 30, clk.Now()))
+	if err != nil || !created || r1.State != StatePending {
+		t.Fatalf("CreateRequest(r1) = %+v, %v, %v", r1, created, err)
+	}
+	r2, created, err := s.CreateRequest(ctx, newReq("r2", "alpha", "mail", 0, clk.Now()))
+	if err != nil || created || r2.ID != "r1" {
+		t.Errorf("CreateRequest(r2) = %s, created %v, %v; want the open r1", r2.ID, created, err)
+	}
+	if _, created, err := s.CreateRequest(ctx, newReq("r3", "beta", "mail", 30, clk.Now())); err != nil || !created {
+		t.Errorf("CreateRequest(other bot) created = %v, %v", created, err)
+	}
+	// After expiry a new request is possible; the old one is audited as expired.
+	clk.Advance(10 * time.Minute)
+	if r, created, err := s.CreateRequest(ctx, newReq("r4", "alpha", "mail", 30, clk.Now())); err != nil || !created || r.ID != "r4" {
+		t.Errorf("CreateRequest(after expiry) = %s, %v, %v", r.ID, created, err)
+	}
+	old, err := s.GetRequest(ctx, "r1")
+	if err != nil || old.State != StateExpired {
+		t.Errorf("r1 state = %q, %v, want expired", old.State, err)
+	}
+}
+
+func TestDecideIsAtomic(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			_, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: i%2 == 0, Duration: 30 * time.Minute, Via: "cli", Actor: "op"})
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case !errors.Is(err, ErrNotPending):
+				t.Errorf("Decide() error = %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Errorf("%d decisions won, want exactly 1", wins.Load())
+	}
+}
+
+func TestDecideRejectsExpiredRequest(t *testing.T) {
+	s, clk := openFake(t)
+	if _, _, err := s.CreateRequest(t.Context(), newReq("r1", "alpha", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(10 * time.Minute)
+	if _, err := s.Decide(t.Context(), Decision{RequestID: "r1", Grant: true, Duration: time.Hour, Via: "cli"}); !errors.Is(err, ErrNotPending) {
+		t.Errorf("Decide(expired) error = %v, want ErrNotPending", err)
+	}
+}
+
+func TestWindowGrantAndExpiry(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "approk", Actor: "approk"}); err != nil {
+		t.Fatal(err)
+	}
+	until, ok, err := s.WindowUntil(ctx, "alpha", "mail")
+	if err != nil || !ok || !until.Equal(clk.Now().Add(30*time.Minute)) {
+		t.Errorf("WindowUntil() = %v, %v, %v", until, ok, err)
+	}
+	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail"); ok {
+		t.Error("grant of alpha applies to beta")
+	}
+	clk.Advance(30 * time.Minute)
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+		t.Error("grant still active at its expiry")
+	}
+	ended, err := s.Sweep(ctx)
+	if err != nil || len(ended) != 1 || ended[0] != "mail" {
+		t.Errorf("Sweep() = %v, %v, want [mail]", ended, err)
+	}
+	if ended, _ := s.Sweep(ctx); len(ended) != 0 {
+		t.Errorf("second Sweep() = %v, want none", ended)
+	}
+}
+
+func TestConsumeOnceExactlyOnce(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 0, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 10 * time.Minute, Via: "cli"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.ConsumeOnce(ctx, "alpha", "mail", "send", "other-hash"); ok {
+		t.Error("ConsumeOnce(other argument hash) = true")
+	}
+	if ok, _ := s.ConsumeOnce(ctx, "alpha", "mail", "other", "h"); ok {
+		t.Error("ConsumeOnce(other tool) = true")
+	}
+	if ok, _ := s.ConsumeOnce(ctx, "beta", "mail", "send", "h"); ok {
+		t.Error("ConsumeOnce(other bot) = true")
+	}
+	var used atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			ok, err := s.ConsumeOnce(ctx, "alpha", "mail", "send", "h")
+			if err != nil {
+				t.Errorf("ConsumeOnce() error = %v", err)
+			}
+			if ok {
+				used.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if used.Load() != 1 {
+		t.Errorf("grant used %d times, want 1", used.Load())
+	}
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+		t.Error("single-call grant counts as a time window")
+	}
+}
+
+func TestRevokeDenialAndDeliveries(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := s.HasGrants(ctx, "mail"); !has {
+		t.Error("HasGrants() = false after GrantWindow")
+	}
+	if n, err := s.RevokeGrants(ctx, "alpha", "mail", "alpha"); err != nil || n != 1 {
+		t.Errorf("RevokeGrants() = %d, %v, want 1", n, err)
+	}
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 5, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Via: "cli"}); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, err := s.LastDenial(ctx, "alpha", "mail"); err != nil || !ok || !at.Equal(clk.Now()) {
+		t.Errorf("LastDenial() = %v, %v, %v", at, ok, err)
+	}
+	if known, _ := s.DeliveryKnown(ctx, "d1"); known {
+		t.Error("unknown delivery reported as known")
+	}
+	if err := s.RecordDelivery(ctx, "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if known, _ := s.DeliveryKnown(ctx, "d1"); !known {
+		t.Error("recorded delivery not known")
+	}
+	clk.Advance(25 * time.Hour)
+	if _, err := s.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if known, _ := s.DeliveryKnown(ctx, "d1"); known {
+		t.Error("delivery older than 24 h not swept")
+	}
+	entries, err := s.ListAudit(ctx, 10)
+	if err != nil || len(entries) < 4 {
+		t.Fatalf("ListAudit() = %d entries, %v", len(entries), err)
+	}
+	var events []string
+	for _, e := range entries {
+		events = append(events, e.Event)
+	}
+	if got := fmt.Sprint(events); got != "[denied request_created grant_revoked granted_via_cli]" {
+		t.Errorf("audit events (newest first) = %s", got)
+	}
+}

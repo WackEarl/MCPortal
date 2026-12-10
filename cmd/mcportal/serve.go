@@ -12,12 +12,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WackEarl/mcportal/internal/approk"
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/unlock"
 	"github.com/WackEarl/mcportal/internal/upstream"
 	"github.com/WackEarl/mcportal/internal/web"
 )
@@ -95,6 +98,10 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	defer db.Close()
 
+	approver, err := newApprover(log, settings, cfg)
+	if err != nil {
+		return err
+	}
 	if settings.ChildUID == nil && os.Geteuid() == 0 {
 		log.Warn("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants")
 	}
@@ -113,16 +120,39 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	supDone := make(chan error, 1)
 	go func() { supDone <- sv.Run(supCtx, cfg) }()
 
-	hb := hub.New(sv, hub.Options{Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20})
+	us := unlock.New(unlock.Options{
+		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv),
+		OnGrantsEnded: func(ctx context.Context, server string) {
+			// On-demand servers sleep when their last unlock ended.
+			if err := sv.Sleep(ctx, server); err != nil && !errors.Is(err, supervisor.ErrAlwaysRunning) && !errors.Is(err, supervisor.ErrUnknownServer) {
+				log.Warn("putting the server to sleep after its last unlock failed", "server", server, "error", err.Error())
+			}
+		},
+	})
+	unlockDone := make(chan error, 1)
+	go func() { unlockDone <- us.Run(supCtx) }() // ends with the supervisor context
+
+	hb := hub.New(sv, hub.Options{Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us})
 	hb.SetUnlockVisible(cfg.HasUnlock())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
 	mux.HandleFunc("GET /health", web.Livez)
-	mux.Handle("/hub", hb.Handler())
+	mux.Handle("/hub", insecureBot(hb.Handler()))
+	if approver != nil && settings.ApprokCallbackSecret != "" {
+		mux.Handle("/approk/callback", approk.NewCallbackHandler(approk.CallbackOptions{
+			Secret: settings.ApprokCallbackSecret, Deliveries: db, Reconciler: us, Logger: log,
+		}))
+		log.Info("approk callbacks enabled", "path", "/approk/callback")
+	}
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.Listen)
 	if err != nil {
+		stopSupervisor()
+		waitUnlock(log, unlockDone)
+		if err := <-supDone; err != nil {
+			log.Warn("supervisor stopped with an error", "error", err.Error())
+		}
 		return fmt.Errorf("listen: %w", err)
 	}
 	// Requests get their own base context: on SIGTERM they may finish
@@ -151,6 +181,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	select {
 	case err := <-serveErr:
 		stopSupervisor()
+		waitUnlock(log, unlockDone)
 		if err := <-supDone; err != nil {
 			log.Warn("supervisor stopped with an error", "error", err.Error())
 		}
@@ -162,6 +193,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	shutdownServer(ctx, log, srv, cancelRequests, drainTimeout)
 	wg.Wait()
 	stopSupervisor()
+	waitUnlock(log, unlockDone)
 	if err := <-supDone; err != nil {
 		log.Warn("supervisor stopped with an error", "error", err.Error())
 	}
@@ -170,6 +202,54 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// waitUnlock waits for the unlock service, which ends with the supervisor
+// context.
+func waitUnlock(log *slog.Logger, done <-chan error) {
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		log.Warn("unlock service stopped with an error", "error", err.Error())
+	}
+}
+
+// insecureBot gives every request the bot identity "anonymous" until bot
+// authentication exists (MCPORTAL_INSECURE_NO_AUTH=1).
+func insecureBot(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(auth.WithBot(r.Context(), "anonymous")))
+	})
+}
+
+// limitsOf returns the current unlock settings of a server from the
+// supervisor, so that reloads take effect at once.
+func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
+	return func(server string) (int, bool) {
+		info, err := sv.Info(server)
+		if err != nil || info.Config.Error != "" || info.Config.Unlock == nil {
+			return 0, false
+		}
+		return info.Config.Unlock.MaxMinutes, true
+	}
+}
+
+// newApprover returns the approk client, or nil if approk is not
+// configured.
+func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config) (unlock.Approver, error) {
+	if settings.ApprokURL == "" {
+		log.Info("approk binding off: unlock requests are decided with the CLI")
+		return nil, nil
+	}
+	client, err := approk.New(approk.Options{BaseURL: settings.ApprokURL, Token: settings.ApprokToken, Action: settings.ApprokAction})
+	if err != nil {
+		return nil, fmt.Errorf("approk: %w", err)
+	}
+	log.Info("approk binding on", "action", client.Action(), "callbacks", settings.ApprokCallbackSecret != "")
+	for _, name := range cfg.Names() {
+		if s := cfg.Servers[name]; s.Unlock != nil && !approk.ValidServerName(name) {
+			log.Warn("locked server name is not accepted by approk's unlock action; unlock it with the CLI", "server", name)
+		}
+	}
+	return client, nil
 }
 
 func logConfig(log *slog.Logger, cfg *config.Config) {
