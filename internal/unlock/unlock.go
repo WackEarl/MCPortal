@@ -474,7 +474,15 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 		return
 	}
 	for _, r := range pending {
-		if r.RunID == "" || ctx.Err() != nil {
+		if ctx.Err() != nil || !r.ExpiresAt.After(s.opts.Clock.Now()) {
+			continue
+		}
+		if r.RunID == "" {
+			// The submission failed before (approval service down); try
+			// again so the approval does not wait for the bot's next call.
+			if _, problem := s.submit(ctx, r, true); problem == "" {
+				s.log.Info("unlock request submitted again", "request", r.ID)
+			}
 			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)

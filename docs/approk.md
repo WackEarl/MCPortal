@@ -1,6 +1,6 @@
 # Unlock approvals through approk
 
-MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval of unlock requests. MCPortal is an ordinary API client of approk; approk needs no changes, only an action, an API client and optionally a callback URL. Without approk, requests are decided with `mcportal unlock grant|deny` (and later on the password page).
+MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval of unlock requests. MCPortal is an ordinary API client of approk; approk needs no changes, only an action, an API client and optionally a callback URL. Without approk, requests are decided on the password page `/unlock` or with `mcportal unlock grant|deny`.
 
 ## What approk sees
 
@@ -78,4 +78,12 @@ approk client callback mcportal https://mcportal.example.com/approk/callback   #
 
 ## When approk is unavailable
 
-The request fails closed: the bot gets the code and the hint that the approval service could not be asked, and the call stays locked. The operator can still decide with `mcportal unlock grant <request-id>`; the next locked call or `request_unlock` of the bot submits the open request to approk again.
+The request fails closed: the bot gets the code and the hint that the approval service could not be asked, and the call stays locked. The operator can still decide on the password page or with `mcportal unlock grant <request-id>`. MCPortal submits the open request to approk again every 5 seconds (and on the bot's next locked call or `request_unlock`) until it has a run or expires.
+
+## Contract test
+
+`internal/approk/contract_test.go` runs the binding against a real approk binary: it writes the action and the http executor above, creates the API client and the callback with approk's CLI, requests runs through MCPortal's unlock service, approves and denies them as a signed-in approver through approk's API, and checks the signed callback, the read-back of `GET /api/v1/runs/{id}` (including `run.params`), polling without a callback, a single-call unlock and the denial cooldown. It runs when `MCPORTAL_APPROK_BIN` names the binary; CI downloads a pinned approk release and verifies its SHA-256 first.
+
+```sh
+MCPORTAL_APPROK_BIN=/path/to/approk go test -race -count=1 -run TestContractWithRealApprok -v ./internal/approk
+```

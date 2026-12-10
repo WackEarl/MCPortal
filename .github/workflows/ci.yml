@@ -37,6 +37,27 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  approk-contract:
+    # MCPortal's approk binding against a real approk release (pinned and
+    # checksum-verified): action, client, run, approval, signed callback,
+    # GET /runs/{id}, denial and a single-call unlock.
+    runs-on: ubuntu-latest
+    env:
+      APPROK_VERSION: v1.0.0-rc5
+      APPROK_SHA256: 8a6e9f21f922319aa7863e2d1c8a48f60313726323a406f8d37e40f833cf84b9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Download approk
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/approk" "https://github.com/WackEarl/approk/releases/download/$APPROK_VERSION/approk-$APPROK_VERSION-linux-amd64"
+          echo "$APPROK_SHA256  $RUNNER_TEMP/approk" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/approk"
+      - name: Contract test
+        run: MCPORTAL_APPROK_BIN="$RUNNER_TEMP/approk" go test -race -count=1 -v -run TestContractWithRealApprok ./internal/approk
+
   lint:
     runs-on: ubuntu-latest
     steps:
