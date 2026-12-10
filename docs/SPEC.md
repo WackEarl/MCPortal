@@ -15,7 +15,7 @@ This is the English repo version of the specification. It is written neutrally a
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
 - **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
-- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked with approk. Logo, colour and typeface ("MCP" highlighted, "ortal" styled like "appr") will be presented as 2–3 variants.
+- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked with approk. Logo, colour and typeface are chosen: a portal gate in front of the wordmark "MCPortal", with "MCP" highlighted in geometric Poppins and "ortal" styled like "appr" in the approk logo. The gate and "MCP" use violet, `#8250df` on light backgrounds and `#a371f7` on dark backgrounds; "ortal" uses the approk greys (`#565658` light, `#e6e6e6` dark). The square icon is the portal gate in `#8957e5`, which reaches at least 3:1 on light and dark backgrounds. The assets (logo, icon, favicons, README banner and social preview, with light and dark versions) are in `assets/`.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
 
@@ -335,4 +335,4 @@ Approved on 2026-12-10 (all points accepted, following the recommendations):
 7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
 8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
 9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration.
-10. **Repository:** approved and created. Logo/colour/typeface follow as variants.
+10. **Repository:** approved and created. Logo/colour/typeface: chosen (portal gate, Poppins "MCP" in violet `#8250df`/`#a371f7`, "ortal" like approk's "appr"; see section 1).
