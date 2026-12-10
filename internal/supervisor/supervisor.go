@@ -44,6 +44,9 @@ var (
 	ErrConfig        = errors.New("server has a config error")
 	ErrAlwaysRunning = errors.New("server is always running")
 	ErrStopped       = errors.New("supervisor stopped")
+	// ErrNoDocker is returned when a server has "wake" but no Docker socket
+	// proxy is configured (MCPORTAL_DOCKER_URL). It wraps ErrConfig.
+	ErrNoDocker = fmt.Errorf("%w: container wake needs MCPORTAL_DOCKER_URL", ErrConfig)
 	// ErrCallInterrupted: the connection failed after the call was sent and
 	// the tool is not read-only, so it was not retried.
 	ErrCallInterrupted = errors.New("connection failed during the call")
@@ -84,6 +87,16 @@ func Upstream(c *upstream.Connector) Connector {
 	})
 }
 
+// Containers starts and stops the containers of servers with "wake".
+type Containers interface {
+	// Start starts a container. started is false when it was already
+	// running; such a container is never stopped. started is also true
+	// together with an error when the start may have happened.
+	Start(ctx context.Context, name string) (started bool, err error)
+	// Stop stops a container; Docker kills it after timeout.
+	Stop(ctx context.Context, name string, timeout time.Duration) error
+}
+
 // SnapshotStore persists tool snapshots.
 type SnapshotStore interface {
 	SaveSnapshot(ctx context.Context, snap store.Snapshot) error
@@ -97,6 +110,8 @@ type Options struct {
 	Store     SnapshotStore
 	Clock     clock.Clock
 	Logger    *slog.Logger
+	// Containers is nil when no Docker socket proxy is configured.
+	Containers Containers
 
 	DefaultIdle      time.Duration // 60 min
 	WakeTimeout      time.Duration // 120 s, stdio start budget
@@ -109,6 +124,8 @@ type Options struct {
 	BackoffMin       time.Duration // 1 s
 	BackoffMax       time.Duration // 30 s
 	StableAfter      time.Duration // 60 s up resets the backoff
+	WakeRetry        time.Duration // 1 s between connects after a container start
+	ContainerStop    time.Duration // 10 s Docker stop timeout
 	// Jitter scales a backoff delay. Default: a random factor in [0.8, 1.2).
 	Jitter func(time.Duration) time.Duration
 }
@@ -130,6 +147,8 @@ func (o *Options) defaults() {
 	def(&o.BackoffMin, time.Second)
 	def(&o.BackoffMax, 30*time.Second)
 	def(&o.StableAfter, 60*time.Second)
+	def(&o.WakeRetry, time.Second)
+	def(&o.ContainerStop, 10*time.Second)
 	if o.Clock == nil {
 		o.Clock = clock.Real()
 	}
@@ -367,14 +386,14 @@ func (sv *Supervisor) Prewarm(ctx context.Context, name string) error {
 	return s.send(ctx, prewarmCmd{})
 }
 
-// Wake starts an on-demand server and blocks until it is up.
-// Always-connected HTTP servers return ErrAlwaysRunning.
+// Wake starts an on-demand server (stdio, or HTTP with "wake") and blocks
+// until it is up. Always-connected HTTP servers return ErrAlwaysRunning.
 func (sv *Supervisor) Wake(ctx context.Context, name string) error {
 	s, err := sv.lookup(name)
 	if err != nil {
 		return err
 	}
-	if s.info().Config.Kind == config.KindHTTP {
+	if cfg := s.info().Config; cfg.Kind == config.KindHTTP && cfg.Wake == nil {
 		return ErrAlwaysRunning
 	}
 	r, err := s.acquire(ctx)

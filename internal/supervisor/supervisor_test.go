@@ -104,6 +104,12 @@ func TestIdleSleepAndCallsKeepAlive(t *testing.T) {
 	if err := <-callDone; err != nil {
 		t.Fatal(err)
 	}
+	// The actor handles the release of the call after Call returned. A
+	// no-op command round trip makes sure it re-armed the idle timer before
+	// the clock moves on.
+	if err := h.sv.Prewarm(t.Context(), "s"); err != nil {
+		t.Fatal(err)
+	}
 	h.clock.Advance(10 * time.Minute)
 	h.waitStatus("s", StatusSleeping)
 	eventually(t, "session closed", conn.closed.Load)

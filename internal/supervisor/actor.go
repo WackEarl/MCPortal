@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,11 +18,13 @@ import (
 
 // lease is one session together with the number of calls using it.
 type lease struct {
-	conn     Conn
-	tools    []*mcp.Tool
-	cancel   context.CancelFunc // ends the session context (stdio: the child)
-	inflight int
-	drain    clock.Timer // set while draining
+	conn   Conn
+	tools  []*mcp.Tool
+	cancel context.CancelFunc // ends the session context (stdio: the child)
+	// containers were started for this session and are stopped with it.
+	containers []string
+	inflight   int
+	drain      clock.Timer // set while draining
 }
 
 type connectResult struct {
@@ -29,7 +32,9 @@ type connectResult struct {
 	conn   Conn
 	tools  []*mcp.Tool
 	cancel context.CancelFunc
-	err    error
+	// started lists the containers this connect started, also on failure.
+	started []string
+	err     error
 }
 
 type pingResult struct {
@@ -65,6 +70,10 @@ type actor struct {
 	attempt             int
 	upSince             time.Time
 
+	// stopped is closed when the last container stop finished; a wake
+	// waits for it so that it never adopts a container that is stopping.
+	stopped chan struct{}
+
 	bg     sync.WaitGroup // connect, ping and close goroutines
 	exited chan struct{}  // closed when run returns, ends timer callbacks
 }
@@ -98,7 +107,7 @@ func (a *actor) setStatus(st Status) {
 func (a *actor) run(ctx context.Context) {
 	defer close(a.s.done)
 	defer close(a.exited)
-	if a.cfg.Error == "" && a.cfg.Kind == config.KindHTTP {
+	if a.cfg.Error == "" && a.alwaysConnected() {
 		a.setStatus(StatusStarting)
 		a.startConnect(ctx)
 	}
@@ -152,6 +161,16 @@ func stopTimer(t *clock.Timer) {
 	}
 }
 
+// woken reports whether the server is an HTTP server with container wake.
+func (a *actor) woken() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wake != nil }
+
+// onDemand reports whether the server only runs while it is used.
+func (a *actor) onDemand() bool { return a.cfg.Kind == config.KindStdio || a.woken() }
+
+// alwaysConnected reports whether the server is connected from the start
+// and reconnected in the background.
+func (a *actor) alwaysConnected() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wake == nil }
+
 func (a *actor) handle(ctx context.Context, cmd any) {
 	switch c := cmd.(type) {
 	case acquireCmd:
@@ -187,7 +206,7 @@ func (a *actor) acquire(ctx context.Context, reply chan acquireResult) {
 		// stdio: on-demand start. HTTP: reconnect immediately instead of
 		// waiting for the background backoff.
 		stopTimer(&a.backoff)
-		if a.cfg.Kind == config.KindStdio || a.status != StatusDown {
+		if a.onDemand() || a.status != StatusDown {
 			a.setStatus(StatusStarting)
 		}
 		a.startConnect(ctx)
@@ -214,16 +233,19 @@ func (a *actor) release(ctx context.Context, l *lease, failed bool) {
 }
 
 func (a *actor) idleDuration() time.Duration {
+	if a.cfg.Wake != nil && a.cfg.Wake.IdleMinutes > 0 {
+		return time.Duration(a.cfg.Wake.IdleMinutes) * time.Minute
+	}
 	if a.cfg.IdleMinutes > 0 {
 		return time.Duration(a.cfg.IdleMinutes) * time.Minute
 	}
 	return a.opts().DefaultIdle
 }
 
-// resetIdle restarts the idle timer of a stdio server. Only real calls do
-// this, pings do not.
+// resetIdle restarts the idle timer of an on-demand server. Only real
+// calls do this, pings do not.
 func (a *actor) resetIdle() {
-	if a.cfg.Kind != config.KindStdio || a.current == nil {
+	if !a.onDemand() || a.current == nil {
 		return
 	}
 	if a.idle == nil {
@@ -261,9 +283,16 @@ func (a *actor) startConnect(ctx context.Context) {
 	sctx, cancel := context.WithCancel(ctx)
 	a.connectCancel = cancel
 	connector, st, clk := a.opts().Connector, a.sv.opts.Store, a.opts().Clock
+	woken, stopped := a.woken(), a.stopped
 	a.bg.Go(func() {
 		r := connectResult{gen: gen, cancel: cancel}
-		conn, err := connector.Connect(sctx, cfg, budget)
+		var conn Conn
+		var err error
+		if woken {
+			conn, r.started, err = a.wakeConnect(sctx, cfg, stopped)
+		} else {
+			conn, err = connector.Connect(sctx, cfg, budget)
+		}
 		if err == nil {
 			tctx, tcancel := context.WithTimeout(sctx, budget)
 			r.tools, err = conn.Tools(tctx)
@@ -278,6 +307,65 @@ func (a *actor) startConnect(ctx context.Context) {
 		r.err = err
 		a.connResults <- r
 	})
+}
+
+// wakeConnect starts the containers of cfg in order and connects, retrying
+// until the ready timeout. ctx is the session context. It runs in a
+// background goroutine and touches no actor state; stopped is the stop
+// still in progress (nil if none). It returns the containers it started,
+// also on failure, so that the caller stops them again.
+func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stopped <-chan struct{}) (Conn, []string, error) {
+	o := a.opts()
+	if o.Containers == nil {
+		return nil, nil, ErrNoDocker
+	}
+	clk := o.Clock
+	start := clk.Now()
+	ready, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	deadline := clk.AfterFunc(cfg.Wake.ReadyTimeout, func() { cancel(context.DeadlineExceeded) })
+	defer deadline.Stop()
+	fail := func(started []string, err error) (Conn, []string, error) {
+		if ctx.Err() == nil && errors.Is(context.Cause(ready), context.DeadlineExceeded) {
+			err = context.DeadlineExceeded
+		}
+		return nil, started, err
+	}
+	if stopped != nil {
+		select {
+		case <-stopped:
+		case <-ready.Done():
+			return fail(nil, ready.Err())
+		}
+	}
+	var started []string
+	for _, name := range cfg.Wake.Containers {
+		ok, err := o.Containers.Start(ready, name)
+		if ok { // also with err: the start may have happened
+			started = append(started, name)
+		}
+		if err != nil {
+			return fail(started, err)
+		}
+	}
+	for {
+		handshake := min(o.ReconnectTimeout, cfg.Wake.ReadyTimeout-clk.Now().Sub(start))
+		// ctx, not ready: the session must outlive the wake.
+		conn, err := o.Connector.Connect(ctx, cfg, max(handshake, time.Millisecond))
+		if err == nil {
+			return conn, started, nil
+		}
+		if ready.Err() != nil {
+			return fail(started, err)
+		}
+		t := clk.NewTimer(o.WakeRetry)
+		select {
+		case <-t.C():
+		case <-ready.Done():
+			t.Stop()
+			return fail(started, err)
+		}
+	}
 }
 
 func saveSnapshot(ctx context.Context, st SnapshotStore, cfg *config.Server, tools []*mcp.Tool, now time.Time) {
@@ -314,19 +402,18 @@ func (a *actor) loadSnapshot(ctx context.Context) {
 func (a *actor) connected(ctx context.Context, r connectResult) {
 	if r.gen != a.gen {
 		// Stale: the server was put to sleep or reloaded meanwhile.
-		if r.conn != nil {
-			a.closeLease(ctx, &lease{conn: r.conn, cancel: r.cancel})
-		} else {
-			r.cancel()
-		}
+		a.discard(ctx, r, a.opts().CloseTimeout, &a.bg)
 		return
 	}
 	a.connecting = false
 	a.connectCancel = nil
 	if r.err != nil {
-		r.cancel()
+		a.discard(ctx, r, a.opts().CloseTimeout, &a.bg)
 		werr := ErrServerDown
-		if errors.Is(r.err, context.DeadlineExceeded) {
+		switch {
+		case errors.Is(r.err, ErrNoDocker):
+			werr = ErrNoDocker
+		case errors.Is(r.err, context.DeadlineExceeded):
 			werr = ErrWakeTimeout
 		}
 		a.log.Warn("connect failed", "error", r.err.Error())
@@ -335,7 +422,7 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 		a.scheduleBackoff()
 		return
 	}
-	a.current = &lease{conn: r.conn, tools: r.tools, cancel: r.cancel}
+	a.current = &lease{conn: r.conn, tools: r.tools, cancel: r.cancel, containers: r.started}
 	a.s.setTools(r.tools, true)
 	a.upSince = a.opts().Clock.Now()
 	a.pingFailures = 0
@@ -347,9 +434,8 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 	a.waiters = nil
 	if a.cfg.Kind == config.KindHTTP {
 		a.ping = a.opts().Clock.NewTimer(a.opts().PingInterval)
-	} else {
-		a.resetIdle()
 	}
+	a.resetIdle()
 }
 
 func (a *actor) failWaiters(err error) {
@@ -362,7 +448,7 @@ func (a *actor) failWaiters(err error) {
 // scheduleBackoff arms the background reconnect of an HTTP server: 1 s,
 // doubling, capped at 30 s, with jitter; reset after a stable period.
 func (a *actor) scheduleBackoff() {
-	if a.cfg.Kind != config.KindHTTP || a.cfg.Error != "" {
+	if !a.alwaysConnected() || a.cfg.Error != "" {
 		return
 	}
 	o := a.opts()
@@ -411,18 +497,66 @@ func (a *actor) detach(ctx context.Context) {
 // CloseTimeout and survives the cancellation of the runtime context, so
 // that a child is always terminated in order (stdin, SIGTERM, SIGKILL).
 func (a *actor) closeLease(ctx context.Context, l *lease) {
-	a.closeLeaseWithin(ctx, l, a.opts().CloseTimeout)
+	a.closeLeaseWithin(ctx, l, a.opts().CloseTimeout, &a.bg)
 }
 
-func (a *actor) closeLeaseWithin(ctx context.Context, l *lease, timeout time.Duration) {
+// closeLeaseWithin closes the session and then stops the containers that
+// were started for it, all within timeout, in a goroutine tracked by wg.
+// It is called from the actor goroutine only.
+func (a *actor) closeLeaseWithin(ctx context.Context, l *lease, timeout time.Duration, wg *sync.WaitGroup) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	a.bg.Go(func() {
+	stop := a.containerStop(l.containers, timeout)
+	wg.Go(func() {
 		defer cancel()
-		_ = l.conn.Close(cctx) // nothing to do about a failed close
+		if l.conn != nil {
+			_ = l.conn.Close(cctx) // nothing to do about a failed close
+		}
 		if l.cancel != nil {
 			l.cancel()
 		}
+		stop(cctx)
 	})
+}
+
+// discard ends the session of a connect result that is not used.
+func (a *actor) discard(ctx context.Context, r connectResult, timeout time.Duration, wg *sync.WaitGroup) {
+	if r.conn == nil && len(r.started) == 0 {
+		r.cancel()
+		return
+	}
+	a.closeLeaseWithin(ctx, &lease{conn: r.conn, cancel: r.cancel, containers: r.started}, timeout, wg)
+}
+
+// containerStop prepares stopping names in reverse order. It is called
+// from the actor goroutine and returns the function that does the work in
+// the background: that function first waits for the previous stop, so
+// stops never overlap and the next wake can wait for the last one.
+func (a *actor) containerStop(names []string, budget time.Duration) func(ctx context.Context) {
+	if len(names) == 0 || a.opts().Containers == nil {
+		return func(context.Context) {}
+	}
+	prev := a.stopped
+	done := make(chan struct{})
+	a.stopped = done
+	containers, log := a.opts().Containers, a.log
+	// Docker kills a container after the stop timeout; keep it within the
+	// budget of the caller.
+	timeout := min(a.opts().ContainerStop, budget/2)
+	return func(ctx context.Context) {
+		defer close(done)
+		if prev != nil {
+			select {
+			case <-prev:
+			case <-ctx.Done():
+				return
+			}
+		}
+		for _, name := range slices.Backward(names) {
+			if err := containers.Stop(ctx, name, timeout); err != nil {
+				log.Warn("cannot stop container", "container", name, "error", err.Error())
+			}
+		}
+	}
 }
 
 func (a *actor) sleep(ctx context.Context) {
@@ -470,7 +604,7 @@ func (a *actor) reload(ctx context.Context, cfg *config.Server, restart bool) {
 		return
 	}
 	a.waiters = waiting
-	if cfg.Kind == config.KindHTTP || len(a.waiters) > 0 {
+	if a.alwaysConnected() || len(a.waiters) > 0 {
 		a.setStatus(StatusStarting)
 		a.startConnect(ctx)
 		return
@@ -526,10 +660,13 @@ func (a *actor) shutdown(ctx context.Context) {
 		if l.drain != nil {
 			l.drain.Stop()
 		}
-		a.closeLeaseWithin(ctx, l, a.opts().ShutdownTimeout)
+		a.closeLeaseWithin(ctx, l, a.opts().ShutdownTimeout, &a.bg)
 	}
 	a.draining = nil
 	// Drain results so that background goroutines never block, then wait.
+	// Sessions that arrive now are closed under their own WaitGroup: adding
+	// to a.bg while it is waited for is not allowed.
+	var late sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
 		a.bg.Wait()
@@ -538,13 +675,16 @@ func (a *actor) shutdown(ctx context.Context) {
 	for {
 		select {
 		case r := <-a.connResults:
-			if r.conn != nil {
-				a.closeLeaseWithin(ctx, &lease{conn: r.conn, cancel: r.cancel}, a.opts().ShutdownTimeout)
-			} else {
-				r.cancel()
-			}
+			a.discard(ctx, r, a.opts().ShutdownTimeout, &late)
 		case <-a.pingResults:
 		case <-done:
+			// A result sent right before its goroutine ended.
+			select {
+			case r := <-a.connResults:
+				a.discard(ctx, r, a.opts().ShutdownTimeout, &late)
+			default:
+			}
+			late.Wait()
 			a.setStatus(StatusStopped)
 			return
 		}

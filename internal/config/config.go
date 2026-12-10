@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
@@ -40,6 +41,17 @@ const (
 	MaxBodyMB = 4096
 )
 
+// Limits of the container wake settings.
+const (
+	// MaxWakeContainers is the largest number of containers per server.
+	MaxWakeContainers = 8
+	// DefaultWakeReadyTimeout is the default time to wait for the server
+	// after the containers were started.
+	DefaultWakeReadyTimeout = 120 * time.Second
+	// MaxWakeReadySeconds is the largest readyTimeoutSeconds.
+	MaxWakeReadySeconds = 600
+)
+
 // ErrInvalidConfig is returned when the file as a whole cannot be used.
 var ErrInvalidConfig = errors.New("invalid config")
 
@@ -59,6 +71,18 @@ type Unlock struct {
 	MaxMinutes int
 }
 
+// Wake holds the container wake settings of an HTTP server.
+type Wake struct {
+	// Containers are started in this order before connecting and stopped
+	// in reverse order after idle.
+	Containers []string
+	// ReadyTimeout bounds the wait for a successful connection after the
+	// containers were started.
+	ReadyTimeout time.Duration
+	// IdleMinutes overrides the server's idle time when set (0: unset).
+	IdleMinutes int
+}
+
 // Server is one entry of mcpServers after validation and ${VAR}
 // substitution.
 type Server struct {
@@ -72,6 +96,7 @@ type Server struct {
 	AllowTools  []string
 	DenyTools   []string
 	Unlock      *Unlock
+	Wake        *Wake
 	IdleMinutes int // 0 means: use the global default
 	Description string
 
@@ -117,14 +142,13 @@ func (c *Config) Names() []string {
 var knownFields = map[string]bool{
 	"command": true, "args": true, "env": true, "type": true, "url": true,
 	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
-	"idleMinutes": true, "description": true,
+	"idleMinutes": true, "description": true, "wake": true,
 }
 
 // Fields that are recognised but only implemented in later packages. They
 // keep the server out of service so that nothing runs with a half-understood
 // configuration.
 var laterFields = map[string]string{
-	"wake":  "container wake is not supported yet",
 	"image": "the docker sandbox is not supported yet",
 }
 
@@ -155,8 +179,35 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Servers[name] = s
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
+	rejectSharedContainers(cfg)
 	slices.Sort(cfg.Warnings)
 	return cfg, nil
+}
+
+// rejectSharedContainers gives every container to one server only: the
+// server that starts a container stops it again when it is idle, which
+// would pull it away from a second server that uses it. Of two servers (in
+// name order) the first keeps the container, the second is in error.
+func rejectSharedContainers(cfg *Config) {
+	owner := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Servers)) {
+		s := cfg.Servers[name]
+		if s.Error != "" || s.Wake == nil {
+			continue
+		}
+		for _, c := range s.Wake.Containers {
+			if first, ok := owner[c]; ok {
+				s.Error = fmt.Sprintf("wake: container %q is already used by server %q; a container can belong to one server only", c, first)
+				break
+			}
+		}
+		if s.Error != "" {
+			continue
+		}
+		for _, c := range s.Wake.Containers {
+			owner[c] = name
+		}
+	}
 }
 
 // jsonErrorText describes a JSON error without quoting input.
@@ -253,6 +304,11 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 			return fail("unlock: %v", err)
 		}
 	}
+	if v, ok := fields["wake"]; ok {
+		if s.Wake, err = parseWake(v); err != nil {
+			return fail("wake: %v", err)
+		}
+	}
 
 	switch {
 	case typ == "sse" || typ == "unix" || typ == "tcp":
@@ -283,6 +339,9 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	}
 	if s.Kind == KindHTTP && !strings.HasPrefix(s.URL, "http://") && !strings.HasPrefix(s.URL, "https://") {
 		return fail("url must start with http:// or https://")
+	}
+	if s.Wake != nil && s.Kind != KindHTTP {
+		return fail("wake is only supported for http servers")
 	}
 	if s.Kind == KindStdio {
 		warnings = append(warnings, unpinnedWarnings(name, s.Command, s.Args)...)
@@ -322,6 +381,63 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 		u.MaxMinutes = *obj.MaxMinutes
 	}
 	return u, nil
+}
+
+func parseWake(raw json.RawMessage) (*Wake, error) {
+	var obj struct {
+		Containers          []string `json:"containers"`
+		ReadyTimeoutSeconds *int     `json:"readyTimeoutSeconds"`
+		IdleMinutes         *int     `json:"idleMinutes"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&obj); err != nil {
+		return nil, errors.New("must be an object with only \"containers\", \"readyTimeoutSeconds\" and \"idleMinutes\"")
+	}
+	if len(obj.Containers) == 0 || len(obj.Containers) > MaxWakeContainers {
+		return nil, fmt.Errorf("\"containers\" must list 1 to %d container names", MaxWakeContainers)
+	}
+	seen := map[string]bool{}
+	for _, c := range obj.Containers {
+		if !validContainerName(c) {
+			return nil, errors.New("\"containers\" holds an invalid container name")
+		}
+		if seen[c] {
+			return nil, errors.New("\"containers\" lists a container twice")
+		}
+		seen[c] = true
+	}
+	w := &Wake{Containers: obj.Containers, ReadyTimeout: DefaultWakeReadyTimeout}
+	if obj.ReadyTimeoutSeconds != nil {
+		if *obj.ReadyTimeoutSeconds < 1 || *obj.ReadyTimeoutSeconds > MaxWakeReadySeconds {
+			return nil, fmt.Errorf("\"readyTimeoutSeconds\" must be an integer from 1 to %d", MaxWakeReadySeconds)
+		}
+		w.ReadyTimeout = time.Duration(*obj.ReadyTimeoutSeconds) * time.Second
+	}
+	if obj.IdleMinutes != nil {
+		if *obj.IdleMinutes < 1 || *obj.IdleMinutes > MaxIdleMinutes {
+			return nil, fmt.Errorf("\"idleMinutes\" must be an integer from 1 to %d", MaxIdleMinutes)
+		}
+		w.IdleMinutes = *obj.IdleMinutes
+	}
+	return w, nil
+}
+
+// validContainerName follows Docker's rule for container names:
+// [a-zA-Z0-9][a-zA-Z0-9_.-]*, here at most 128 characters.
+func validContainerName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case i > 0 && (r == '_' || r == '.' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) substitute(lookup LookupFunc) error {
@@ -365,9 +481,18 @@ func hashStart(s *Server) string {
 		Env     map[string]string
 		URL     string
 		Headers map[string]string
-	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers})
+		// Omitted without wake, so existing hashes stay the same.
+		Wake []string `json:",omitempty"`
+	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s)})
 	h.Write(enc)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func wakeContainers(s *Server) []string {
+	if s.Wake == nil {
+		return nil
+	}
+	return s.Wake.Containers
 }
 
 // unpinnedWarnings warns about npx/uvx packages with @latest or no version.

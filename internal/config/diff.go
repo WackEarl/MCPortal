@@ -68,6 +68,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	add("url", o.URL != c.URL)
 	add("headers", !maps.Equal(o.Headers, c.Headers))
 	add("error", o.Error != c.Error)
+	add("wake.containers", !slices.Equal(wakeContainers(o), wakeContainers(c)))
 	if len(ch.Fields) > 0 {
 		ch.Kind = Restart
 	}
@@ -76,6 +77,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	add("unlock", !unlockEqual(o.Unlock, c.Unlock))
 	add("idleMinutes", o.IdleMinutes != c.IdleMinutes)
 	add("description", o.Description != c.Description)
+	add("wake", !wakeSettingsEqual(o.Wake, c.Wake))
 	return ch, len(ch.Fields) > 0
 }
 
@@ -84,4 +86,13 @@ func unlockEqual(a, b *Unlock) bool {
 		return a == b
 	}
 	return a.MaxMinutes == b.MaxMinutes && slices.Equal(a.Tools, b.Tools)
+}
+
+// wakeSettingsEqual compares the wake settings that take effect without a
+// restart (ready timeout and idle time).
+func wakeSettingsEqual(a, b *Wake) bool {
+	if a == nil || b == nil {
+		return true // presence is part of the containers comparison
+	}
+	return a.ReadyTimeout == b.ReadyTimeout && a.IdleMinutes == b.IdleMinutes
 }

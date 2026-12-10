@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -67,7 +68,8 @@ const fixture = `{
     "oauth": {"url": "http://x/mcp", "oauth": {}},
     "missing": {"command": "x", "env": {"K": "${NOT_SET}"}},
     "extra": {"command": "x", "keepAlive": true},
-    "later": {"url": "http://x/mcp", "wake": {"containers": ["c"]}}
+    "later": {"command": "x", "image": "example/image@sha256:0"},
+    "woken": {"url": "http://browser:8931/mcp", "wake": {"containers": ["browser"], "idleMinutes": 15}}
   },
   "hub": {"port": 1}
 }`
@@ -127,11 +129,15 @@ func TestParseFixture(t *testing.T) {
 		"sse":     "not supported",
 		"oauth":   "OAuth",
 		"missing": "NOT_SET",
-		"later":   "container wake",
+		"later":   "docker sandbox",
 	} {
 		if got := cfg.Servers[name].Error; !strings.Contains(got, wantErr) {
 			t.Errorf("server %q error = %q, want it to contain %q", name, got, wantErr)
 		}
+	}
+	woken := cfg.Servers["woken"]
+	if diff := cmp.Diff(&Wake{Containers: []string{"browser"}, ReadyTimeout: 120 * time.Second, IdleMinutes: 15}, woken.Wake); diff != "" || woken.Error != "" {
+		t.Errorf("woken wake mismatch (-want +got):\n%s (error %q)", diff, woken.Error)
 	}
 	if got := cfg.Servers["extra"].Error; got != "" {
 		t.Errorf("server extra error = %q, want none (unknown field is a warning)", got)
@@ -199,6 +205,105 @@ func TestParseServerFieldErrors(t *testing.T) {
 	cfg, _ := Parse([]byte(`{"mcpServers": {"bad name!": {"command": "x"}}}`), env(nil))
 	if cfg.Servers["bad name!"].Error == "" {
 		t.Error("invalid server name accepted")
+	}
+}
+
+func TestParseWake(t *testing.T) {
+	errs := map[string]string{
+		`{"command": "x", "wake": {"containers": ["c"]}}`:                                    "only supported for http",
+		`{"url": "http://x", "wake": true}`:                                                  "must be an object",
+		`{"url": "http://x", "wake": {"container": ["c"]}}`:                                  "must be an object",
+		`{"url": "http://x", "wake": {}}`:                                                    "1 to 8",
+		`{"url": "http://x", "wake": {"containers": []}}`:                                    "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["a","b","c","d","e","f","g","h","i"]}}`: "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["-bad"]}}`:                              "invalid container name",
+		`{"url": "http://x", "wake": {"containers": ["a/b"]}}`:                               "invalid container name",
+		`{"url": "http://x", "wake": {"containers": ["a", "a"]}}`:                            "twice",
+		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 0}}`:       "readyTimeoutSeconds",
+		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 601}}`:     "readyTimeoutSeconds",
+		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 0}}`:               "idleMinutes",
+		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 10081}}`:           "idleMinutes",
+	}
+	for in, want := range errs {
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
+		if err != nil {
+			t.Fatalf("Parse(%s) error = %v", in, err)
+		}
+		if got := cfg.Servers["s"].Error; !strings.Contains(got, want) {
+			t.Errorf("Parse(%s) server error = %q, want it to contain %q", in, got, want)
+		}
+	}
+	cfg, err := Parse([]byte(`{"mcpServers": {"s": {"type": "http", "url": "http://x", "wake": {"containers": ["db", "app_1.x"], "readyTimeoutSeconds": 30}}}}`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &Wake{Containers: []string{"db", "app_1.x"}, ReadyTimeout: 30 * time.Second}
+	if diff := cmp.Diff(want, cfg.Servers["s"].Wake); diff != "" {
+		t.Errorf("Wake mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// A container shared by two servers would be stopped under the second one
+// when the first goes idle.
+func TestWakeContainerBelongsToOneServer(t *testing.T) {
+	cfg, err := Parse([]byte(`{"mcpServers": {
+		"a": {"url": "http://x", "wake": {"containers": ["db", "browser"]}},
+		"b": {"url": "http://y", "wake": {"containers": ["cache", "browser"]}},
+		"c": {"url": "http://z", "wake": {"containers": ["cache"]}}
+	}}`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Servers["a"].Error; got != "" {
+		t.Errorf("server a error = %q, want none", got)
+	}
+	if got := cfg.Servers["b"].Error; !strings.Contains(got, `"browser" is already used by server "a"`) {
+		t.Errorf("server b error = %q, want a shared container error", got)
+	}
+	// b is out, so its other container is free for c.
+	if got := cfg.Servers["c"].Error; got != "" {
+		t.Errorf("server c error = %q, want none", got)
+	}
+}
+
+func TestDiffWake(t *testing.T) {
+	parse := func(js string) *Config {
+		t.Helper()
+		cfg, err := Parse([]byte(js), env(nil))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		return cfg
+	}
+	oldCfg := parse(`{"mcpServers": {
+		"plain": {"url": "http://x"},
+		"order": {"url": "http://x", "wake": {"containers": ["a", "b"]}},
+		"idle": {"url": "http://x", "wake": {"containers": ["c"]}},
+		"dropped": {"url": "http://x", "wake": {"containers": ["d"]}}
+	}}`)
+	newCfg := parse(`{"mcpServers": {
+		"plain": {"url": "http://x", "wake": {"containers": ["e"]}},
+		"order": {"url": "http://x", "wake": {"containers": ["b", "a"]}},
+		"idle": {"url": "http://x", "wake": {"containers": ["c"], "idleMinutes": 5, "readyTimeoutSeconds": 10}},
+		"dropped": {"url": "http://x"}
+	}}`)
+	want := []Change{
+		{Name: "dropped", Kind: Restart, Fields: []string{"wake.containers"}},
+		{Name: "idle", Kind: Update, Fields: []string{"wake"}},
+		{Name: "order", Kind: Restart, Fields: []string{"wake.containers"}},
+		{Name: "plain", Kind: Restart, Fields: []string{"wake.containers"}},
+	}
+	if diff := cmp.Diff(want, Diff(oldCfg, newCfg)); diff != "" {
+		t.Errorf("Diff() mismatch (-want +got):\n%s", diff)
+	}
+	if oldCfg.Servers["order"].StartHash() == newCfg.Servers["order"].StartHash() {
+		t.Error("StartHash() did not change with the container order")
+	}
+	// Servers without wake keep the hash they had before wake existed, so
+	// stored tool snapshots stay valid after an upgrade.
+	const before = "0777e627fda9e4facb781abd140a150784c886ebe6ad08e7df1056211f460dbb"
+	if got := oldCfg.Servers["plain"].StartHash(); got != before {
+		t.Errorf("StartHash() of a server without wake = %s, want %s", got, before)
 	}
 }
 

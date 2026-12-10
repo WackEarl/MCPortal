@@ -18,6 +18,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/store"
@@ -89,7 +90,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if err != nil {
 		return err
 	}
-	logConfig(log, cfg)
+	docker := settings.DockerURL != ""
+	logConfig(log, cfg, docker)
 
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {
@@ -122,7 +124,13 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if settings.ChildUID == nil && os.Geteuid() == 0 {
 		log.Warn("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants")
 	}
+	// A nil *dockerctl.Client must not become a non-nil interface.
+	var containers supervisor.Containers
+	if docker {
+		containers = dockerctl.New(settings.DockerURL, nil)
+	}
 	sv := supervisor.New(supervisor.Options{
+		Containers: containers,
 		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 		})),
@@ -189,7 +197,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
-			logConfig(log, c)
+			logConfig(log, c, docker)
 			if _, err := sv.Reload(ctx, c); err != nil {
 				log.Warn("config reload interrupted", "error", err.Error())
 			}
@@ -337,12 +345,16 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 	return client, nil
 }
 
-func logConfig(log *slog.Logger, cfg *config.Config) {
+// logConfig logs the servers that need attention. docker tells whether a
+// Docker socket proxy is configured.
+func logConfig(log *slog.Logger, cfg *config.Config, docker bool) {
 	for _, name := range cfg.Names() {
 		s := cfg.Servers[name]
 		switch {
 		case s.Error != "":
 			log.Error("server not served", "server", name, "status", "config_error", "error", s.Error)
+		case s.Wake != nil && !docker:
+			log.Error("server has \"wake\" but MCPORTAL_DOCKER_URL is not set; calls to it fail with config_error", "server", name)
 		case s.Unlock != nil:
 			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "maxMinutes", s.Unlock.MaxMinutes)
 		}

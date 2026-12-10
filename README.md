@@ -13,7 +13,7 @@ An MCP hub written in Go that bundles many MCP servers (stdio and HTTP) behind o
 
 **Work in progress, for test setups only.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
 
-Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, bot authentication with one Bearer token per bot, locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal token`, `mcportal unlock` and `mcportal audit` commands, the password page `/unlock` and [approvals through approk](docs/approk.md).
+Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, bot authentication with one Bearer token per bot, locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal token`, `mcportal unlock` and `mcportal audit` commands, the password page `/unlock`, [approvals through approk](docs/approk.md) and [container wake](docs/deployment.md#container-wake) for HTTP servers.
 
 Every bot needs its own token; `/hub` refuses all requests until one exists:
 
