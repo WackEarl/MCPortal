@@ -18,11 +18,16 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
 )
 
 // TestMain lets the test binary act as the mcportal binary, so that serve
 // can be tested as a real process with real signals.
 func TestMain(m *testing.M) {
+	fakemcp.MaybeRunStdio(context.Background())
 	if os.Getenv("MCPORTAL_TEST_AS_MAIN") == "1" {
 		os.Args = append([]string{"mcportal"}, strings.Fields(os.Getenv("MCPORTAL_TEST_ARGS"))...)
 		main()
@@ -158,6 +163,7 @@ func waitExit(t *testing.T, cmd *exec.Cmd, start time.Time) {
 		if err != nil {
 			t.Errorf("serve exited with %v, want exit code 0", err)
 		}
+		t.Logf("shutdown took %v", time.Since(start))
 		if d := time.Since(start); d > 8*time.Second {
 			t.Errorf("shutdown took %v, want < 8s (docker stop sends SIGKILL after 10s)", d)
 		}
@@ -224,5 +230,53 @@ func TestShutdownServerCancelsRunningRequests(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("the running request was not cancelled after the grace period")
+	}
+}
+
+func TestServeRequiresAuthSwitch(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {}}`)
+	var errOut bytes.Buffer
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0"}[k]
+	}
+	if code := run(t.Context(), []string{"serve"}, io.Discard, &errOut, getenv); code != 1 || !strings.Contains(errOut.String(), "MCPORTAL_INSECURE_NO_AUTH") {
+		t.Errorf("run(serve) without auth = %d, %q; want 1 and a hint", code, errOut.String())
+	}
+}
+
+// TestShutdownWithRunningCall: SIGTERM while a call hangs must still end
+// with exit code 0 in under 8 s (waitExit): docker stop sends SIGKILL after
+// 10 s, which ends the process with exit code 137.
+func TestShutdownWithRunningCall(t *testing.T) {
+	exe, args := fakemcp.StdioCommand()
+	cfgJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"slow": map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv()},
+	}})
+	cmd, base, _ := startServe(t, writeConfig(t, string(cfgJSON)))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/hub", MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatalf("connect to /hub: %v", err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "slow", "tool": "echo", "arguments": map[string]any{"text": "up"}}})
+	if err != nil || res.IsError {
+		t.Fatalf("call_tool(echo) = %v, %v", res, err)
+	}
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "slow", "tool": "slow", "arguments": map[string]any{"ms": 120000}}})
+		callDone <- err
+	}()
+	time.Sleep(500 * time.Millisecond) // the call is running in the child now
+	start := time.Now()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitExit(t, cmd, start)
+	select {
+	case <-callDone:
+	case <-time.After(5 * time.Second):
+		t.Error("the running call did not end with the server")
 	}
 }

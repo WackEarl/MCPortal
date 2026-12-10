@@ -1,0 +1,393 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
+	"github.com/WackEarl/mcportal/internal/upstream"
+)
+
+func TestMain(m *testing.M) {
+	fakemcp.MaybeRunStdio(context.Background())
+	os.Exit(m.Run())
+}
+
+type env struct {
+	t      *testing.T
+	sv     *supervisor.Supervisor
+	hub    *Hub
+	url    string
+	client *mcp.ClientSession
+}
+
+// newEnv starts a supervisor with real upstreams, the hub behind httptest
+// and an MCP client connected to /hub.
+func newEnv(t *testing.T, extra map[string]any) *env {
+	t.Helper()
+	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fakemcp.NewServer() }, nil))
+	t.Cleanup(up.Close)
+	cmd, args := fakemcp.StdioCommand()
+	servers := map[string]any{
+		"local":    map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "description": "Local fake", "denyTools": []string{"get_secret"}},
+		"remote":   map[string]any{"url": up.URL},
+		"mail":     map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "unlock": map[string]any{"tools": []string{"send_*"}}},
+		"broken":   map[string]any{"command": "x", "unlock": map[string]any{"typo": true}},
+		"filtered": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "allowTools": []string{"echo"}},
+	}
+	maps.Copy(servers, extra)
+	js, _ := json.Marshal(map[string]any{"mcpServers": servers})
+	cfg, err := config.Parse(js, os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv := supervisor.New(supervisor.Options{Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- sv.Run(ctx, cfg) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if err := sv.WaitReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20})
+	h.SetUnlockVisible(cfg.HasUnlock())
+	ts := httptest.NewServer(h.Handler())
+	t.Cleanup(ts.Close)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-bot", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: ts.URL, MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatalf("connect to /hub: %v", err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return &env{t: t, sv: sv, hub: h, url: ts.URL, client: cs}
+}
+
+func (e *env) call(name string, args map[string]any) *mcp.CallToolResult {
+	e.t.Helper()
+	res, err := e.client.CallTool(e.t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		e.t.Fatalf("CallTool(%s) error = %v", name, err)
+	}
+	return res
+}
+
+// ok decodes a successful structured result.
+func (e *env) ok(name string, args map[string]any, out any) {
+	e.t.Helper()
+	res := e.call(name, args)
+	if res.IsError {
+		e.t.Fatalf("%s(%v) failed: %s", name, args, text(res))
+	}
+	data, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data, out); err != nil {
+		e.t.Fatalf("%s(%v) structured content: %v", name, args, err)
+	}
+	var fromText any
+	if err := json.Unmarshal([]byte(text(res)), &fromText); err != nil {
+		e.t.Errorf("%s(%v) text content is not JSON: %v", name, args, err)
+	}
+}
+
+// fails asserts an error result with code.
+func (e *env) fails(name string, args map[string]any, code Code) string {
+	e.t.Helper()
+	res := e.call(name, args)
+	if !res.IsError {
+		e.t.Fatalf("%s(%v) succeeded, want error %s", name, args, code)
+	}
+	var p errorPayload
+	data, _ := json.Marshal(res.StructuredContent)
+	_ = json.Unmarshal(data, &p)
+	if p.Code != code || !strings.HasPrefix(text(res), string(code)+": ") {
+		e.t.Errorf("%s(%v) = %q (code %q), want code %q", name, args, text(res), p.Code, code)
+	}
+	return text(res)
+}
+
+func text(res *mcp.CallToolResult) string {
+	if len(res.Content) == 0 {
+		return ""
+	}
+	if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+		return tc.Text
+	}
+	return ""
+}
+
+func TestToolList(t *testing.T) {
+	e := newEnv(t, nil)
+	res, err := e.client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	want := "call_tool,get_tool_schema,list_servers,list_tools,lock_server,request_unlock,sleep_server,wake_server"
+	if got := strings.Join(sortedCopy(names), ","); got != want {
+		t.Errorf("tools = %s, want %s", got, want)
+	}
+	e.hub.SetUnlockVisible(false)
+	res, _ = e.client.ListTools(t.Context(), nil)
+	for _, tool := range res.Tools {
+		if tool.Name == ToolRequestUnlock {
+			t.Error("request_unlock listed without any locked server")
+		}
+	}
+}
+
+func sortedCopy(s []string) []string {
+	out := append([]string(nil), s...)
+	for i := range out {
+		for j := i + 1; j < len(out); j++ {
+			if out[j] < out[i] {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
+}
+
+type listServersOut struct {
+	Servers []serverEntry `json:"servers"`
+}
+
+func TestListServersNeverWakes(t *testing.T) {
+	e := newEnv(t, nil)
+	var out listServersOut
+	e.ok(ToolListServers, nil, &out)
+	byName := map[string]serverEntry{}
+	for _, s := range out.Servers {
+		byName[s.Name] = s
+	}
+	if len(byName) != 5 {
+		t.Fatalf("list_servers returned %d servers, want 5", len(byName))
+	}
+	if s := byName["local"]; s.Description != "Local fake" || s.Status != "sleeping" || s.ToolCount != nil {
+		t.Errorf("local = %+v, want description, sleeping and no tool count yet", s)
+	}
+	if s := byName["remote"]; s.Description != "remote" {
+		t.Errorf("remote description = %q, want the server name", s.Description)
+	}
+	if s := byName["broken"]; s.Status != "config_error" || s.Error == "" {
+		t.Errorf("broken = %+v, want config_error with a reason", s)
+	}
+	if s := byName["mail"]; !s.Locked || len(s.LockedTools) != 1 {
+		t.Errorf("mail = %+v, want locked send_*", s)
+	}
+	if info, _ := e.sv.Info("local"); info.Status != supervisor.StatusSleeping {
+		t.Errorf("list_servers woke local: status %q", info.Status)
+	}
+}
+
+func TestListToolsAndSchema(t *testing.T) {
+	e := newEnv(t, nil)
+	var out struct {
+		Tools []toolEntry `json:"tools"`
+	}
+	e.ok(ToolListTools, map[string]any{"server": "local"}, &out)
+	names := map[string]toolEntry{}
+	for _, tool := range out.Tools {
+		names[tool.Name] = tool
+	}
+	if _, ok := names["get_secret"]; ok {
+		t.Error("denied tool get_secret is listed")
+	}
+	if got := names["echo"].Description; got != "Echo text." {
+		t.Errorf("echo description = %q, want the first line only", got)
+	}
+	if a := names["read_status"].Annotations; a == nil || !a.ReadOnlyHint {
+		t.Errorf("read_status annotations = %+v, want readOnlyHint", a)
+	}
+	var schema map[string]any
+	e.ok(ToolGetToolSchema, map[string]any{"server": "local", "tool": "echo"}, &schema)
+	if schema["description"] != "Echo text.\nSecond line." || schema["inputSchema"] == nil {
+		t.Errorf("get_tool_schema(echo) = %v, want full description and input schema", schema)
+	}
+	e.fails(ToolGetToolSchema, map[string]any{"server": "local", "tool": "get_secret"}, CodeUnknownTool)
+	e.fails(ToolGetToolSchema, map[string]any{"server": "local", "tool": "nope"}, CodeUnknownTool)
+
+	var listed listServersOut
+	e.ok(ToolListServers, nil, &listed)
+	for _, s := range listed.Servers {
+		if s.Name == "local" && (s.ToolCount == nil || *s.ToolCount != len(out.Tools)) {
+			t.Errorf("toolCount of local = %v, want %d (filtered)", s.ToolCount, len(out.Tools))
+		}
+	}
+}
+
+func TestCallTool(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, server := range []string{"local", "remote"} {
+		res := e.call(ToolCallTool, map[string]any{"server": server, "tool": "echo", "arguments": map[string]any{"text": "hi " + server}})
+		if res.IsError || text(res) != "hi "+server {
+			t.Errorf("call_tool(%s, echo) = %q (error %v)", server, text(res), res.IsError)
+		}
+	}
+	// Upstream tool errors pass through unchanged.
+	res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "fail"})
+	if !res.IsError || text(res) != "it failed" {
+		t.Errorf("call_tool(fail) = %q (error %v), want the upstream error unchanged", text(res), res.IsError)
+	}
+	e.fails(ToolCallTool, map[string]any{"server": "nope", "tool": "echo"}, CodeUnknownServer)
+	e.fails(ToolCallTool, map[string]any{"server": "local"}, CodeInvalidArguments)
+	e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": []any{1}}, CodeInvalidArguments)
+	e.fails(ToolCallTool, map[string]any{"server": "broken", "tool": "echo"}, CodeConfigError)
+	e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "no_such_tool"}, CodeUnknownTool)
+}
+
+func TestFilterAndLockActBeforeWake(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fails(ToolCallTool, map[string]any{"server": "filtered", "tool": "env"}, CodeUnknownTool)
+	msg := e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
+	if !strings.Contains(msg, "not implemented") {
+		t.Errorf("locked message = %q, want a clear hint", msg)
+	}
+	for _, name := range []string{"filtered", "mail"} {
+		if info, _ := e.sv.Info(name); info.Status != supervisor.StatusSleeping {
+			t.Errorf("server %q status = %q, want sleeping (no wake before filter and gate)", name, info.Status)
+		}
+	}
+	// Unlocked tools of a locked server work.
+	res := e.call(ToolCallTool, map[string]any{"server": "mail", "tool": "echo", "arguments": map[string]any{"text": "x"}})
+	if res.IsError {
+		t.Errorf("call_tool(mail, echo) failed: %s", text(res))
+	}
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeNotImplemented)
+	e.fails(ToolLockServer, map[string]any{"server": "mail"}, CodeNotImplemented)
+	e.fails(ToolRequestUnlock, map[string]any{"server": "nope"}, CodeUnknownServer)
+}
+
+func TestWakeAndSleep(t *testing.T) {
+	e := newEnv(t, nil)
+	var out map[string]string
+	e.ok(ToolWakeServer, map[string]any{"server": "local"}, &out)
+	if out["status"] != "up" {
+		t.Errorf("wake_server status = %q, want up", out["status"])
+	}
+	e.ok(ToolSleepServer, map[string]any{"server": "local"}, &out)
+	if out["status"] != "sleeping" {
+		t.Errorf("sleep_server status = %q, want sleeping", out["status"])
+	}
+	e.fails(ToolWakeServer, map[string]any{"server": "remote"}, CodeInvalidArguments)
+	e.fails(ToolWakeServer, map[string]any{"server": "broken"}, CodeConfigError)
+	e.fails(ToolSleepServer, map[string]any{"server": "nope"}, CodeUnknownServer)
+	e.fails(ToolWakeServer, nil, CodeInvalidArguments)
+}
+
+func TestServerDown(t *testing.T) {
+	e := newEnv(t, map[string]any{"dead": map[string]any{"command": "/nonexistent/server"}})
+	msg := e.fails(ToolCallTool, map[string]any{"server": "dead", "tool": "x"}, CodeServerDown)
+	if strings.Contains(msg, "/nonexistent") {
+		t.Errorf("error %q leaks a path", msg)
+	}
+}
+
+func TestCrashDuringCall(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "crash"}, CodeUpstreamError)
+	res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "back"}})
+	if res.IsError || text(res) != "back" {
+		t.Errorf("call after crash = %q, want a fresh start", text(res))
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	e := newEnv(t, nil)
+	big := strings.Repeat("x", 2<<20)
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"server":"local","tool":"echo","arguments":{"text":%q}}}}`, big)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized body status = %d, want 413", resp.StatusCode)
+	}
+}
+
+func TestMapError(t *testing.T) {
+	ctx := t.Context()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	tests := []struct {
+		err       error
+		cancelled bool // the request context is cancelled
+		want      Code
+	}{
+		{supervisor.ErrUnknownServer, false, CodeUnknownServer},
+		{supervisor.ErrConfig, false, CodeConfigError},
+		{supervisor.ErrWakeTimeout, false, CodeWakeTimeout},
+		{supervisor.ErrServerDown, false, CodeServerDown},
+		{supervisor.ErrStopped, false, CodeServerDown},
+		{fmt.Errorf("x: %w", supervisor.ErrCallInterrupted), false, CodeUpstreamError},
+		{upstream.ErrCallTimeout, false, CodeTimeout},
+		{fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32602, Message: "bad params"}), false, CodeUpstreamError},
+		{fmt.Errorf("%w: dial tcp 10.0.0.1:443", upstream.ErrTransport), false, CodeServerDown},
+		{context.Canceled, true, CodeTimeout},
+		{errors.New("internal detail /secret/path"), false, CodeUpstreamError},
+	}
+	for _, tt := range tests {
+		reqCtx := ctx
+		if tt.cancelled {
+			reqCtx = cancelled
+		}
+		got := mapError(reqCtx, "srv", tt.err)
+		if got.code != tt.want {
+			t.Errorf("mapError(%v) = %s, want %s", tt.err, got.code, tt.want)
+		}
+		for _, leak := range []string{"10.0.0.1", "/secret/path"} {
+			if strings.Contains(got.msg, leak) {
+				t.Errorf("mapError(%v) message %q leaks %q", tt.err, got.msg, leak)
+			}
+		}
+	}
+}
+
+func TestOneLine(t *testing.T) {
+	long := strings.Repeat("ä", 130)
+	tests := map[string]string{
+		"First.\nSecond.": "First.",
+		"  padded  \n":    "padded",
+		long:              strings.Repeat("ä", 119) + "…",
+		"":                "",
+	}
+	for in, want := range tests {
+		if got := oneLine(in); got != want {
+			t.Errorf("oneLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestOlderProtocolRevision(t *testing.T) {
+	e := newEnv(t, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "old-bot", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: e.url, MaxRetries: -1}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatalf("connect with protocol 2025-11-25: %v", err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolCallTool, Arguments: map[string]any{"server": "remote", "tool": "echo", "arguments": map[string]any{"text": "old"}}})
+	if err != nil || res.IsError || text(res) != "old" {
+		t.Errorf("call_tool over 2025-11-25 = %v, %v", res, err)
+	}
+}

@@ -6,7 +6,12 @@ Sister project of [approk](https://github.com/WackEarl/approk): the two compleme
 
 ## Status
 
-**Work in progress, not usable yet.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
+**Work in progress, for test setups only.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
+
+Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, and the `/hub` endpoint with its meta-tools. Bot authentication and unlocks are not implemented yet:
+
+- `mcportal serve` only starts with `MCPORTAL_INSECURE_NO_AUTH=1`, which serves `/hub` **without authentication**. Never expose such a setup.
+- Tools covered by `unlock` stay locked; `request_unlock` and `lock_server` answer `not_implemented`.
 
 ## Development
 
