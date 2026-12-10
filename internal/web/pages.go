@@ -225,6 +225,16 @@ func (p *Pages) setCookie(w http.ResponseWriter, name, value, path string, maxAg
 	})
 }
 
+// notice returns the ?done= value of the redirects after a decision if it
+// is one of ours; any other text would let a link put words on the page.
+func notice(done string) string {
+	switch done {
+	case "granted", "denied", "locked":
+		return done
+	}
+	return ""
+}
+
 // safeNext keeps redirects after the login on the unlock pages.
 func safeNext(next string) string {
 	if next == "/unlock" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
@@ -247,13 +257,6 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 	ctx := r.Context()
 	ip := p.opts.ClientIP(r)
 	key := auth.ThrottleKey(ip)
-	if d := p.throttle.wait(key); d > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(d.Round(time.Second)/time.Second)+1))
-		p.render(w, http.StatusTooManyRequests, "message.html", map[string]any{
-			"Title": "Too many attempts", "Text": "Too many failed logins. Wait " + d.Round(time.Second).String() + " and try again.",
-		})
-		return
-	}
 	if err := r.ParseForm(); err != nil {
 		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "The form could not be read."})
 		return
@@ -263,13 +266,19 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "Reload the login page and try again."})
 		return
 	}
+	if d := p.throttle.begin(key); d > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(d.Round(time.Second)/time.Second)+1))
+		p.render(w, http.StatusTooManyRequests, "message.html", map[string]any{
+			"Title": "Too many attempts", "Text": "Too many failed logins. Wait " + d.Round(time.Second).String() + " and try again.",
+		})
+		return
+	}
 	next := safeNext(r.PostFormValue("next"))
 	ok := auth.CheckPassword(op.PasswordHash, r.PostFormValue("password"))
 	if ok && op.TOTPSecret != "" {
 		ok = p.checkTOTP(ctx, op, r.PostFormValue("code"))
 	}
 	if !ok {
-		p.throttle.fail(key)
 		p.log.Warn(loginFailureMsg+ip.String(), "ip", ip.String()) // fixed format for fail2ban; ip is a parsed address
 		p.audit(ctx, "login_fail", "ip="+ip.String())
 		p.render(w, http.StatusUnauthorized, "login.html", map[string]any{
@@ -413,7 +422,7 @@ func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operato
 	slices.Sort(servers)
 	p.render(w, http.StatusOK, "overview.html", map[string]any{
 		"Title": "Unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries,
-		"Servers": servers, "Notice": r.URL.Query().Get("done"),
+		"Servers": servers, "Notice": notice(r.URL.Query().Get("done")),
 	})
 }
 

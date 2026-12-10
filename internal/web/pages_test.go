@@ -471,21 +471,31 @@ func TestThrottlePauseGrowsAndIsGlobal(t *testing.T) {
 	a := netip.MustParseAddr("192.0.2.1")
 	var last time.Duration
 	for i := range 8 {
-		th.fail(a)
-		d := th.wait(a)
-		if i+1 >= freeFailuresPerIP && d <= last {
-			t.Errorf("pause after %d failures = %v, want more than %v", i+1, d, last)
+		d := th.begin(a) // the attempt after i failures; every attempt fails
+		if i < freeFailuresPerIP {
+			if d != 0 {
+				t.Fatalf("attempt %d has to wait %v, want a free one", i+1, d)
+			}
+			continue
+		}
+		if d <= last {
+			t.Errorf("pause before attempt %d = %v, want more than %v", i+1, d, last)
 		}
 		last = d
+		clk.Advance(d)
+		if d := th.begin(a); d != 0 {
+			t.Fatalf("attempt %d still has to wait %v after the pause", i+1, d)
+		}
 	}
 	clk.Advance(maxLoginPause + failureMemory + time.Minute)
-	if d := th.wait(a); d != 0 {
+	if d := th.begin(a); d != 0 {
 		t.Errorf("pause after an hour = %v, want 0", d)
 	}
+	th.succeed(a)
 	for i := range freeFailuresGlobal {
-		th.fail(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}))
+		th.begin(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}))
 	}
-	if d := th.wait(netip.MustParseAddr("203.0.113.9")); d <= 0 {
+	if d := th.begin(netip.MustParseAddr("203.0.113.9")); d <= 0 {
 		t.Error("no global pause after many failures from many addresses")
 	}
 }
@@ -512,5 +522,54 @@ func TestTOTPLogin(t *testing.T) {
 	// The same code a second time is refused.
 	if resp := e.login(e.client(), testPassword, code); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("reused code = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestConcurrentLoginAttemptsAreThrottled(t *testing.T) {
+	e := newEnv(t, true)
+	const attempts = 12
+	type form struct {
+		c    *http.Client
+		csrf string
+	}
+	forms := make([]form, attempts)
+	for i := range forms {
+		c := e.client()
+		_, body := e.do(c, http.MethodGet, "/login", nil)
+		forms[i] = form{c, csrfOf(t, body)}
+	}
+	var (
+		wg       sync.WaitGroup
+		start    = make(chan struct{})
+		mu       sync.Mutex
+		statuses = map[int]int{}
+	)
+	for _, f := range forms {
+		wg.Go(func() {
+			<-start
+			resp, _ := e.do(f.c, http.MethodPost, "/login", url.Values{"csrf": {f.csrf}, "password": {"wrong password!!"}, "next": {"/unlock"}})
+			mu.Lock()
+			statuses[resp.StatusCode]++
+			mu.Unlock()
+		})
+	}
+	close(start)
+	wg.Wait()
+	// A burst must not get more guesses than the free failures: the attempt
+	// is counted before the password is checked, not after.
+	if statuses[http.StatusUnauthorized] != freeFailuresPerIP || statuses[http.StatusTooManyRequests] != attempts-freeFailuresPerIP {
+		t.Errorf("burst of %d wrong passwords: statuses %v, want %d x 401 and %d x 429", attempts, statuses, freeFailuresPerIP, attempts-freeFailuresPerIP)
+	}
+}
+
+func TestOverviewShowsOnlyKnownNotices(t *testing.T) {
+	e := newEnv(t, true)
+	e.mustLogin()
+	_, body := e.get("/unlock?done=" + url.QueryEscape("Your account is locked, call 0800-PHISH"))
+	if strings.Contains(body, "PHISH") {
+		t.Error("the overview repeats any text from ?done=")
+	}
+	if _, body := e.get("/unlock?done=granted"); !strings.Contains(body, "Done: granted.") {
+		t.Error("the notice for ?done=granted is missing")
 	}
 }

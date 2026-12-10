@@ -46,8 +46,11 @@ func pause(f failures, free int) time.Duration {
 	return min(d, maxLoginPause)
 }
 
-// wait returns how long addr has to wait before the next attempt.
-func (t *loginThrottle) wait(addr netip.Addr) time.Duration {
+// begin starts a login attempt for addr. If addr has to wait it returns
+// how long and counts nothing. Otherwise the attempt is counted at once,
+// before the password is checked, so that a burst of parallel requests
+// cannot make more guesses than the free ones; succeed takes it back.
+func (t *loginThrottle) begin(addr netip.Addr) time.Duration {
 	now := t.clock.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -57,21 +60,16 @@ func (t *loginThrottle) wait(addr netip.Addr) time.Duration {
 		d = f.last.Add(pause(*f, freeFailuresPerIP)).Sub(now)
 	}
 	d = max(d, t.global.last.Add(pause(t.global, freeFailuresGlobal)).Sub(now))
-	return max(d, 0)
-}
-
-func (t *loginThrottle) fail(addr netip.Addr) {
-	now := t.clock.Now()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.forget(now)
+	if d > 0 {
+		return d
+	}
 	f, ok := t.perIP[addr]
 	if !ok {
 		if len(t.perIP) >= maxThrottled {
 			// Under an address flood the global counter still applies.
 			t.global.n++
 			t.global.last = now
-			return
+			return 0
 		}
 		f = &failures{}
 		t.perIP[addr] = f
@@ -80,12 +78,16 @@ func (t *loginThrottle) fail(addr netip.Addr) {
 	f.last = now
 	t.global.n++
 	t.global.last = now
+	return 0
 }
 
+// succeed takes back the attempt of a successful login and forgets the
+// earlier failures of addr.
 func (t *loginThrottle) succeed(addr netip.Addr) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.perIP, addr)
+	t.global.n = max(t.global.n-1, 0)
 }
 
 // forget drops failures older than failureMemory. t.mu is held.
