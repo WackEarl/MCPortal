@@ -1,4 +1,5 @@
-:root { color-scheme: light dark; --accent: #2f6fdf; --warn: #b3261e; --muted: #777; }
+:root { color-scheme: light dark; --accent: #2f6fdf; --warn: #b3261e; --muted: #666; }
+@media (prefers-color-scheme: dark) { :root { --accent: #7aa7ff; --warn: #ff8a80; --muted: #a3a3a3; } }
 body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
 h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
 header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #8884; }
@@ -7,5 +8,6 @@ code, pre { font: 13px/1.4 ui-monospace, monospace; } .code { font-size: 1.3rem;
 pre.args { max-height: 30rem; overflow: auto; padding: .6rem; border: 1px solid var(--warn); white-space: pre-wrap; word-break: break-all; }
 .model { color: var(--warn); font-weight: 600; } .muted { color: var(--muted); } .error { color: var(--warn); } .notice { color: var(--accent); }
 form.inline { display: inline; } label { display: block; margin: .6rem 0 .2rem; }
-input, select, button { font: inherit; padding: .3rem .5rem; } button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 4px; }
-button.danger { color: var(--warn); }
+input, select, button { font: inherit; padding: .3rem .5rem; } button { background: Canvas; color: CanvasText; border: 1px solid #8887; border-radius: 4px; cursor: pointer; }
+button.primary { background: #2f6fdf; color: #fff; border-color: #2f6fdf; }
+button.danger { color: var(--warn); border-color: var(--warn); }
