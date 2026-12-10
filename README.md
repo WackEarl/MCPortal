@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="MCPortal logo" width="440">
+  </picture>
+</p>
+
 # MCPortal
 
 An MCP hub written in Go that bundles many MCP servers (stdio and HTTP) behind one endpoint, with on-demand start/sleep, tool filters and **human-approved unlocks** for locked servers. MCPortal works together with [approk](https://github.com/WackEarl/approk), which then handles the approvals, but it also works standalone with its own password page and admin CLI.
