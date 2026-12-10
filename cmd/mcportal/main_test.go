@@ -11,9 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/approk"
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/testutil/approkfake"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
@@ -52,13 +56,13 @@ func writeConfig(t *testing.T, body string) string {
 
 func TestVersionAndUsage(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := run(t.Context(), []string{"version"}, &out, &errOut, os.Getenv); code != 0 || !strings.HasPrefix(out.String(), "mcportal ") {
+	if code := run(t.Context(), []string{"version"}, strings.NewReader(""), &out, &errOut, os.Getenv); code != 0 || !strings.HasPrefix(out.String(), "mcportal ") {
 		t.Errorf("run(version) = %d, %q", code, out.String())
 	}
-	if code := run(t.Context(), nil, &out, &errOut, os.Getenv); code != 2 {
+	if code := run(t.Context(), nil, strings.NewReader(""), &out, &errOut, os.Getenv); code != 2 {
 		t.Errorf("run() = %d, want 2", code)
 	}
-	if code := run(t.Context(), []string{"bogus"}, &out, &errOut, os.Getenv); code != 2 {
+	if code := run(t.Context(), []string{"bogus"}, strings.NewReader(""), &out, &errOut, os.Getenv); code != 2 {
 		t.Errorf("run(bogus) = %d, want 2", code)
 	}
 }
@@ -70,7 +74,7 @@ func TestValidate(t *testing.T) {
 		"bad": {"command": "x", "unlock": {"tool": "*"}}
 	}}`)
 	var out, errOut bytes.Buffer
-	code := run(t.Context(), []string{"validate", "--config", path}, &out, &errOut, os.Getenv)
+	code := run(t.Context(), []string{"validate", "--config", path}, strings.NewReader(""), &out, &errOut, os.Getenv)
 	if code != 1 {
 		t.Errorf("run(validate) = %d, want 1 (one server has a config error)", code)
 	}
@@ -83,12 +87,12 @@ func TestValidate(t *testing.T) {
 	if strings.Contains(got, "very-secret-value") {
 		t.Error("validate output contains a resolved secret")
 	}
-	if code := run(t.Context(), []string{"validate", "--config", filepath.Join(t.TempDir(), "none.json")}, &out, &errOut, os.Getenv); code != 1 {
+	if code := run(t.Context(), []string{"validate", "--config", filepath.Join(t.TempDir(), "none.json")}, strings.NewReader(""), &out, &errOut, os.Getenv); code != 1 {
 		t.Errorf("run(validate missing file) = %d, want 1", code)
 	}
 	good := writeConfig(t, `{"mcpServers": {"a": {"command": "x"}}}`)
 	t.Setenv("MCPORTAL_CONFIG", good)
-	if code := run(t.Context(), []string{"validate"}, &out, &errOut, os.Getenv); code != 0 {
+	if code := run(t.Context(), []string{"validate"}, strings.NewReader(""), &out, &errOut, os.Getenv); code != 0 {
 		t.Errorf("run(validate) with MCPORTAL_CONFIG = %d, want 0", code)
 	}
 }
@@ -123,7 +127,10 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 		t.Fatal("serve did not log its address")
 	}
 	logs := &lockedBuffer{}
-	serveLogs.Store(t.Name(), logs)
+	st := stateOf(t)
+	st.mu.Lock()
+	st.logs = logs
+	st.mu.Unlock()
 	go func() { _, _ = io.Copy(logs, stderrRest(sc)) }()
 	return cmd, "http://" + addr, sc
 }
@@ -132,22 +139,47 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 // of bot "test-bot" (see botToken).
 func testData(t *testing.T) string {
 	t.Helper()
-	if dir, ok := dataDirs.Load(t.Name()); ok {
-		return dir.(string)
+	st := stateOf(t)
+	st.mu.Lock()
+	dir := st.dataDir
+	st.mu.Unlock()
+	if dir != "" {
+		return dir
 	}
-	dir := filepath.Join(t.TempDir(), "data")
+	dir = filepath.Join(t.TempDir(), "data")
 	var out, errOut bytes.Buffer
-	if code := run(t.Context(), []string{"token", "create", "test-bot"}, &out, &errOut, func(k string) string {
+	if code := run(t.Context(), []string{"token", "create", "test-bot"}, strings.NewReader(""), &out, &errOut, func(k string) string {
 		return map[string]string{"MCPORTAL_DATA": dir}[k]
 	}); code != 0 {
 		t.Fatalf("token create = %d: %s", code, errOut.String())
 	}
-	dataDirs.Store(t.Name(), dir)
-	tokens.Store(t.Name(), strings.TrimSpace(out.String()))
+	st.mu.Lock()
+	st.dataDir = dir
+	st.token = strings.TrimSpace(out.String())
+	st.mu.Unlock()
 	return dir
 }
 
-var dataDirs, tokens, serveLogs sync.Map
+// testState holds what is shared between the helpers of one test run. It is
+// keyed by the test itself, not by its name: with -count>1 every repetition
+// has the same name but its own t.TempDir.
+type testState struct {
+	mu      sync.Mutex
+	dataDir string
+	token   string
+	logs    *lockedBuffer // log of the serve process (see waitLog)
+}
+
+var testStates sync.Map // *testing.T -> *testState
+
+func stateOf(t *testing.T) *testState {
+	t.Helper()
+	v, loaded := testStates.LoadOrStore(t, &testState{})
+	if !loaded {
+		t.Cleanup(func() { testStates.Delete(t) })
+	}
+	return v.(*testState)
+}
 
 // lockedBuffer collects the log of a serve process (see waitLog).
 type lockedBuffer struct {
@@ -170,11 +202,13 @@ func (b *lockedBuffer) String() string {
 // waitLog waits up to 5 s for the serve log of the test to contain s.
 func waitLog(t *testing.T, s string) {
 	t.Helper()
-	v, ok := serveLogs.Load(t.Name())
-	if !ok {
+	st := stateOf(t)
+	st.mu.Lock()
+	logs := st.logs
+	st.mu.Unlock()
+	if logs == nil {
 		t.Fatal("no serve process")
 	}
-	logs := v.(*lockedBuffer)
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if strings.Contains(logs.String(), s) {
 			return
@@ -187,8 +221,10 @@ func waitLog(t *testing.T, s string) {
 func botToken(t *testing.T) string {
 	t.Helper()
 	testData(t)
-	tok, _ := tokens.Load(t.Name())
-	return tok.(string)
+	st := stateOf(t)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.token
 }
 
 type bearer struct{ token string }
@@ -272,7 +308,7 @@ func TestServeRejectsInvalidConfig(t *testing.T) {
 	getenv := func(k string) string {
 		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0"}[k]
 	}
-	if code := run(ctx, []string{"serve"}, io.Discard, &errOut, getenv); code != 1 {
+	if code := run(ctx, []string{"serve"}, strings.NewReader(""), io.Discard, &errOut, getenv); code != 1 {
 		t.Errorf("run(serve) with invalid config = %d, want 1; log: %s", code, errOut.String())
 	}
 }
@@ -368,7 +404,7 @@ func TestTokenCLI(t *testing.T) {
 	cli := func(args ...string) (int, string, string) {
 		t.Helper()
 		var out, errOut bytes.Buffer
-		code := run(t.Context(), args, &out, &errOut, getenv)
+		code := run(t.Context(), args, strings.NewReader(""), &out, &errOut, getenv)
 		return code, out.String(), errOut.String()
 	}
 	code, tok, _ := cli("token", "create", "alpha")
@@ -457,7 +493,7 @@ func TestUnlockCLI(t *testing.T) {
 	cli := func(args ...string) (int, string, string) {
 		t.Helper()
 		var out, errOut bytes.Buffer
-		code := run(t.Context(), args, &out, &errOut, getenv)
+		code := run(t.Context(), args, strings.NewReader(""), &out, &errOut, getenv)
 		return code, out.String(), errOut.String()
 	}
 	if code, out, _ := cli("unlock", "list"); code != 0 || !strings.Contains(out, id) || !strings.Contains(out, st.Request.Code) {
@@ -558,5 +594,164 @@ func TestUnlockThroughApprok(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("unsigned callback = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestPasswdAndTOTPCLI(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "data")
+	key := strings.Repeat("ab", 32)
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_DATA": data, "MCPORTAL_SECRET_KEY": key}[k]
+	}
+	cli := func(stdin string, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(t.Context(), args, strings.NewReader(stdin), &out, &errOut, getenv)
+		return code, out.String(), errOut.String()
+	}
+	if code, _, errOut := cli("", "totp", "enable"); code != 1 || !strings.Contains(errOut, "passwd") {
+		t.Errorf("totp enable before passwd = %d %q", code, errOut)
+	}
+	if code, _, errOut := cli("correct horse battery\nother horse battery\n", "passwd"); code != 1 || !strings.Contains(errOut, "differ") {
+		t.Errorf("passwd with different repeats = %d %q", code, errOut)
+	}
+	if code, _, errOut := cli("short\nshort\n", "passwd"); code != 1 || !strings.Contains(errOut, "12") {
+		t.Errorf("passwd too short = %d %q", code, errOut)
+	}
+	if code, out, errOut := cli("correct horse battery\ncorrect horse battery\n", "passwd"); code != 0 || strings.Contains(out+errOut, "correct horse") {
+		t.Fatalf("passwd = %d %q %q", code, out, errOut)
+	}
+	if code, _, _ := cli("000000\n", "totp", "enable"); code != 1 {
+		t.Errorf("totp enable with a wrong code = %d", code)
+	}
+	// Enable with the right code: read the secret from the output first.
+	pr, pw := io.Pipe()
+	var out, errOut bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(t.Context(), []string{"totp", "enable"}, pr, io.MultiWriter(&out, &secretSniffer{pw: pw}), &errOut, getenv)
+	}()
+	if code := <-done; code != 0 {
+		t.Fatalf("totp enable = %d: %s %s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "otpauth://totp/MCPortal:operator?") {
+		t.Errorf("totp enable output = %q", out.String())
+	}
+	env, err := openCLI(t.Context(), getenv, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := env.db.GetOperator(t.Context())
+	env.db.Close()
+	if err != nil || op.TOTPSecret == "" || strings.Contains(op.TOTPSecret, secretOf(out.String())) {
+		t.Errorf("stored TOTP secret = %q, %v; want it encrypted", op.TOTPSecret, err)
+	}
+	if code, _, _ := cli("", "totp", "disable"); code != 0 {
+		t.Errorf("totp disable = %d", code)
+	}
+	if code, _, _ := cli("", "totp", "bogus"); code != 2 {
+		t.Errorf("totp bogus = %d", code)
+	}
+}
+
+func secretOf(out string) string {
+	for line := range strings.SplitSeq(out, "\n") {
+		if s, ok := strings.CutPrefix(strings.TrimSpace(line), "secret: "); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// secretSniffer answers "totp enable" with the current code of the secret
+// it prints.
+type secretSniffer struct {
+	pw  *io.PipeWriter
+	buf bytes.Buffer
+}
+
+func (s *secretSniffer) Write(p []byte) (int, error) {
+	s.buf.Write(p)
+	if secret := secretOf(s.buf.String()); secret != "" && strings.Contains(s.buf.String(), "uri:") {
+		code, err := auth.TOTPCode(secret, time.Now())
+		if err != nil {
+			return 0, err
+		}
+		go func() { _, _ = io.WriteString(s.pw, code+"\n") }()
+		s.buf.Reset()
+	}
+	return len(p), nil
+}
+
+// TestPasswordPageThroughServe: a locked call returns the link to the
+// password page; after the login the operator unlocks exactly this call.
+func TestPasswordPageThroughServe(t *testing.T) {
+	data := testData(t)
+	var errOut bytes.Buffer
+	if code := run(t.Context(), []string{"passwd"}, strings.NewReader("correct horse battery\ncorrect horse battery\n"), io.Discard, &errOut,
+		func(k string) string { return map[string]string{"MCPORTAL_DATA": data}[k] }); code != 0 {
+		t.Fatalf("passwd = %d: %s", code, errOut.String())
+	}
+	exe, args := fakemcp.StdioCommand()
+	cfgJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"mail": map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv(), "unlock": map[string]any{"tools": []string{"send_*"}}},
+	}})
+	_, base, _ := startServe(t, writeConfig(t, string(cfgJSON)), "MCPORTAL_PUBLIC_URL=http://portal.test/")
+	cs := connectHub(t, base)
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: callArgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var locked struct {
+		Unlock struct {
+			RequestID string `json:"requestId"`
+			UnlockURL string `json:"unlockUrl"`
+		} `json:"unlock"`
+	}
+	data2, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data2, &locked); err != nil || locked.Unlock.UnlockURL != "http://portal.test/unlock/r/"+locked.Unlock.RequestID {
+		t.Fatalf("locked call = %s, want the password page link", data2)
+	}
+	path := strings.TrimPrefix(locked.Unlock.UnlockURL, "http://portal.test")
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	get := func(p string) string {
+		t.Helper()
+		resp, err := c.Get(base + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	post := func(p string, form url.Values) *http.Response {
+		t.Helper()
+		resp, err := c.PostForm(base+p, form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+	login := get(path) // the link leads to the login first
+	m := csrf.FindStringSubmatch(login)
+	if m == nil || !strings.Contains(login, "Password") {
+		t.Fatalf("link without session = %s", login)
+	}
+	if resp := post("/login", url.Values{"csrf": {m[1]}, "password": {"correct horse battery"}, "next": {path}}); resp.Request.URL.Path != path {
+		t.Fatalf("login ended on %s, want %s", resp.Request.URL.Path, path)
+	}
+	page := get(path)
+	m = csrf.FindStringSubmatch(page)
+	if m == nil || !strings.Contains(page, `&#34;to&#34;: &#34;ops&#34;`) {
+		t.Fatalf("request page = %s", page)
+	}
+	post(path, url.Values{"csrf": {m[1]}, "action": {"grant"}, "minutes": {"once"}})
+	if res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: callArgs}); err != nil || res.IsError {
+		t.Fatalf("call after the unlock = %+v, %v", res, err)
 	}
 }

@@ -229,7 +229,7 @@ func TestLockEndsOwnGrantsOnly(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
 	for _, bot := range []string{"alpha", "beta"} {
-		if _, err := e.svc.GrantInAdvance(ctx, bot, "mail", 10, "operator"); err != nil {
+		if _, err := e.svc.GrantInAdvance(ctx, bot, "mail", 10, "cli", "operator"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -245,7 +245,7 @@ func TestLockEndsOwnGrantsOnly(t *testing.T) {
 	if n, _ := e.svc.Lock(ctx, "alpha", "mail"); n != 0 {
 		t.Errorf("second Lock() = %d", n)
 	}
-	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 31, "operator"); !errors.Is(err, ErrNotAllowed) {
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 31, "cli", "operator"); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("GrantInAdvance(over max) = %v", err)
 	}
 }
@@ -364,7 +364,12 @@ func TestRunPollsSweepsAndStopsWithContext(t *testing.T) {
 	// Without any callback, polling grants.
 	tick()
 	waitFor(t, func() bool { _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); return ok })
-	// Expiry: the sweeper reports the server whose last grant ended.
+	// Expiry: the sweeper reports the server whose last grant ended. The
+	// sweeper re-arms its timer only after the tick, so wait for that
+	// first; advancing earlier would leave the new timer in the future.
+	if !e.clk.WaitForTimers(1, 5*time.Second) {
+		t.Fatal("sweeper timer not re-armed")
+	}
 	e.clk.Advance(30 * time.Minute)
 	select {
 	case server := <-e.ended:
@@ -446,5 +451,48 @@ func TestConcurrentCallsConsumeSingleCallGrantExactlyOnce(t *testing.T) {
 	wg.Wait()
 	if allowed.Load() != 1 || locked.Load() != callers-1 {
 		t.Errorf("%d calls passed and %d stayed locked, want 1 and %d", allowed.Load(), locked.Load(), callers-1)
+	}
+}
+
+// The operator may answer a single-call request with a time window
+// (password page); the request keeps the canonical arguments for the page.
+func TestDecideSingleCallRequestAsWindow(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"to": "<x>", "n": 1.50}`)))
+	if got := le.Request.Arguments; got != `{"n":1.50,"to":"<x>"}` || le.Request.ArgsSize != len(got) {
+		t.Errorf("stored arguments = %q (size %d), want canonical JSON", got, le.Request.ArgsSize)
+	}
+	minutes := 45 // above maxMinutes 30: capped
+	if _, err := e.svc.Decide(ctx, le.Request.ID, true, &minutes, "password", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	until, ok, err := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+	if err != nil || !ok || !until.Equal(e.clk.Now().Add(30*time.Minute)) {
+		t.Errorf("UnlockedUntil() = %v, %v, %v; want a 30 min window", until, ok, err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "other", `{}`)); err != nil {
+		t.Errorf("other tool inside the window: %v", err)
+	}
+}
+
+func TestRevokeAndGrantInAdvanceViaPassword(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 10, "password", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GrantInAdvance(ctx, "beta", "mail", 10, "password", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.svc.Revoke(ctx, "", "mail", "operator"); err != nil || n != 2 {
+		t.Errorf("Revoke(all bots) = %d, %v; want 2", n, err)
+	}
+	entries, _ := e.st.ListAudit(ctx, 5, "alpha")
+	if len(entries) == 0 || entries[len(entries)-1].Event != "granted_via_password" {
+		t.Errorf("audit of alpha = %+v, want granted_via_password first", entries)
+	}
+	if m, ok := e.svc.MaxMinutes("mail"); m != 30 || !ok {
+		t.Errorf("MaxMinutes(mail) = %d, %v", m, ok)
 	}
 }

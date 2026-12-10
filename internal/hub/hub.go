@@ -52,6 +52,9 @@ type Options struct {
 	Version  string
 	// MaxBodyBytes limits a request body (MCPORTAL_MAX_BODY_MB).
 	MaxBodyBytes int64
+	// UnlockPage returns the link to a request on the password page, or
+	// "" if the page is off.
+	UnlockPage func(ctx context.Context, requestID string) string
 }
 
 // Hub is the /hub MCP server.
@@ -489,7 +492,7 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 			"message": fmt.Sprintf("server %q is unlocked for you until %s; call its tools", a.Server, st.UnlockedUntil.UTC().Format(time.RFC3339)),
 		})
 	}
-	info2 := newUnlockInfo(st.Request, st.ApprovalError)
+	info2 := h.newUnlockInfo(ctx, st.Request, st.ApprovalError)
 	msg := fmt.Sprintf("unlock request pending: tell the operator the code %s and wait for the approval, then call the tool again; the request expires at %s",
 		st.Request.Code, st.Request.ExpiresAt.UTC().Format(time.RFC3339))
 	if st.Request.Minutes == 0 {
@@ -551,7 +554,7 @@ func (h *Hub) unlockError(ctx context.Context, tool, server string, err error) *
 				r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
 		}
 		te := errorf(CodeLocked, "%s", msg)
-		te.unlock = newUnlockInfo(r, le.ApprovalError)
+		te.unlock = h.newUnlockInfo(ctx, r, le.ApprovalError)
 		return te
 	}
 	if ce, ok := errors.AsType[*unlock.CooldownError](err); ok {
@@ -576,13 +579,20 @@ type unlockInfo struct {
 	ExpiresAt     time.Time `json:"expiresAt"`
 	ApprovalURL   string    `json:"approvalUrl,omitempty"`
 	ApprovalError string    `json:"approvalError,omitempty"`
+	// UnlockURL is the request on the password page. The link alone
+	// unlocks nothing; it leads to the login.
+	UnlockURL string `json:"unlockUrl,omitempty"`
 }
 
-func newUnlockInfo(r store.UnlockRequest, approvalErr string) *unlockInfo {
-	return &unlockInfo{
+func (h *Hub) newUnlockInfo(ctx context.Context, r store.UnlockRequest, approvalErr string) *unlockInfo {
+	info := &unlockInfo{
 		RequestID: r.ID, Code: r.Code, Tool: r.Tool, Minutes: r.Minutes, ExpiresAt: r.ExpiresAt.UTC(),
 		ApprovalURL: r.ApprovalURL, ApprovalError: approvalErr,
 	}
+	if h.opts.UnlockPage != nil {
+		info.UnlockURL = h.opts.UnlockPage(ctx, r.ID)
+	}
+	return info
 }
 
 // validToolName accepts what approk's unlock action accepts for "tool".

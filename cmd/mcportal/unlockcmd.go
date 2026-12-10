@@ -93,7 +93,7 @@ func unlockCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		}
 		return reportDecision(env.svc.Decide(ctx, id, true, m, "cli", "cli"))(stdout, stderr)
 	case sub == "grant" && *bot != "" && *server != "":
-		g, err := env.svc.GrantInAdvance(ctx, *bot, *server, *minutes, "cli")
+		g, err := env.svc.GrantInAdvance(ctx, *bot, *server, *minutes, "cli", "cli")
 		if err != nil {
 			fmt.Fprintln(stderr, "grant:", err)
 			return 1

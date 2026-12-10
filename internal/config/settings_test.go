@@ -54,6 +54,7 @@ func TestLoadSettingsErrors(t *testing.T) {
 		{"MCPORTAL_LOG_LEVEL": "loud"},
 		{"MCPORTAL_LISTEN_FILE": "/nonexistent/file"},
 		{"MCPORTAL_BOT_BURST": "0"},
+		{"MCPORTAL_PUBLIC_URL": "portal.example"},
 		{"MCPORTAL_BOT_RATE": "-1"},
 		{"MCPORTAL_APPROK_URL": "https://approk.example"},
 		{"MCPORTAL_APPROK_TOKEN": "t"},

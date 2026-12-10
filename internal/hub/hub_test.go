@@ -119,7 +119,8 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		}
 		return info.Config.Unlock.MaxMinutes, true
 	}})
-	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us})
+	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
+		UnlockPage: func(_ context.Context, id string) string { return "https://portal.example/unlock/r/" + id }})
 	h.SetUnlockVisible(cfg.HasUnlock())
 	ts := httptest.NewServer(withTestBot(h.Handler()))
 	t.Cleanup(ts.Close)
@@ -468,6 +469,9 @@ func TestSingleCallUnlock(t *testing.T) {
 	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
 	res := e.call(ToolCallTool, callArgs)
 	u := lockedDetail(t, res)
+	if u.UnlockURL != "https://portal.example/unlock/r/"+u.RequestID {
+		t.Errorf("unlockUrl = %q, want the password page link of the request", u.UnlockURL)
+	}
 	if u.Code == "" || u.RequestID == "" || u.Minutes != 0 || u.Tool != "send_mail" {
 		t.Errorf("unlock detail = %+v", u)
 	}

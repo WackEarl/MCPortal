@@ -16,7 +16,7 @@ var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 	stop()
 	os.Exit(code)
 }
@@ -29,10 +29,12 @@ commands:
   unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
   token create|list|rotate|revoke  manage the bots' tokens (see "mcportal token")
   audit [--limit N] [--bot BOT]  print the newest audit entries
+  passwd                    set the operator password of the password page
+  totp enable|disable       turn TOTP for the password page on or off
   version                   print the version
 `
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -46,6 +48,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return unlockCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "token":
 		return tokenCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "passwd":
+		return passwdCmd(ctx, args[1:], stdin, stdout, stderr, getenv)
+	case "totp":
+		return totpCmd(ctx, args[1:], stdin, stdout, stderr, getenv)
 	case "audit":
 		return auditCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "version", "--version":

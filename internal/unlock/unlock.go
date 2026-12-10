@@ -186,7 +186,7 @@ func (s *Service) Gate(ctx context.Context, c Call) error {
 		s.audit(ctx, store.AuditEntry{Actor: c.Bot, Event: "grant_used", Bot: c.Bot, Server: c.Server, Tool: c.Tool, Detail: "kind=window"})
 		return nil
 	}
-	hash, err := ArgHash(c.Args)
+	canon, hash, err := canonicalArgs(c.Args)
 	if err != nil {
 		return err
 	}
@@ -200,6 +200,7 @@ func (s *Service) Gate(ctx context.Context, c Call) error {
 	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
 		ID: newID(), Code: newCode(), Bot: c.Bot, Server: c.Server, Tool: c.Tool, ArgHash: hash, Minutes: 0,
 		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL),
+		Arguments: canon, ArgsSize: len(canon),
 	})
 	if err != nil {
 		return err
@@ -304,6 +305,15 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	return st, nil
 }
 
+// Revoke ends grants for server on the operator's behalf: those of bot, or
+// of all bots if bot is empty.
+func (s *Service) Revoke(ctx context.Context, bot, server, actor string) (int, error) {
+	return s.opts.Store.RevokeGrants(ctx, bot, server, actor)
+}
+
+// MaxMinutes returns the server's maxMinutes and whether it is locked.
+func (s *Service) MaxMinutes(server string) (int, bool) { return s.opts.Limits(server) }
+
 // Lock ends the bot's grants for server. It never unlocks anything.
 func (s *Service) Lock(ctx context.Context, bot, server string) (int, error) {
 	return s.opts.Store.RevokeGrants(ctx, bot, server, bot)
@@ -315,8 +325,9 @@ func (s *Service) UnlockedUntil(ctx context.Context, bot, server string) (time.T
 }
 
 // Decide grants or denies a pending request from the operator (CLI or
-// password page). minutes overrides the requested duration of a
-// time-window request (capped to maxMinutes); nil keeps it.
+// password page). minutes overrides the requested duration (capped to
+// maxMinutes); for a single-call request it grants a time window instead
+// of the single call. nil keeps the request as it is.
 func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error) {
 	r, err := s.opts.Store.GetRequest(ctx, requestID)
 	if err != nil {
@@ -325,6 +336,7 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
 	if grant {
 		d.Duration, d.Detail = s.duration(r, minutes)
+		d.Window = r.Minutes == 0 && minutes != nil && *minutes > 0
 	}
 	return s.opts.Store.Decide(ctx, d)
 }
@@ -332,7 +344,7 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 // duration returns the grant duration for r, capped to the server's
 // current maxMinutes.
 func (s *Service) duration(r store.UnlockRequest, override *int) (time.Duration, string) {
-	if r.Minutes == 0 {
+	if r.Minutes == 0 && (override == nil || *override <= 0) {
 		return s.opts.OnceTTL, "single call"
 	}
 	minutes := r.Minutes
@@ -346,8 +358,9 @@ func (s *Service) duration(r store.UnlockRequest, override *int) (time.Duration,
 	return time.Duration(minutes) * time.Minute, "minutes=" + strconv.Itoa(minutes)
 }
 
-// GrantInAdvance creates a time-window grant without a request (CLI).
-func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minutes int, actor string) (store.Grant, error) {
+// GrantInAdvance creates a time-window grant without a request (CLI or
+// password page; via is "cli" or "password").
+func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minutes int, via, actor string) (store.Grant, error) {
 	maxMinutes, locked := s.opts.Limits(server)
 	if !locked {
 		return store.Grant{}, fmt.Errorf("%w: server %q is not locked", ErrNotAllowed, server)
@@ -355,7 +368,7 @@ func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minute
 	if minutes <= 0 || minutes > maxMinutes {
 		return store.Grant{}, fmt.Errorf("%w: minutes must be between 1 and %d for server %q", ErrNotAllowed, maxMinutes, server)
 	}
-	return s.opts.Store.GrantWindow(ctx, newID(), bot, server, time.Duration(minutes)*time.Minute, "cli", actor)
+	return s.opts.Store.GrantWindow(ctx, newID(), bot, server, time.Duration(minutes)*time.Minute, via, actor)
 }
 
 // ReconcileRun checks the run of a pending request at the approval service
