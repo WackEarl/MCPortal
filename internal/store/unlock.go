@@ -233,9 +233,10 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 	return r, true, nil
 }
 
-// SetRun records the approk run of a request.
+// SetRun records the approk run of a request. A run that is already
+// recorded stays: it is the one the operator can approve.
 func (s *Store) SetRun(ctx context.Context, requestID, runID, approvalURL string) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE unlock_requests SET approk_run_id = ?, approval_url = ? WHERE id = ?`,
+	if _, err := s.db.ExecContext(ctx, `UPDATE unlock_requests SET approk_run_id = ?, approval_url = ? WHERE id = ? AND approk_run_id IS NULL`,
 		runID, approvalURL, requestID); err != nil {
 		return fmt.Errorf("record approk run: %w", err)
 	}

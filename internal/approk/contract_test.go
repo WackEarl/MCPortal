@@ -1,0 +1,423 @@
+package approk_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/approk"
+	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/unlock"
+)
+
+// The contract test runs MCPortal's approk binding against a real approk
+// binary: action file, API client, run creation, approval by a signed-in
+// approver, signed callback, read-back of GET /runs/{id}, denial and a
+// single-call unlock. It runs when MCPORTAL_APPROK_BIN names the binary
+// (CI downloads a pinned, checksum-verified release).
+
+const contractAction = `id: mcportal-unlock
+title: "MCPortal: unlock server"
+approval: required
+rate_limit: {max: 20, per: 1h}
+params:
+  - {name: server,  type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+  - {name: minutes, type: int, min: 0, max: 240, required: true}
+  - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
+  - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
+  - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+parts:
+  - id: confirm
+    title: "Confirm unlock"
+    purpose: "Harmless read-only call to MCPortal; MCPortal grants access itself after checking the run"
+    category: safe
+    executor: mcportal
+    language: http
+    code: "call health"
+`
+
+const contractConfig = `server:
+  listen: "%[1]s"
+  base_url: "http://%[1]s"
+paths:
+  data: %[2]s/data
+  actions: %[2]s/actions
+  archive: %[2]s/archive
+callbacks:
+  timeout: 5s
+  attempts: 3
+  backoff: 1s
+  allow_loopback: true
+push:
+  disabled: true
+executors:
+  mcportal:
+    type: http
+    base_url: "%[3]s"
+    requests:
+      health:
+        method: GET
+        path: /livez
+        read_only: true
+        expect: { status: [200] }
+`
+
+const contractPassword = "contract test password"
+
+// approkProcess is a running approk.
+type approkProcess struct {
+	t      *testing.T
+	bin    string
+	config string
+	base   string
+	env    []string
+	log    *bytes.Buffer
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
+
+func startApprok(t *testing.T, bin, targetURL string) *approkProcess {
+	t.Helper()
+	dir := t.TempDir()
+	for _, d := range []string{"data", "actions", "archive"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addr := freeAddr(t)
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	p := &approkProcess{t: t, bin: bin, config: filepath.Join(dir, "config.yaml"), base: "http://" + addr, log: &bytes.Buffer{},
+		env: append(os.Environ(), "APPROK_SECRET_KEY="+base64.StdEncoding.EncodeToString(key))}
+	if err := os.WriteFile(p.config, fmt.Appendf(nil, contractConfig, addr, dir, targetURL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "actions", "mcportal-unlock.yaml"), []byte(contractAction), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := p.cli("", "validate"); !strings.Contains(out, "mcportal-unlock") {
+		t.Fatalf("approk validate: %s", out)
+	}
+	cmd := exec.Command(bin, "-config", p.config, "serve")
+	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD="+contractPassword)
+	cmd.Stdout, cmd.Stderr = p.log, p.log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+		if t.Failed() {
+			t.Logf("approk log:\n%s", p.log.String())
+		}
+	})
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		resp, err := http.Get(p.base + "/readyz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return p
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// cli runs an approk command and returns its stdout.
+func (p *approkProcess) cli(stdin string, args ...string) string {
+	p.t.Helper()
+	cmd := exec.Command(p.bin, append([]string{"-config", p.config}, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = p.env
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		p.t.Fatalf("approk %v: %v\n%s", args, err, errOut.String())
+	}
+	return out.String()
+}
+
+// firstLine returns the first non-empty line, e.g. a printed token.
+func firstLine(s string) string {
+	sc := bufio.NewScanner(strings.NewReader(s))
+	for sc.Scan() {
+		if line := strings.TrimSpace(sc.Text()); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// approver is a signed-in approk user session.
+type approver struct {
+	t    *testing.T
+	base string
+	c    *http.Client
+	csrf string
+}
+
+func (p *approkProcess) login(ctx context.Context) *approver {
+	p.t.Helper()
+	jar, _ := cookiejar.New(nil)
+	a := &approver{t: p.t, base: p.base, c: &http.Client{Jar: jar, Timeout: 15 * time.Second}}
+	var out struct {
+		CSRF string `json:"csrf_token"`
+	}
+	a.post(ctx, "/api/v1/auth/login", map[string]any{"username": "admin", "password": contractPassword}, &out)
+	if out.CSRF == "" {
+		p.t.Fatal("approk login returned no csrf_token")
+	}
+	a.csrf = out.CSRF
+	return a
+}
+
+func (a *approver) post(ctx context.Context, p string, body, out any) {
+	a.t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.base+p, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if a.csrf != "" {
+		req.Header.Set("X-CSRF-Token", a.csrf)
+	}
+	resp, err := a.c.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode/100 != 2 {
+		a.t.Fatalf("POST %s = %d: %s", p, resp.StatusCode, data)
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			a.t.Fatalf("POST %s: %v: %s", p, err, data)
+		}
+	}
+}
+
+func (a *approver) approve(ctx context.Context, approvalURL string) {
+	a.t.Helper()
+	a.post(ctx, "/api/v1/approvals/"+path.Base(approvalURL)+"/approve", map[string]any{"categories": map[string]string{"confirm": "safe"}}, nil)
+}
+
+func (a *approver) deny(ctx context.Context, approvalURL string) {
+	a.t.Helper()
+	a.post(ctx, "/api/v1/approvals/"+path.Base(approvalURL)+"/deny", map[string]any{"reason": "contract test"}, nil)
+}
+
+// switchHandler lets the callback server start before its secret exists.
+type switchHandler struct{ h atomic.Pointer[http.Handler] }
+
+func (s *switchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := s.h.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	http.Error(w, "not ready", http.StatusServiceUnavailable)
+}
+
+// recordingReconciler counts callbacks that passed the signature check.
+type recordingReconciler struct {
+	svc  *unlock.Service
+	mu   sync.Mutex
+	runs []string
+}
+
+func (r *recordingReconciler) ReconcileRun(ctx context.Context, runID string) error {
+	r.mu.Lock()
+	r.runs = append(r.runs, runID)
+	r.mu.Unlock()
+	return r.svc.ReconcileRun(ctx, runID)
+}
+
+func (r *recordingReconciler) seen(runID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.runs, runID)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestContractWithRealApprok(t *testing.T) {
+	bin := os.Getenv("MCPORTAL_APPROK_BIN")
+	if bin == "" {
+		t.Skip("MCPORTAL_APPROK_BIN is not set; the contract test needs an approk binary")
+	}
+	ctx := t.Context()
+	var livez atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/livez" {
+			livez.Add(1)
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	}))
+	defer target.Close()
+	ap := startApprok(t, bin, target.URL)
+
+	token := firstLine(ap.cli("", "client", "add", "mcportal", "--actions", "mcportal-unlock"))
+	if token == "" {
+		t.Fatal("approk printed no client token")
+	}
+	client, err := approk.New(approk.Options{BaseURL: ap.base, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mcportal"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := unlock.New(unlock.Options{Store: st, Approver: client, SweepInterval: 200 * time.Millisecond,
+		Limits: func(server string) (int, bool) { return 30, server == "mail" }})
+	rec := &recordingReconciler{svc: svc}
+
+	sw := &switchHandler{}
+	cbServer := httptest.NewServer(sw)
+	defer cbServer.Close()
+	secret := firstLine(ap.cli("", "client", "callback", "mcportal", cbServer.URL+"/approk/callback"))
+	if secret == "" {
+		t.Fatal("approk printed no callback secret")
+	}
+	h := http.Handler(approk.NewCallbackHandler(approk.CallbackOptions{Secret: secret, Deliveries: st, Reconciler: rec}))
+	sw.h.Store(&h)
+	op := ap.login(ctx)
+
+	t.Run("time window approved, decided by the callback", func(t *testing.T) {
+		minutes := 15
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot", Server: "mail", Minutes: &minutes})
+		if err != nil || status.ApprovalError != "" {
+			t.Fatalf("RequestUnlock() = %+v, %v", status, err)
+		}
+		r := status.Request
+		if r.RunID == "" || !strings.HasPrefix(r.ApprovalURL, ap.base+"/approvals/") {
+			t.Fatalf("request = %+v, want an approk run and approval link", r)
+		}
+		out, err := client.Reconcile(ctx, unlock.RunRef{ID: r.RunID})
+		if err != nil || out.Decision != unlock.Undecided {
+			t.Fatalf("Reconcile(pending) = %+v, %v", out, err)
+		}
+		want := map[string]string{"server": "mail", "minutes": "15", "tool": "", "code": r.Code, "bot": "contract-bot"}
+		for k, v := range want {
+			if out.Params[k] != v {
+				t.Errorf("run param %s = %q, want %q (approk must expose the params)", k, out.Params[k], v)
+			}
+		}
+		op.approve(ctx, r.ApprovalURL)
+		waitFor(t, "the grant from the callback", func() bool {
+			_, ok, _ := svc.UnlockedUntil(ctx, "contract-bot", "mail")
+			return ok
+		})
+		if !rec.seen(r.RunID) {
+			t.Error("the grant did not come through a verified callback")
+		}
+		if livez.Load() == 0 {
+			t.Error("approk's part never called /livez")
+		}
+		got, _ := st.GetRequest(ctx, r.ID)
+		if got.State != store.StateGranted || got.DecidedVia != "approk" {
+			t.Errorf("request after approval = %s via %q", got.State, got.DecidedVia)
+		}
+	})
+
+	t.Run("single call approved, decided by polling", func(t *testing.T) {
+		// No callback: polling alone must be enough.
+		ap.cli("", "client", "callback", "mcportal", "-")
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- svc.Run(runCtx) }()
+		defer func() { cancel(); <-done }()
+		c := unlock.Call{Bot: "contract-bot2", Server: "mail", Tool: "send_mail", Args: json.RawMessage(`{"to":"private-recipient"}`)}
+		le, ok := errors.AsType[*unlock.LockedError](svc.Gate(ctx, c))
+		if !ok || le.Request.RunID == "" {
+			t.Fatalf("Gate() = %v, want a pending request with a run", le)
+		}
+		out, err := client.Reconcile(ctx, unlock.RunRef{ID: le.Request.RunID})
+		if err != nil || out.Params["minutes"] != "0" || out.Params["tool"] != "send_mail" {
+			t.Fatalf("single-call run = %+v, %v", out, err)
+		}
+		for _, v := range out.Params {
+			if strings.Contains(v, "private-recipient") {
+				t.Fatal("tool arguments reached approk")
+			}
+		}
+		op.approve(ctx, le.Request.ApprovalURL)
+		waitFor(t, "the single-call grant from polling", func() bool {
+			got, _ := st.GetRequest(ctx, le.Request.ID)
+			return got.State == store.StateGranted
+		})
+		if err := svc.Gate(ctx, c); err != nil {
+			t.Errorf("granted call = %v", err)
+		}
+		if err := svc.Gate(ctx, c); !errors.Is(err, unlock.ErrLocked) {
+			t.Errorf("second call = %v, want locked", err)
+		}
+	})
+
+	t.Run("denied", func(t *testing.T) {
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op.deny(ctx, status.Request.ApprovalURL)
+		var out unlock.Outcome
+		waitFor(t, "the denied run", func() bool {
+			out, err = client.Reconcile(ctx, unlock.RunRef{ID: status.Request.RunID})
+			return err == nil && out.Decision == unlock.Rejected
+		})
+		if err := svc.ReconcileRun(ctx, status.Request.RunID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail"}); !errors.Is(err, unlock.ErrDenied) {
+			t.Errorf("request after the denial = %v, want the cooldown", err)
+		}
+	})
+}

@@ -242,7 +242,13 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 		s.log.Error("recording the approval run failed", "request", r.ID, "error", err.Error())
 		return r, "the approval request could not be recorded; the operator can still approve the request directly"
 	}
-	r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	// A concurrent submission may have recorded another run first; that one
+	// counts.
+	if cur, err := s.opts.Store.GetRequest(actx, r.ID); err == nil {
+		r.RunID, r.ApprovalURL = cur.RunID, cur.ApprovalURL
+	} else {
+		r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	}
 	return r, ""
 }
 
@@ -474,7 +480,15 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 		return
 	}
 	for _, r := range pending {
-		if r.RunID == "" || ctx.Err() != nil {
+		if ctx.Err() != nil || !r.ExpiresAt.After(s.opts.Clock.Now()) {
+			continue
+		}
+		if r.RunID == "" {
+			// The submission failed before (approval service down); try
+			// again so the approval does not wait for the bot's next call.
+			if _, problem := s.submit(ctx, r, true); problem == "" {
+				s.log.Info("unlock request submitted again", "request", r.ID)
+			}
 			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)

@@ -496,3 +496,53 @@ func TestRevokeAndGrantInAdvanceViaPassword(t *testing.T) {
 		t.Errorf("MaxMinutes(mail) = %d, %v", m, ok)
 	}
 }
+
+func (f *fakeApprover) setFail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = err
+}
+
+func (f *fakeApprover) submissions() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+// A request whose submission failed is submitted again by the sweeper, so
+// the approval does not depend on the bot calling once more.
+func TestSweeperResubmitsFailedSubmissions(t *testing.T) {
+	e := newEnv(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e.appr.setFail(errors.New("connection refused"))
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`)))
+	if le.Request.RunID != "" {
+		t.Fatalf("request = %+v, want no run", le.Request)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Run(ctx) }()
+	tick := func() {
+		t.Helper()
+		if !e.clk.WaitForTimers(1, 5*time.Second) {
+			t.Fatal("sweeper timer not armed")
+		}
+		e.clk.Advance(5 * time.Second)
+	}
+	tick() // still failing: no run
+	e.appr.setFail(nil)
+	tick()
+	waitFor(t, func() bool {
+		r, err := e.st.GetRequest(ctx, le.Request.ID)
+		return err == nil && r.RunID == "run-1"
+	})
+	tick()
+	if !e.clk.WaitForTimers(1, 5*time.Second) {
+		t.Fatal("sweeper timer not armed")
+	}
+	if n := e.appr.submissions(); n != 1 {
+		t.Errorf("submissions = %d, want exactly 1 after the run is recorded", n)
+	}
+	cancel()
+	<-done
+}
