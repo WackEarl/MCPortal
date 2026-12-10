@@ -73,6 +73,51 @@ Local server scripts, prebuilt binaries, wheels or data directories come in as v
 
 A server that needs another Python version than 3.12 or 3.13 cannot download it at runtime (`/opt/uv-python` is read-only for the servers); build an image on top of this one with `uv python install`.
 
+## Container wake
+
+An HTTP server whose container should only run while it is used gets a `wake` entry:
+
+```json
+{
+  "mcpServers": {
+    "browser": {
+      "url": "http://browser:8931/mcp",
+      "wake": {"containers": ["browser"], "readyTimeoutSeconds": 120, "idleMinutes": 15}
+    }
+  }
+}
+```
+
+The first call (or `wake_server`) starts the containers in the listed order and connects until `readyTimeoutSeconds` (1–600, default 120) runs out; after `idleMinutes` without calls (otherwise the server's `idleMinutes` or `MCPORTAL_IDLE_MINUTES`) the connection is closed and the containers are stopped in reverse order. `sleep_server`, a lost connection, a failed wake, a config change of `wake.containers`, `url` or `headers` and the shutdown of MCPortal stop them as well. A container that was already running before the wake (for example started by hand) is used but never stopped. There is no background reconnect for such servers: the next call wakes them again.
+
+MCPortal never gets the Docker socket. It talks to a Docker socket proxy (`MCPORTAL_DOCKER_URL`) and only uses `GET /containers/{name}/json`, `POST /containers/{name}/start` and `POST /containers/{name}/stop`. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy):
+
+```yaml
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest   # pin a digest in production
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1    # inspect
+      ALLOW_START: 1   # POST /containers/{id}/start
+      ALLOW_STOP: 1    # POST /containers/{id}/stop
+      POST: 0          # every other write stays forbidden
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-proxy]
+
+  mcportal:
+    environment:
+      MCPORTAL_DOCKER_URL: http://docker-proxy:2375
+    networks: [default, docker-proxy]
+
+networks:
+  docker-proxy:
+    internal: true
+```
+
+The proxy cannot limit these endpoints to the containers named in `mcp.json`: anyone who can reach it can start and stop every container on the host. Keep it on an internal network that only MCPortal joins. Without `MCPORTAL_DOCKER_URL`, servers with `wake` are logged at start and answer with `config_error`; `mcportal doctor` checks that the proxy answers.
+
 ## Checks
 
 - `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
