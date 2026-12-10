@@ -7,7 +7,7 @@
 <tr><th scope="row">Server</th><td>{{.Server}}</td></tr>
 <tr><th scope="row">Tool</th><td>{{if .Tool}}<code>{{.Tool}}</code>{{else}}<span class="muted">all locked tools</span>{{end}}</td></tr>
 <tr><th scope="row">Requested</th><td>{{if eq .Minutes 0}}only this call{{else}}{{.Minutes}} minutes{{end}}</td></tr>
-<tr><th scope="row">State</th><td>{{.State}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}} left{{end}}</td></tr>
+<tr><th scope="row">State</th><td>{{.State}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}}{{end}}</td></tr>
 </table></div>
 {{if eq .Minutes 0}}
 <h2>Arguments <span class="model">(written by the model)</span></h2>

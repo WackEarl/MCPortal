@@ -136,6 +136,35 @@ func (s *Store) ListAudit(ctx context.Context, limit int, bot string) ([]AuditEn
 	return out, rows.Err()
 }
 
+// AuditPage returns one page of the audit log, newest first, and whether
+// older entries exist. offset skips that many of the newest entries.
+func (s *Store) AuditPage(ctx context.Context, limit, offset int) ([]AuditEntry, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT at, actor, event, bot, server, tool, request_id, detail
+		FROM audit ORDER BY id DESC LIMIT ? OFFSET ?`, limit+1, offset)
+	if err != nil {
+		return nil, false, fmt.Errorf("list audit: %w", err)
+	}
+	defer rows.Close()
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var at int64
+		if err := rows.Scan(&at, &e.Actor, &e.Event, &e.Bot, &e.Server, &e.Tool, &e.RequestID, &e.Detail); err != nil {
+			return nil, false, fmt.Errorf("list audit: %w", err)
+		}
+		e.At = fromMS(at)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("list audit: %w", err)
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	return out, more, nil
+}
+
 const requestCols = `id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at,
 	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size`
 

@@ -1,0 +1,13 @@
+{{define "audit.html"}}{{template "head" .}}
+<h1>Audit log</h1>
+{{if .Audit}}<div class="table-wrap"><table class="stack audit full">
+<tr class="head"><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Event</th><th scope="col">Bot</th><th scope="col">Server</th><th scope="col">Tool</th><th scope="col">Detail</th></tr>
+{{range .Audit}}<tr><td data-label="Time">{{stamp .At}}</td><td data-label="Actor">{{.Actor}}</td><td data-label="Event">{{.Event}}</td><td data-label="Bot">{{.Bot}}</td><td data-label="Server">{{.Server}}</td><td data-label="Tool">{{.Tool}}</td><td class="muted" data-label="Detail">{{.Detail}}</td></tr>
+{{end}}</table></div>{{else}}<p class="muted">No entries.</p>{{end}}
+<nav class="pager" aria-label="Audit log pages">
+{{if gt .Page 1}}<a class="button" href="/unlock/audit?page={{.Newer}}">Newer</a>{{end}}
+<span class="muted">Page {{.Page}}</span>
+{{if .HasOlder}}<a class="button" href="/unlock/audit?page={{.Older}}">Older</a>{{end}}
+</nav>
+<p><a href="/unlock">Back to the overview</a></p>
+{{template "foot" .}}{{end}}
