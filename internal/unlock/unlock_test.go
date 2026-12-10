@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -411,5 +412,39 @@ func TestPendingRequestExpires(t *testing.T) {
 	wg.Wait()
 	if r, _ := e.st.GetRequest(ctx, st.Request.ID); r.State != store.StateExpired {
 		t.Errorf("state = %q, want expired", r.State)
+	}
+}
+
+func TestConcurrentCallsConsumeSingleCallGrantExactlyOnce(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"to": "x"}`)))
+	if _, err := e.svc.Decide(ctx, le.Request.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 16
+	var (
+		wg      sync.WaitGroup
+		start   = make(chan struct{})
+		allowed atomic.Int32
+		locked  atomic.Int32
+	)
+	for range callers {
+		wg.Go(func() {
+			<-start
+			switch err := e.svc.Gate(ctx, call("alpha", "send", `{"to":"x"}`)); {
+			case err == nil:
+				allowed.Add(1)
+			case errors.Is(err, ErrLocked):
+				locked.Add(1)
+			default:
+				t.Errorf("Gate() error = %v", err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if allowed.Load() != 1 || locked.Load() != callers-1 {
+		t.Errorf("%d calls passed and %d stayed locked, want 1 and %d", allowed.Load(), locked.Load(), callers-1)
 	}
 }

@@ -58,7 +58,8 @@ type Options struct {
 	Token string
 	// Action is the unlock action; default "mcportal-unlock".
 	Action string
-	// HTTPClient defaults to a client with a 15 s timeout.
+	// HTTPClient defaults to a client with a 15 s timeout that does not
+	// follow redirects.
 	HTTPClient *http.Client
 }
 
@@ -86,7 +87,12 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("approk action ID is invalid")
 	}
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+		// Never follow redirects: the API answers directly, and a redirect
+		// must not carry the bearer token or the run parameters elsewhere.
+		opts.HTTPClient = &http.Client{
+			Timeout:       15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	return &Client{base: u, token: opts.Token, action: opts.Action, http: opts.HTTPClient}, nil
 }

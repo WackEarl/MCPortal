@@ -29,6 +29,8 @@ const (
 	maxCallbackBody = 64 << 10
 	maxAge          = 5 * time.Minute
 	maxFuture       = time.Minute
+
+	defaultReadTimeout = 10 * time.Second
 )
 
 // Sign returns the signature header value approk sends for body at t:
@@ -90,6 +92,8 @@ type CallbackOptions struct {
 	Deliveries Deliveries
 	Reconciler Reconciler
 	Logger     *slog.Logger
+	// ReadTimeout bounds reading the request body; default 10 s.
+	ReadTimeout time.Duration
 }
 
 type callbackBody struct {
@@ -112,12 +116,19 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
+	if opts.ReadTimeout <= 0 {
+		opts.ReadTimeout = defaultReadTimeout
+	}
 	log := opts.Logger
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		// Fail closed: with an empty secret anybody could sign a callback.
+		if r.Method != http.MethodPost || opts.Secret == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		// A stalled body must not hold the connection; ignore servers that
+		// cannot set a deadline (the server's own timeouts still apply).
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(opts.ReadTimeout))
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCallbackBody))
 		if err != nil || !verify(opts.Secret, r.Header.Get(HeaderSignature), body, opts.Clock.Now()) {
 			log.Warn("approk callback rejected", "remote", r.RemoteAddr)

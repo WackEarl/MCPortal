@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -574,4 +576,42 @@ func TestLockedWithoutUnlockerOrBotFailsClosed(t *testing.T) {
 	other.client = cs
 	other.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
 	other.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeLocked)
+}
+
+func TestConcurrentCallToolsUseSingleCallGrantOnce(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	u := lockedDetail(t, e.call(ToolCallTool, callArgs))
+	if _, err := e.unlock.Decide(ctx, u.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 8
+	var (
+		wg      sync.WaitGroup
+		start   = make(chan struct{})
+		sent    atomic.Int32
+		blocked atomic.Int32
+	)
+	for range callers {
+		wg.Go(func() {
+			<-start
+			res, err := e.client.CallTool(ctx, &mcp.CallToolParams{Name: ToolCallTool, Arguments: callArgs})
+			switch {
+			case err != nil:
+				t.Errorf("CallTool() error = %v", err)
+			case !res.IsError && text(res) == "sent to ops":
+				sent.Add(1)
+			case res.IsError && strings.HasPrefix(text(res), string(CodeLocked)+": "):
+				blocked.Add(1)
+			default:
+				t.Errorf("unexpected result: error %v, %q", res.IsError, text(res))
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if sent.Load() != 1 || blocked.Load() != callers-1 {
+		t.Errorf("%d calls reached the server and %d were locked, want 1 and %d", sent.Load(), blocked.Load(), callers-1)
+	}
 }

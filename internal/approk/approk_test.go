@@ -1,9 +1,11 @@
 package approk_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -369,3 +371,74 @@ func (memDeliveries) RecordDelivery(context.Context, string) error        { retu
 type nopReconciler struct{}
 
 func (nopReconciler) ReconcileRun(context.Context, string) error { return nil }
+
+func TestCallbackWithoutSecretRejectsEverything(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: "", Clock: e.clk, Deliveries: e.st, Reconciler: e.svc,
+	}))
+	t.Cleanup(srv.Close)
+	// With an empty secret anybody could compute a valid signature.
+	body := []byte(`{"delivery_id":"d-1","run_id":"` + r.RunID + `"}`)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, bytes.NewReader(body))
+	req.Header.Set(approk.HeaderSignature, approk.Sign("", e.clk.Now(), body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || granted(t, e) {
+		t.Errorf("callback signed with an empty secret: status %d, granted %v; want 401 and no grant", resp.StatusCode, granted(t, e))
+	}
+}
+
+func TestCallbackBodyReadHasADeadline(t *testing.T) {
+	e := newEnv(t)
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
+		Secret: secret, Clock: e.clk, Deliveries: e.st, Reconciler: e.svc, ReadTimeout: 300 * time.Millisecond,
+	}))
+	t.Cleanup(srv.Close)
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Promise a body and never send it (slow-body client).
+	if _, err := conn.Write([]byte("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	start := time.Now()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil && line == "" && time.Since(start) >= 3*time.Second-100*time.Millisecond {
+		t.Fatalf("a stalled callback body was not cut off within 3 s: %v", err)
+	}
+	if line != "" && !strings.Contains(line, "401") {
+		t.Errorf("response = %q, want 401", line)
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	t.Cleanup(other.Close)
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	c, err := approk.New(approk.Options{BaseURL: redirector.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Reconcile(t.Context(), unlock.RunRef{ID: "run1"}); err == nil {
+		t.Error("Reconcile() followed a redirect without an error")
+	}
+	if _, err := c.Request(t.Context(), unlock.ApprovalRequest{Server: "mail", Bot: "alpha", Tool: "t", Code: "ABC234", RequestID: "0123456789abcdef"}); err == nil {
+		t.Error("Request() followed a redirect without an error")
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the redirect target received %d requests, want 0", hits.Load())
+	}
+}
