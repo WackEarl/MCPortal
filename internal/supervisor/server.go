@@ -1,0 +1,121 @@
+package supervisor
+
+import (
+	"sync"
+
+	"context"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/config"
+)
+
+// server is the shared handle of one actor. The fields under mu are a view
+// for readers; only the actor writes them.
+type server struct {
+	name   string
+	cmds   chan any      // commands to the actor (unbuffered)
+	done   chan struct{} // closed when the actor has ended
+	cancel context.CancelFunc
+
+	mu         sync.Mutex
+	cfg        *config.Server
+	status     Status
+	tools      []*mcp.Tool
+	toolsKnown bool
+}
+
+func (s *server) info() Info {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Info{Name: s.name, Config: s.cfg, Status: s.status, Tools: s.tools, ToolsKnown: s.toolsKnown}
+}
+
+func (s *server) setStatus(st Status) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = st
+}
+
+func (s *server) setTools(tools []*mcp.Tool, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tools, s.toolsKnown = tools, known
+}
+
+func (s *server) setConfig(cfg *config.Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg = cfg
+}
+
+// send delivers a command unless ctx is done or the actor has ended.
+func (s *server) send(ctx context.Context, cmd any) error {
+	select {
+	case s.cmds <- cmd:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return ErrStopped
+	}
+}
+
+type acquireResult struct {
+	lease *lease
+	conn  Conn
+	tools []*mcp.Tool
+	err   error
+}
+
+type (
+	acquireCmd struct{ reply chan acquireResult } // reply has capacity 1
+	releaseCmd struct {
+		lease  *lease
+		failed bool
+	}
+	sleepCmd   struct{ reply chan error }
+	prewarmCmd struct{}
+	reloadCmd  struct {
+		cfg     *config.Server
+		restart bool
+	}
+)
+
+// acquire returns a usable session, starting the server if needed. The
+// caller must release the lease. If ctx ends first, a lease handed out
+// later is released in the background.
+func (s *server) acquire(ctx context.Context) (acquireResult, error) {
+	reply := make(chan acquireResult, 1)
+	if err := s.send(ctx, acquireCmd{reply: reply}); err != nil {
+		return acquireResult{}, err
+	}
+	select {
+	case r := <-reply:
+		return r, r.err
+	case <-ctx.Done():
+		// Ends when the actor answers, which it does for every waiter,
+		// at the latest on shutdown.
+		go s.abandon(reply)
+		return acquireResult{}, ctx.Err()
+	}
+}
+
+func (s *server) abandon(reply <-chan acquireResult) {
+	select {
+	case r := <-reply:
+		if r.lease != nil {
+			s.release(r.lease, false)
+		}
+	case <-s.done:
+	}
+}
+
+// release returns a lease. It does not take a context: it is cleanup and
+// ends at the latest when the actor ends.
+func (s *server) release(l *lease, failed bool) {
+	select {
+	case s.cmds <- releaseCmd{lease: l, failed: failed}:
+	case <-s.done:
+	}
+}

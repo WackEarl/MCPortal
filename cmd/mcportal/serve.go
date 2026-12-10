@@ -16,6 +16,8 @@ import (
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/upstream"
 	"github.com/WackEarl/mcportal/internal/web"
 )
 
@@ -82,6 +84,24 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	defer db.Close()
 
+	if settings.ChildUID == nil && os.Geteuid() == 0 {
+		log.Warn("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants")
+	}
+	sv := supervisor.New(supervisor.Options{
+		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
+			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
+		})),
+		Store:       db,
+		Logger:      log,
+		DefaultIdle: time.Duration(settings.IdleMinutes) * time.Minute,
+	})
+	// The supervisor context outlives the signal context: servers are
+	// stopped only after the HTTP server has drained.
+	supCtx, stopSupervisor := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSupervisor()
+	supDone := make(chan error, 1)
+	go func() { supDone <- sv.Run(supCtx, cfg) }()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
 
@@ -99,8 +119,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var wg sync.WaitGroup
 	watcher := config.NewWatcher(ctx, settings.ConfigPath, os.LookupEnv, clock.Real())
 	wg.Go(func() {
-		_ = watcher.Run(ctx, func(_ context.Context, c *config.Config) { // ends with ctx
+		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
 			logConfig(log, c)
+			if _, err := sv.Reload(ctx, c); err != nil {
+				log.Warn("config reload interrupted", "error", err.Error())
+			}
 		}, func(_ context.Context, err error) {
 			log.Error("config reload failed, keeping the previous config", "error", err.Error())
 		})
@@ -111,6 +134,10 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	select {
 	case err := <-serveErr:
+		stopSupervisor()
+		if err := <-supDone; err != nil {
+			log.Warn("supervisor stopped with an error", "error", err.Error())
+		}
 		wg.Wait()
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
@@ -118,6 +145,10 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	log.Info("shutting down")
 	shutdownServer(ctx, log, srv, cancelRequests, drainTimeout)
 	wg.Wait()
+	stopSupervisor()
+	if err := <-supDone; err != nil {
+		log.Warn("supervisor stopped with an error", "error", err.Error())
+	}
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

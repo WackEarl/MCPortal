@@ -83,3 +83,7 @@ linters:
       # assertions fail anyway.
       - path: _test\.go
         linters: [errcheck, bodyclose]
+      # The fake MCP server is test code in a normal package so that the
+      # test binaries of several packages can re-execute it.
+      - path: internal/testutil/
+        linters: [gosec, noctx, errcheck]

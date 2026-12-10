@@ -28,6 +28,8 @@ jobs:
           fi
       - name: Tests (race)
         run: go test -race -count=1 ./...
+      - name: Child UID separation (as root)
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test -race -count=1 -v -run 'TestChildUIDAndGID' ./internal/upstream
       - name: Fuzz the config parser (short)
         run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s ./internal/config
       - name: govulncheck
