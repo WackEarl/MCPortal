@@ -1,0 +1,253 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/WackEarl/mcportal/internal/config"
+)
+
+// fakeProc writes a /proc/self/status with the given capability mask.
+func fakeProc(t *testing.T, capEff string, nnp, seccomp string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "self", "attr"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	status := "Name:\tmcportal\nCapEff:\t" + capEff + "\nNoNewPrivs:\t" + nnp + "\nSeccomp:\t" + seccomp + "\n"
+	if err := os.WriteFile(filepath.Join(root, "self", "status"), []byte(status), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "self", "attr", "current"), []byte("docker-default (enforce)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func fakeSys(t *testing.T, lsm string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "kernel", "security"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "kernel", "security", "lsm"), []byte(lsm), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// baseEnv is a healthy installation: root with SETUID, SETGID and KILL,
+// children as another UID, a private data directory, all runtimes.
+func baseEnv(t *testing.T) Env {
+	t.Helper()
+	data := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Env{
+		Settings:     &config.Settings{DataDir: data, ChildUID: new(uint32(10001)), ChildGID: new(uint32(10001))},
+		Getenv:       func(string) string { return "" },
+		Euid:         os.Geteuid(),
+		ProcRoot:     fakeProc(t, "00000000000000e0", "1", "2"), // KILL, SETGID, SETUID
+		SysRoot:      fakeSys(t, "lockdown,capability,landlock,yama,apparmor\n"),
+		DockerSocket: filepath.Join(t.TempDir(), "docker.sock"),
+		LookPath:     func(name string) (string, error) { return "/usr/bin/" + name, nil },
+		Command: func(_ context.Context, _ string, args ...string) (string, error) {
+			return "/opt/uv-python/cpython-" + args[len(args)-1] + "/bin/python3", nil
+		},
+	}
+}
+
+// find returns the results of one check.
+func find(rs []Result, check string) []Result {
+	var out []Result
+	for _, r := range rs {
+		if r.Check == check {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func wantLevel(t *testing.T, rs []Result, check string, want Level, detail string) {
+	t.Helper()
+	got := find(rs, check)
+	for _, r := range got {
+		if r.Level == want && strings.Contains(r.Detail, detail) {
+			return
+		}
+	}
+	t.Errorf("%s: got %+v, want %s containing %q", check, got, want, detail)
+}
+
+func TestHealthyInstallation(t *testing.T) {
+	env := baseEnv(t)
+	if env.Euid == int(*env.Settings.ChildUID) {
+		t.Skip("the test user has the child UID")
+	}
+	rs := Run(t.Context(), env)
+	if Failed(rs) {
+		t.Fatalf("Failed() = true: %+v", rs)
+	}
+	wantLevel(t, rs, "child separation", OK, "run as 10001:10001")
+	wantLevel(t, rs, "data directory", OK, "private")
+	wantLevel(t, rs, "runtimes", OK, "node, npm, npx, uv, uvx, git")
+	wantLevel(t, rs, "python 3.13", OK, "cpython-3.13")
+	wantLevel(t, rs, "docker", Info, "not set")
+	wantLevel(t, rs, "seccomp", OK, "active")
+	wantLevel(t, rs, "no_new_privs", OK, "set")
+	wantLevel(t, rs, "capabilities", OK, "KILL, SETGID, SETUID")
+	wantLevel(t, rs, "landlock", Info, "available")
+	wantLevel(t, rs, "security profile", Info, "docker-default")
+}
+
+func TestSeparationProblems(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Env)
+		level  Level
+		detail string
+	}{
+		{"root without child UID", func(e *Env) { e.Settings.ChildUID, e.Settings.ChildGID = nil, nil; e.Euid = 0 }, Fail, "run as root"},
+		{"user without child UID", func(e *Env) { e.Settings.ChildUID, e.Settings.ChildGID = nil, nil; e.Euid = 1000 }, Warn, "own UID 1000"},
+		{"child UID 0", func(e *Env) { e.Settings.ChildUID = new(uint32(0)) }, Fail, "would run as root"},
+		{"child UID is MCPortal's", func(e *Env) { e.Euid = 10001 }, Fail, "no separation"},
+		{"cap_drop ALL", func(e *Env) { e.ProcRoot = fakeProc(t, "0000000000000000", "1", "2") }, Fail, "SETUID, SETGID, KILL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := baseEnv(t)
+			tt.mutate(&env)
+			rs := Run(t.Context(), env)
+			wantLevel(t, rs, "child separation", tt.level, tt.detail)
+			if got := Failed(rs); got != (tt.level == Fail) {
+				t.Errorf("Failed() = %v", got)
+			}
+		})
+	}
+}
+
+func TestDataDirectory(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.DataDir = filepath.Join(t.TempDir(), "nope")
+		wantLevel(t, Run(t.Context(), env), "data directory", Warn, "does not exist yet")
+	})
+	t.Run("readable by others", func(t *testing.T) {
+		env := baseEnv(t)
+		if err := os.Chmod(env.Settings.DataDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rs := Run(t.Context(), env)
+		wantLevel(t, rs, "data directory", Fail, "mode 0755")
+		if !Failed(rs) {
+			t.Error("Failed() = false")
+		}
+	})
+	t.Run("database readable by others", func(t *testing.T) {
+		env := baseEnv(t)
+		if err := os.WriteFile(filepath.Join(env.Settings.DataDir, "mcportal.db"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantLevel(t, Run(t.Context(), env), "data directory", Fail, "chmod 600")
+	})
+	t.Run("someone else's", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Euid = os.Geteuid() + 1
+		wantLevel(t, Run(t.Context(), env), "data directory", Fail, "not to MCPortal")
+	})
+}
+
+func TestChildDirectories(t *testing.T) {
+	env := baseEnv(t)
+	mine := t.TempDir()
+	shared := t.TempDir()
+	if err := os.Chmod(shared, 0o1777); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"HOME": mine, "TMPDIR": shared, "UV_CACHE_DIR": filepath.Join(mine, "missing")}
+	env.Getenv = func(k string) string { return vars[k] }
+	rs := Run(t.Context(), env)
+	wantLevel(t, rs, "child directories", Warn, "HOME="+mine+" is not writable for UID 10001")
+	wantLevel(t, rs, "child directories", Warn, "UV_CACHE_DIR=")
+	wantLevel(t, rs, "child directories", OK, "TMPDIR="+shared)
+
+	// Owned by the child UID: writable.
+	env.Settings.ChildUID = new(uint32(os.Geteuid()))
+	env.Euid = 0
+	wantLevel(t, Run(t.Context(), env), "child directories", OK, "HOME="+mine)
+}
+
+func TestMissingRuntimes(t *testing.T) {
+	env := baseEnv(t)
+	env.LookPath = func(name string) (string, error) {
+		if name == "node" || name == "git" {
+			return "/usr/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+	rs := Run(t.Context(), env)
+	wantLevel(t, rs, "runtimes", Warn, "not found: npm, npx, uv, uvx")
+	if len(find(rs, "python 3.12")) != 0 {
+		t.Error("python checked without uv")
+	}
+
+	env = baseEnv(t)
+	env.Command = func(context.Context, string, ...string) (string, error) { return "", errors.New("exit status 2") }
+	wantLevel(t, Run(t.Context(), env), "python 3.13", Warn, "not installed")
+}
+
+func TestDocker(t *testing.T) {
+	ping := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Api-Version", "1.51")
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ping.Close()
+
+	env := baseEnv(t)
+	env.Settings.DockerURL = ping.URL
+	wantLevel(t, Run(t.Context(), env), "docker", OK, "Docker API 1.51")
+
+	env.Settings.DockerURL = ping.URL + "/nope"
+	wantLevel(t, Run(t.Context(), env), "docker", Fail, "403")
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	env.Settings.DockerURL = closed.URL
+	wantLevel(t, Run(t.Context(), env), "docker", Fail, "does not answer")
+
+	if err := os.WriteFile(env.DockerSocket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantLevel(t, Run(t.Context(), env), "docker", Warn, "is mounted")
+}
+
+func TestKernelHardening(t *testing.T) {
+	env := baseEnv(t)
+	env.ProcRoot = fakeProc(t, "000001ffffffffff", "0", "0")
+	env.SysRoot = fakeSys(t, "capability,yama\n")
+	rs := Run(t.Context(), env)
+	wantLevel(t, rs, "seccomp", Warn, "no seccomp")
+	wantLevel(t, rs, "no_new_privs", Warn, "no-new-privileges")
+	wantLevel(t, rs, "capabilities", Warn, "privileged")
+	wantLevel(t, rs, "landlock", Info, "not available")
+
+	env.ProcRoot = t.TempDir()
+	env.SysRoot = t.TempDir()
+	rs = Run(t.Context(), env)
+	wantLevel(t, rs, "kernel hardening", Warn, "cannot read")
+	wantLevel(t, rs, "landlock", Info, "unknown")
+	// Without /proc the capabilities are unknown; the separation check
+	// does not fail on that.
+	wantLevel(t, rs, "child separation", OK, "10001")
+}
