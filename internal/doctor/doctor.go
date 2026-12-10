@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
 	"github.com/WackEarl/mcportal/internal/store"
 )
 
@@ -110,6 +111,7 @@ func Run(ctx context.Context, env Env) []Result {
 	out = append(out, childDirs(&env)...)
 	out = append(out, runtimes(ctx, &env)...)
 	out = append(out, docker(ctx, &env)...)
+	out = append(out, sandbox(ctx, &env)...)
 	out = append(out, kernel(&env, proc)...)
 	return out
 }
@@ -339,7 +341,7 @@ func docker(ctx context.Context, env *Env) []Result {
 	}
 	u := env.Settings.DockerURL
 	if u == "" {
-		return append(out, Result{Info, check, "MCPORTAL_DOCKER_URL is not set: container wake and the sandbox are off"})
+		return append(out, Result{Info, check, "MCPORTAL_DOCKER_URL is not set: container wake is off"})
 	}
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -360,6 +362,48 @@ func docker(ctx context.Context, env *Env) []Result {
 		detail += " (Docker API " + v + ")"
 	}
 	return append(out, Result{OK, check, detail})
+}
+
+// sandbox checks the Docker socket proxy of the docker sandbox. That proxy
+// may create containers, which makes it root on the host for whoever can
+// talk to it; the stdio servers must not be able to.
+func sandbox(ctx context.Context, env *Env) []Result {
+	const check = "docker sandbox"
+	u := env.Settings.DockerSandboxURL
+	if u == "" {
+		return []Result{{Info, check, "MCPORTAL_DOCKER_SANDBOX_URL is not set: servers of type docker are off"}}
+	}
+	var out []Result
+	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	version, err := dockerctl.New(u, env.HTTP).Ping(cctx)
+	switch {
+	case err != nil:
+		out = append(out, Result{Fail, check, "the sandbox proxy does not work: " + err.Error()})
+	case version != "":
+		out = append(out, Result{OK, check, "the sandbox proxy answers (Docker API " + version + ")"})
+	default:
+		out = append(out, Result{OK, check, "the sandbox proxy answers"})
+	}
+	if path, ok := strings.CutPrefix(u, "unix://"); ok {
+		return append(out, socketAccess(env, check, path))
+	}
+	return append(out, Result{Warn, check, "the sandbox proxy is reached over the network, and the stdio servers share MCPortal's network: a server could ask it for a privileged container. Use a unix socket (unix:///path) that only root can open, or run no stdio servers next to docker servers"})
+}
+
+// socketAccess says who can open the socket of the sandbox proxy.
+func socketAccess(env *Env, check, path string) Result {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return Result{Warn, check, "cannot look at the socket: " + err.Error()}
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return Result{Warn, check, fmt.Sprintf("the socket has mode %04o: the stdio servers (another UID) may be able to open it; use 0600 owned by root", fi.Mode().Perm())}
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && env.Settings.ChildUID != nil && st.Uid == *env.Settings.ChildUID {
+		return Result{Warn, check, "the socket is owned by the stdio servers' UID"}
+	}
+	return Result{OK, check, fmt.Sprintf("the socket has mode %04o: the stdio servers cannot open it", fi.Mode().Perm())}
 }
 
 func kernel(env *Env, proc procStatus) []Result {

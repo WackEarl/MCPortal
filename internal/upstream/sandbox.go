@@ -1,0 +1,232 @@
+package upstream
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
+)
+
+// SandboxPrefix starts the name of every sandbox container.
+const SandboxPrefix = "mcportal-sandbox-"
+
+// cleanupTimeout bounds stopping and removing a sandbox container once the
+// caller's context is done: leaving the container behind is worse than a
+// short wait.
+const cleanupTimeout = 15 * time.Second
+
+// sandbox is a stdio server in a locked-down container, reached over the
+// attached standard streams of the container.
+type sandbox struct {
+	client *dockerctl.Client
+	name   string
+	stream *dockerctl.Stream
+	grace  time.Duration
+	stderr *ringBuffer
+	log    *slog.Logger
+
+	once    sync.Once
+	stopped chan struct{} // closed when the container is gone
+}
+
+// SandboxName is the container name of a server's sandbox.
+func SandboxName(server string) string { return SandboxPrefix + server }
+
+// sandboxSpec builds the container description of srv. The environment of
+// the container is the server's own env and nothing of MCPortal's.
+func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
+	env := make([]string, 0, len(srv.Env))
+	for _, k := range slices.Sorted(maps.Keys(srv.Env)) {
+		env = append(env, k+"="+srv.Env[k])
+	}
+	return dockerctl.SandboxSpec{
+		Name:        SandboxName(srv.Name),
+		Server:      srv.Name,
+		Image:       srv.Sandbox.Image,
+		Args:        srv.Args,
+		Env:         env,
+		Network:     srv.Sandbox.Network,
+		MemoryBytes: srv.Sandbox.MemoryBytes,
+	}
+}
+
+// startSandbox creates and starts the container of srv and attaches to its
+// standard streams. ctx is the lifetime of the container: when it is
+// cancelled, the container is removed.
+func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
+	if opts.Sandbox == nil {
+		return nil, nil, ErrNoSandbox
+	}
+	if srv.Sandbox == nil {
+		return nil, nil, fmt.Errorf("docker server %q has no sandbox settings", srv.Name)
+	}
+	client := opts.Sandbox
+	spec := sandboxSpec(srv)
+	log := opts.Logger.With("server", srv.Name)
+
+	// A container of an earlier run (crash, kill -9) is removed, but only a
+	// container that MCPortal itself created for this server.
+	labels, err := client.Labels(ctx, spec.Name)
+	switch {
+	case err == nil:
+		if labels[dockerctl.LabelSandbox] != srv.Name {
+			return nil, nil, fmt.Errorf("container %q exists and is not the sandbox of server %q; remove or rename it", spec.Name, srv.Name)
+		}
+		log.Warn("removing a sandbox container left over from an earlier run", "container", spec.Name)
+		if err := client.Remove(ctx, spec.Name); err != nil {
+			return nil, nil, err
+		}
+	case !errors.Is(err, dockerctl.ErrNoSuchContainer):
+		return nil, nil, err
+	}
+
+	err = client.CreateSandbox(ctx, spec)
+	if errors.Is(err, dockerctl.ErrNoSuchImage) {
+		log.Info("pulling the sandbox image", "image", spec.Image)
+		if perr := client.PullImage(ctx, spec.Image); perr != nil {
+			return nil, nil, fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", spec.Image, perr)
+		}
+		err = client.CreateSandbox(ctx, spec)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sb := &sandbox{
+		client: client, name: spec.Name, grace: opts.Grace, log: log,
+		stderr: newRingBuffer(stderrLimit), stopped: make(chan struct{}),
+	}
+	// Attach before start, so that nothing the container writes is lost.
+	sb.stream, err = client.Attach(ctx, spec.Name, &stderrLog{ring: sb.stderr, log: log})
+	if err != nil {
+		sb.removeNow(ctx)
+		return nil, nil, err
+	}
+	if _, err := client.Start(ctx, spec.Name); err != nil {
+		_ = sb.stream.Close()
+		sb.removeNow(ctx)
+		return nil, nil, err
+	}
+	// The container lives as long as ctx.
+	go func() {
+		select {
+		case <-ctx.Done():
+			sb.shutdown(ctx)
+		case <-sb.stopped:
+		}
+	}()
+	return sb, &mcp.IOTransport{Reader: sandboxReader{sb.stream}, Writer: sandboxWriter{sb.stream}}, nil
+}
+
+// sandboxReader and sandboxWriter close only their own direction: closing
+// the writer is the end of the container's stdin (like a closed pipe), the
+// container itself is stopped by shutdown.
+type sandboxReader struct{ s *dockerctl.Stream }
+
+func (r sandboxReader) Read(p []byte) (int, error) { return r.s.Read(p) }
+func (r sandboxReader) Close() error               { return r.s.CloseRead() }
+
+type sandboxWriter struct{ s *dockerctl.Stream }
+
+func (w sandboxWriter) Write(p []byte) (int, error) { return w.s.Write(p) }
+func (w sandboxWriter) Close() error                { return w.s.CloseWrite() }
+
+// removeNow removes the container after a failed start.
+func (s *sandbox) removeNow(ctx context.Context) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := s.client.Remove(cctx, s.name); err != nil {
+		s.log.Warn("removing the sandbox container failed", "container", s.name, "error", err.Error())
+	}
+}
+
+// shutdown implements child: stdin is closed so that a well-behaved server
+// exits, then Docker stops the container (SIGTERM, SIGKILL after the grace
+// period), and finally it is removed. With ctx done, the container is
+// removed (killed) at once. It is safe to call more than once.
+func (s *sandbox) shutdown(ctx context.Context) {
+	s.once.Do(func() {
+		defer close(s.stopped)
+		grace := s.grace
+		if deadline, ok := ctx.Deadline(); ok {
+			grace = min(grace, time.Until(deadline)/3)
+		}
+		_ = s.stream.CloseWrite() // the server sees EOF on stdin
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if ctx.Err() == nil {
+			t := time.NewTimer(max(grace, 0))
+			select {
+			case <-s.stream.Done():
+			case <-ctx.Done():
+			case <-t.C:
+			}
+			t.Stop()
+		}
+		if ctx.Err() == nil {
+			select {
+			case <-s.stream.Done():
+			default:
+				if err := s.client.Stop(cctx, s.name, max(grace, time.Second)); err != nil {
+					s.log.Warn("stopping the sandbox container failed", "container", s.name, "error", err.Error())
+				}
+			}
+		}
+		_ = s.stream.Close()
+		if err := s.client.Remove(cctx, s.name); err != nil {
+			s.log.Warn("removing the sandbox container failed", "container", s.name, "error", err.Error())
+		}
+	})
+	<-s.stopped
+}
+
+func (s *sandbox) stderrText() string { return s.stderr.String() }
+
+// stderrLog keeps the container's standard error in the ring buffer and logs
+// it line by line at debug level, like the stderr of a child process.
+type stderrLog struct {
+	ring     *ringBuffer
+	log      *slog.Logger
+	buf      []byte
+	skipping bool // the rest of a line that was too long
+}
+
+func (w *stderrLog) Write(p []byte) (int, error) {
+	_, _ = w.ring.Write(p) // cannot fail
+	for _, b := range p {
+		switch {
+		case b == '\n':
+			if !w.skipping {
+				w.emit(false)
+			}
+			w.skipping = false
+		case w.skipping:
+		default:
+			w.buf = append(w.buf, b)
+			if len(w.buf) >= stderrLineLimit {
+				w.emit(true)
+				w.skipping = true
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (w *stderrLog) emit(truncated bool) {
+	line := bytes.ToValidUTF8(w.buf, nil)
+	w.log.Debug("child stderr", "line", string(line), "truncated", truncated)
+	w.buf = w.buf[:0]
+}
+
+var _ io.Writer = (*stderrLog)(nil)

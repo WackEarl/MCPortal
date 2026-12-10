@@ -14,6 +14,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
 // lease is one session together with the number of calls using it.
@@ -165,7 +166,9 @@ func stopTimer(t *clock.Timer) {
 func (a *actor) woken() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wake != nil }
 
 // onDemand reports whether the server only runs while it is used.
-func (a *actor) onDemand() bool { return a.cfg.Kind == config.KindStdio || a.woken() }
+func (a *actor) onDemand() bool {
+	return a.cfg.Kind == config.KindStdio || a.cfg.Kind == config.KindDocker || a.woken()
+}
 
 // alwaysConnected reports whether the server is connected from the start
 // and reconnected in the background.
@@ -413,6 +416,8 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 		switch {
 		case errors.Is(r.err, ErrNoDocker):
 			werr = ErrNoDocker
+		case errors.Is(r.err, upstream.ErrNoSandbox):
+			werr = ErrNoSandbox
 		case errors.Is(r.err, context.DeadlineExceeded):
 			werr = ErrWakeTimeout
 		}

@@ -1,6 +1,8 @@
-// Package dockerctl is a minimal client for a Docker socket proxy. It only
-// inspects, starts and stops containers by name; nothing else of the Docker
-// API is used, so the proxy can deny everything else.
+// Package dockerctl is a minimal client for a Docker socket proxy. The wake
+// client only inspects, starts and stops containers by name. The sandbox
+// calls (sandbox.go) additionally create, attach to and remove the sandbox
+// containers; they are only used with the proxy of the sandbox. Nothing else
+// of the Docker API is used, so a proxy can deny everything else.
 package dockerctl
 
 import (
@@ -9,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,18 +29,52 @@ const maxBody = 1 << 20
 type Client struct {
 	base string
 	http *http.Client
+	// dial opens a raw connection to the proxy, for the attach stream.
+	dial func(ctx context.Context) (net.Conn, error)
 }
 
-// New returns a client for the proxy at base (http or https URL without a
-// trailing slash). hc may be nil. Redirects are never followed: a proxy has
-// no reason to send one, and following it could leak requests elsewhere.
+// New returns a client for the proxy at base: an http or https URL without a
+// trailing slash, or unix:///absolute/path of a socket. hc may be nil.
+// Redirects are never followed: a proxy has no reason to send one, and
+// following it could leak requests elsewhere.
 func New(base string, hc *http.Client) *Client {
 	c := &http.Client{}
 	if hc != nil {
 		*c = *hc
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{base: base, http: c}
+	cl := &Client{base: base, http: c}
+	if path, ok := strings.CutPrefix(base, "unix://"); ok {
+		cl.base = "http://docker"
+		cl.dial = func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		}
+		if c.Transport == nil {
+			c.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return cl.dial(ctx) }}
+		}
+		return cl
+	}
+	cl.dial = func(ctx context.Context) (net.Conn, error) { return dialURL(ctx, base) }
+	return cl
+}
+
+// Ping asks the proxy for /_ping. It returns the Docker API version the
+// proxy reports (may be empty). A non-200 answer is an error that contains
+// the status.
+func (c *Client) Ping(ctx context.Context) (apiVersion string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/_ping", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("docker: %w", err)
+	}
+	_ = resp.Body.Close() // only the status and the header matter
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("docker: /_ping answers %s", resp.Status)
+	}
+	return resp.Header.Get("Api-Version"), nil
 }
 
 // reply is a read and closed response.
@@ -51,6 +89,10 @@ func (c *Client) do(ctx context.Context, method, path string) (reply, error) {
 	if err != nil {
 		return reply{}, err
 	}
+	return c.roundTrip(req)
+}
+
+func (c *Client) roundTrip(req *http.Request) (reply, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return reply{}, fmt.Errorf("docker: %w", err)

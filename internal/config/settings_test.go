@@ -57,6 +57,12 @@ func TestLoadSettingsErrors(t *testing.T) {
 		{"MCPORTAL_BOT_BURST": "0"},
 		{"MCPORTAL_PUBLIC_URL": "portal.example"},
 		{"MCPORTAL_DOCKER_URL": "tcp://proxy:2375"},
+		{"MCPORTAL_DOCKER_SANDBOX_URL": "tcp://proxy:2375"},
+		{"MCPORTAL_DOCKER_SANDBOX_URL": "unix://"},
+		{"MCPORTAL_DOCKER_SANDBOX_URL": "unix://relative/path"},
+		{"MCPORTAL_DOCKER_SANDBOX_URL": "/var/run/docker.sock"},
+		// One proxy for wake and sandbox would give the wake proxy create rights.
+		{"MCPORTAL_DOCKER_URL": "http://proxy:2375", "MCPORTAL_DOCKER_SANDBOX_URL": "http://proxy:2375/"},
 		{"MCPORTAL_BOT_RATE": "-1"},
 		{"MCPORTAL_APPROK_URL": "https://approk.example"},
 		{"MCPORTAL_APPROK_TOKEN": "t"},
@@ -82,5 +88,21 @@ func TestLoadSettingsApprok(t *testing.T) {
 	}
 	if s.ApprokToken != "tok" || s.ApprokAction != "mcportal-unlock" || s.ApprokCallbackSecret != "whsec_x" {
 		t.Errorf("approk settings = %q %q %q", s.ApprokToken, s.ApprokAction, s.ApprokCallbackSecret)
+	}
+}
+
+func TestLoadSettingsSandboxURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://sandbox-proxy:2375/": "http://sandbox-proxy:2375",
+		"unix:///run/sandbox.sock":   "unix:///run/sandbox.sock",
+		"https://proxy.example":      "https://proxy.example",
+	} {
+		s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_DOCKER_URL": "http://docker-proxy:2375", "MCPORTAL_DOCKER_SANDBOX_URL": in}))
+		if err != nil || s.DockerSandboxURL != want || s.DockerURL != "http://docker-proxy:2375" {
+			t.Errorf("sandbox URL %q = %q, %v; want %q", in, s.DockerSandboxURL, err, want)
+		}
+	}
+	if s, err := LoadSettings(getenv(nil)); err != nil || s.DockerSandboxURL != "" {
+		t.Errorf("default sandbox URL = %q, %v; want empty", s.DockerSandboxURL, err)
 	}
 }

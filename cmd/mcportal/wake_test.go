@@ -118,7 +118,7 @@ func TestLogConfigNamesMissingDockerURL(t *testing.T) {
 	}
 	for _, docker := range []bool{false, true} {
 		var buf bytes.Buffer
-		logConfig(slog.New(slog.NewTextHandler(&buf, nil)), cfg, docker)
+		logConfig(slog.New(slog.NewTextHandler(&buf, nil)), cfg, dockerProxies{wake: docker})
 		if got := strings.Contains(buf.String(), "MCPORTAL_DOCKER_URL is not set"); got == docker {
 			t.Errorf("docker=%v: log = %q", docker, buf.String())
 		}
@@ -137,4 +137,20 @@ func TestWakeWithoutDockerURLIsAConfigError(t *testing.T) {
 	if !res.IsError || !strings.Contains(string(data), `"code":"config_error"`) {
 		t.Errorf("call without Docker URL = %s, want config_error", data)
 	}
+}
+
+func logOf(cfg *config.Config, docker dockerProxies) string {
+	var buf bytes.Buffer
+	logConfig(slog.New(slog.NewTextHandler(&buf, nil)), cfg, docker)
+	return buf.String()
+}
+
+func sandboxConfigParsed(t *testing.T) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte(`{"mcpServers": {"box": {"type": "docker", "image": "`+serveSandboxImage+`"}}}`),
+		func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

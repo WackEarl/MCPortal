@@ -64,7 +64,7 @@ File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level only `mcpServers`
 | `idleMinutes` | Idle sleep per stdio server; otherwise `MCPORTAL_IDLE_MINUTES`, default 60. |
 | `description` | Shown in `list_servers`. |
 | `wake` | Container wake for HTTP servers: `containers` (1–8 names), `readyTimeoutSeconds` (1–600, default 120), `idleMinutes` (see 12.1). Unknown fields or a stdio server → `config_error`. |
-| `type: "docker"`, `image`, … | Docker sandbox (package 10, see 12.2). |
+| `type: "docker"`, `image`, `args`, `env`, `network`, `memory` | Docker sandbox: stdio server in a locked-down container (see 12.2). |
 
 **Strict / fail-closed:** unknown fields inside `unlock` → the server is **not** served (`config_error`), so that a typo can never leave a server unlocked. Other unknown fields (`hub`, `oauth`, `keepAlive`, `subscriptions`, …): warning at load; for `oauth`/`type: sse`/`type: unix|tcp` additionally `config_error` for that one server (it is missing, the others run). Invalid JSON at top level: start aborts; on reload the old config stays active and `/health` shows the error.
 
@@ -306,8 +306,22 @@ For **HTTP** servers whose container is normally stopped (example: a browser aut
 
 **Details decided during implementation:** a server with `wake` behaves like a stdio server (no connect at start, no background reconnect after a loss or a failed wake; the next call wakes it). `wake.idleMinutes` wins over the server's `idleMinutes`. The connect is retried every second until `readyTimeoutSeconds`; each attempt gets at most the HTTP connect budget. Containers are stopped in reverse order with a Docker stop timeout of 10 s (on MCPortal's shutdown half of the shutdown budget), after the session was closed; a new wake waits for a running stop so that it never adopts a stopping container. A changed `wake.containers` restarts the server, `readyTimeoutSeconds` and `idleMinutes` apply in place. The start hash covers the container list only when `wake` is set, so tool snapshots of other servers stay valid. Docker socket proxies cannot restrict container names; the deployment guide asks for an internal network instead.
 
-### 12.2 Docker sandbox for stdio (package 10, lowest priority)
-`type: "docker"` with `image` (digest only), `network` (default `none`), `memory`, `env`. MCPortal creates a container `mcportal-sandbox-<name>` per start (read-only root, `cap_drop ALL`, `no-new-privileges`, pids/memory limit, no host mounts) and speaks stdio over the Docker attach connection (stream demux, go-sdk IO transport). The container is removed when sleeping. Docker access only via a socket proxy (its own instance with create rights, separate from the wake instance); MCPortal generates the container spec itself, the config only selects the named fields. If this package delays the release, it may slip past 1.0.0 if it blocks the migration (15.6).
+### 12.2 Docker sandbox for stdio (package 10, in v1)
+A third-party stdio server can run in a locked-down container instead of a process on the MCPortal host.
+
+**Config:** `"type": "docker"` with `image` (required, **digest only**: `repository[:port]/path@sha256:<64 hex>`; a tag can move, so a tag is `config_error`), `args` (the container command; the image's entrypoint is kept), `env` (the only environment of the container; MCPortal's own environment never goes in), `network` (`none`, the default, or `bridge`; no other values, so a server can never join the networks of other containers) and `memory` (`16m`–`16g`, default `512m`). `command`, `url`, `headers` and `wake` are not allowed with `type: "docker"`; `image`, `network` and `memory` are not allowed for other types. Everything else about the container is fixed by MCPortal.
+
+**Container:** one container per start, named `mcportal-sandbox-<name>` and labelled `io.github.wackearl.mcportal.sandbox=<name>`. Fixed settings: not privileged, read-only root file system with a 64 MiB `noexec` tmpfs at `/tmp`, `cap_drop ALL`, `no-new-privileges`, memory limit with swap off, 256 processes, private IPC, no mounts, no published ports, no restart policy, no log driver (the MCP traffic would fill the disk).
+
+**Transport:** MCPortal creates the container, attaches to it **before** it starts (so no output is lost) and speaks MCP over the multiplexed attach stream (8-byte frame header, stdout frames to the protocol, stderr frames to the server's stderr buffer and the log, frames of more than 16 MiB are an error). Closing the session half-closes stdin first.
+
+**Lifecycle:** on demand like every stdio server (the first call or `wake_server` creates and starts it). On sleep, idle timeout, config change, reload or shutdown the container is stopped (close stdin, grace period, Docker stop) and then force-removed, also when the request context is already cancelled. A left-over container with the name **and** the label of this server (after a crash) is replaced; a container of the same name without that label is refused and never touched. If creating the container answers that the image is missing, it is pulled once and the creation is retried; if the proxy denies pulls or the pull fails, the error asks the operator to pull the digest by hand.
+
+**Docker access:** only through its own socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix:///absolute/path`). It needs create rights, so it must be a separate instance from the wake proxy (`MCPORTAL_DOCKER_URL`); MCPortal refuses to start when both URLs are equal. Without the setting a `docker` server reports `config_error` and the others run. MCPortal uses only: `GET /_ping`, `POST /images/create`, `POST /containers/create`, `GET /containers/{name}/json`, `POST /containers/{name}/attach`, `/start`, `/stop`, and `DELETE /containers/{name}`.
+
+**Threat note:** the sandbox proxy with create rights is as good as root on the host for whoever can talk to it. The stdio children share MCPortal's network namespace, so a proxy reachable over TCP is reachable for them. `mcportal doctor` warns about that and recommends a `unix://` socket that only root can open (the children run under another UID). Servers that are not trusted should not be reachable by anything that can reach the proxy.
+
+**Tests:** The transport and the lifecycle run against a fake Docker API (`internal/testutil/fakedocker`), which keeps the tests independent of a Docker daemon.
 
 ---
 
@@ -347,7 +361,7 @@ Approved on 2026-12-10 (all points accepted, following the recommendations):
 3. **UID separation:** ops clarifies which UID/GID the stdio children get without failing on write permissions of the data volumes; to be agreed during implementation.
 4. **Does the approk run expose `params`?** Yes (spike against approk 1.0.0-rc4, `api/openapi.yaml`): `GET /api/v1/runs/{id}` returns `run.params` as a map of strings (integers formatted in decimal, secret values masked), plus `run.action_id`, `run.kind`, `run.state` and `run.created_at`. The parameter comparison is kept (details in [approk.md](approk.md)).
 5. **Container wake for the emulator chain** (emulator + device bridge): not in v1, stays with the existing test-container server; v1 covers single containers only (12.1).
-6. **Docker sandbox:** in v1, but as the last package (10). May slip past 1.0.0 if it blocks the migration.
+6. **Docker sandbox:** in v1, as package 10 (design in 12.2).
 7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
 8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
 9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration.

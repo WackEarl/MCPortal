@@ -3,12 +3,14 @@ package doctor
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WackEarl/mcportal/internal/config"
 )
@@ -251,4 +253,71 @@ func TestKernelHardening(t *testing.T) {
 	// Without /proc the capabilities are unknown; the separation check
 	// does not fail on that.
 	wantLevel(t, rs, "child separation", OK, "10001")
+}
+
+func TestDockerSandbox(t *testing.T) {
+	env := baseEnv(t)
+	wantLevel(t, Run(t.Context(), env), "docker sandbox", Info, "not set")
+
+	ping := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Api-Version", "1.51")
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ping.Close()
+
+	// Over the network it works, but the stdio servers can reach it too.
+	env.Settings.DockerSandboxURL = ping.URL
+	rs := Run(t.Context(), env)
+	wantLevel(t, rs, "docker sandbox", OK, "Docker API 1.51")
+	wantLevel(t, rs, "docker sandbox", Warn, "stdio servers share MCPortal's network")
+
+	env.Settings.DockerSandboxURL = ping.URL + "/nope"
+	wantLevel(t, Run(t.Context(), env), "docker sandbox", Fail, "403")
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	env.Settings.DockerSandboxURL = closed.URL
+	wantLevel(t, Run(t.Context(), env), "docker sandbox", Fail, "does not work")
+}
+
+func TestDockerSandboxUnixSocket(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sandbox.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Skipf("no unix sockets here: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.51")
+		_, _ = w.Write([]byte("OK"))
+	}), ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	env := baseEnv(t)
+	env.Settings.DockerSandboxURL = "unix://" + path
+	for mode, want := range map[os.FileMode]struct {
+		level  Level
+		detail string
+	}{
+		0o600: {OK, "cannot open it"},
+		0o660: {Warn, "mode 0660"},
+		0o666: {Warn, "mode 0666"},
+	} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		rs := Run(t.Context(), env)
+		wantLevel(t, rs, "docker sandbox", OK, "Docker API 1.51")
+		wantLevel(t, rs, "docker sandbox", want.level, want.detail)
+		for _, r := range find(rs, "docker sandbox") {
+			if strings.Contains(r.Detail, "share MCPortal's network") {
+				t.Errorf("mode %04o: warning about the network for a unix socket: %+v", mode, r)
+			}
+		}
+	}
 }

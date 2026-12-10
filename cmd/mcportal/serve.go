@@ -90,7 +90,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if err != nil {
 		return err
 	}
-	docker := settings.DockerURL != ""
+	docker := dockerProxies{wake: settings.DockerURL != "", sandbox: settings.DockerSandboxURL != ""}
 	logConfig(log, cfg, docker)
 
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
@@ -126,13 +126,19 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	// A nil *dockerctl.Client must not become a non-nil interface.
 	var containers supervisor.Containers
-	if docker {
+	if docker.wake {
 		containers = dockerctl.New(settings.DockerURL, nil)
+	}
+	// The sandbox has its own proxy with create rights, never the wake one.
+	var sandbox *dockerctl.Client
+	if docker.sandbox {
+		sandbox = dockerctl.New(settings.DockerSandboxURL, nil)
 	}
 	sv := supervisor.New(supervisor.Options{
 		Containers: containers,
 		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
+			Sandbox: sandbox,
 		})),
 		Store:       db,
 		Logger:      log,
@@ -345,16 +351,23 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 	return client, nil
 }
 
-// logConfig logs the servers that need attention. docker tells whether a
-// Docker socket proxy is configured.
-func logConfig(log *slog.Logger, cfg *config.Config, docker bool) {
+// dockerProxies tells which Docker socket proxies are configured.
+type dockerProxies struct{ wake, sandbox bool }
+
+// logConfig logs the servers that need attention. docker tells which Docker
+// socket proxies are configured.
+func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 	for _, name := range cfg.Names() {
 		s := cfg.Servers[name]
 		switch {
 		case s.Error != "":
 			log.Error("server not served", "server", name, "status", "config_error", "error", s.Error)
-		case s.Wake != nil && !docker:
+		case s.Wake != nil && !docker.wake:
 			log.Error("server has \"wake\" but MCPORTAL_DOCKER_URL is not set; calls to it fail with config_error", "server", name)
+		case s.Kind == config.KindDocker && !docker.sandbox:
+			log.Error("docker server but MCPORTAL_DOCKER_SANDBOX_URL is not set; calls to it fail with config_error", "server", name)
+		case s.Kind == config.KindDocker:
+			log.Info("docker sandbox server", "server", name, "network", s.Sandbox.Network, "memoryBytes", s.Sandbox.MemoryBytes)
 		case s.Unlock != nil:
 			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "maxMinutes", s.Unlock.MaxMinutes)
 		}

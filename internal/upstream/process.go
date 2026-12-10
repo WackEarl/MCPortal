@@ -194,6 +194,11 @@ func (p *process) stop(ctx context.Context, grace time.Duration) {
 	<-p.exited
 }
 
+// shutdown implements child.
+func (p *process) shutdown(ctx context.Context) { p.stop(ctx, p.grace) }
+
+func (p *process) stderrText() string { return p.stderr.String() }
+
 // ringBuffer keeps the last limit bytes written to it.
 type ringBuffer struct {
 	mu    sync.Mutex

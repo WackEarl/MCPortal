@@ -18,6 +18,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
 )
 
 // Errors returned by Session methods.
@@ -26,6 +27,9 @@ var (
 	ErrCallTimeout = errors.New("call timed out")
 	// ErrTransport: the connection failed; the session is unusable.
 	ErrTransport = errors.New("transport failure")
+	// ErrNoSandbox: a docker server was started without a Docker socket
+	// proxy for the sandbox (MCPORTAL_DOCKER_SANDBOX_URL).
+	ErrNoSandbox = errors.New("the docker sandbox needs MCPORTAL_DOCKER_SANDBOX_URL")
 	// ErrProtocol: the upstream answered with a JSON-RPC error; the session
 	// is still usable.
 	ErrProtocol = errors.New("upstream protocol error")
@@ -46,6 +50,10 @@ type Options struct {
 	// Lookup reads MCPortal's own environment for the variables passed to
 	// children (PATH, HOME, ...). Defaults to os.LookupEnv.
 	Lookup config.LookupFunc
+	// Sandbox talks to the Docker socket proxy of the docker sandbox. Nil
+	// when MCPORTAL_DOCKER_SANDBOX_URL is not set: docker servers then fail
+	// with ErrNoSandbox.
+	Sandbox *dockerctl.Client
 	// Grace is how long a stdio child may take to exit after its stdin was
 	// closed, and again after SIGTERM, before it is killed. Default 5 s.
 	Grace time.Duration
@@ -63,13 +71,23 @@ func (o *Options) defaults() {
 	}
 }
 
+// child is what a stdio server runs in: a process or a sandbox container.
+type child interface {
+	// shutdown ends the child: its input is closed, then it is terminated
+	// and finally killed, each step after the grace period. It returns
+	// early when ctx is done, after killing the child.
+	shutdown(ctx context.Context)
+	// stderrText returns the last lines the child wrote to stderr.
+	stderrText() string
+}
+
 // Session is an established connection to one upstream server. Its methods
 // are safe for concurrent use.
 type Session struct {
 	cs        *mcp.ClientSession
 	clock     clock.Clock
 	progress  *progressRouter
-	proc      *process // nil for HTTP
+	kid       child // nil for HTTP
 	scrub     scrubber
 	closeIdle func() // closes the idle connections of an HTTP session
 	done      chan struct{}
@@ -101,16 +119,25 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	})
 	var (
 		transport mcp.Transport
-		proc      *process
+		kid       child
 		closeIdle func()
 		err       error
 	)
 	switch srv.Kind {
 	case config.KindStdio:
+		var proc *process
 		proc, transport, err = startProcess(ctx, srv, c.opts)
 		if err != nil {
 			return nil, err
 		}
+		kid = proc
+	case config.KindDocker:
+		var sb *sandbox
+		sb, transport, err = startSandbox(ctx, srv, c.opts)
+		if err != nil {
+			return nil, err
+		}
+		kid = sb
 	case config.KindHTTP:
 		transport, closeIdle = httpTransport(srv)
 	default:
@@ -120,13 +147,13 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	defer cancel()
 	cs, err := client.Connect(hctx, transport, nil)
 	if err != nil {
-		if proc != nil {
+		if kid != nil {
 			// The child never became a session: the whole cleanup gets one
 			// grace period instead of one per stop step, so that a hung
 			// child cannot block the caller for long. A cancelled ctx (shutdown)
 			// still kills the process group at once.
 			stopCtx, cancelStop := context.WithTimeout(ctx, c.opts.Grace)
-			proc.stop(stopCtx, c.opts.Grace)
+			kid.shutdown(stopCtx)
 			cancelStop()
 		}
 		if ctx.Err() != nil {
@@ -137,7 +164,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		}
 		return nil, fmt.Errorf("%w: handshake failed", ErrTransport)
 	}
-	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, proc: proc, closeIdle: closeIdle, scrub: newScrubber(srv), done: make(chan struct{})}
+	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, kid: kid, closeIdle: closeIdle, scrub: newScrubber(srv), done: make(chan struct{})}
 	// Ends when the session ends: on Close, on a broken connection or when
 	// the child exits.
 	go func() {
@@ -151,12 +178,12 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 // child exited).
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Stderr returns the last lines the child wrote to stderr (stdio only).
+// Stderr returns the last lines the child wrote to stderr (stdio and docker).
 func (s *Session) Stderr() string {
-	if s.proc == nil {
+	if s.kid == nil {
 		return ""
 	}
-	return s.proc.stderr.String()
+	return s.kid.stderrText()
 }
 
 // Tools lists all tools, following pagination.
@@ -213,8 +240,8 @@ func (s *Session) Call(ctx context.Context, name string, args any, idle time.Dur
 func (s *Session) Close(ctx context.Context) error {
 	s.closing.Do(func() {
 		s.closeErr = s.scrub.scrub(s.cs.Close())
-		if s.proc != nil {
-			s.proc.stop(ctx, s.proc.grace)
+		if s.kid != nil {
+			s.kid.shutdown(ctx)
 		}
 		if s.closeIdle != nil {
 			s.closeIdle()

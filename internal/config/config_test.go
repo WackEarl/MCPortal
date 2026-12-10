@@ -129,7 +129,7 @@ func TestParseFixture(t *testing.T) {
 		"sse":     "not supported",
 		"oauth":   "OAuth",
 		"missing": "NOT_SET",
-		"later":   "docker sandbox",
+		"later":   "needs type",
 	} {
 		if got := cfg.Servers[name].Error; !strings.Contains(got, wantErr) {
 			t.Errorf("server %q error = %q, want it to contain %q", name, got, wantErr)
@@ -401,4 +401,93 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestParseSandbox(t *testing.T) {
+	ok := map[string]Sandbox{
+		`{"type": "docker", "image": "example/server@` + testDigest + `"}`:                           {Image: "example/server@" + testDigest, Network: "none", MemoryBytes: 512 << 20},
+		`{"type": "docker", "image": "ghcr.io/org/app@` + testDigest + `", "network": "bridge"}`:     {Image: "ghcr.io/org/app@" + testDigest, Network: "bridge", MemoryBytes: 512 << 20},
+		`{"type": "docker", "image": "localhost:5000/a/b@` + testDigest + `", "memory": "256m"}`:     {Image: "localhost:5000/a/b@" + testDigest, Network: "none", MemoryBytes: 256 << 20},
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "2G", "network": "none"}`:     {Image: "a@" + testDigest, Network: "none", MemoryBytes: 2 << 30},
+		`{"type": "docker", "image": "a@` + testDigest + `", "args": ["--flag"], "env": {"K": "v"}}`: {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20},
+	}
+	for in, want := range ok {
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
+		if err != nil {
+			t.Fatalf("Parse(%s) error = %v", in, err)
+		}
+		s := cfg.Servers["s"]
+		if s.Error != "" || s.Kind != KindDocker || s.Sandbox == nil {
+			t.Errorf("Parse(%s): kind %q, error %q, sandbox %v", in, s.Kind, s.Error, s.Sandbox)
+			continue
+		}
+		if diff := cmp.Diff(want, *s.Sandbox); diff != "" {
+			t.Errorf("Parse(%s) sandbox mismatch (-want +got):\n%s", in, diff)
+		}
+	}
+
+	bad := map[string]string{
+		`{"type": "docker"}`:                                                                "needs \"image\"",
+		`{"type": "docker", "image": ""}`:                                                   "needs \"image\"",
+		`{"type": "docker", "image": "example/server:latest"}`:                              "digest",
+		`{"type": "docker", "image": "example/server"}`:                                     "digest",
+		`{"type": "docker", "image": "example/server:1.2@` + testDigest + `"}`:              "digest",
+		`{"type": "docker", "image": "Example/Server@` + testDigest + `"}`:                  "digest",
+		`{"type": "docker", "image": "a@sha256:abc"}`:                                       "digest",
+		`{"type": "docker", "image": "a@` + testDigest + `x"}`:                              "digest",
+		`{"type": "docker", "image": "-x --privileged@` + testDigest + `"}`:                 "digest",
+		`{"type": "docker", "image": "a@` + testDigest + `", "network": "host"}`:            "network",
+		`{"type": "docker", "image": "a@` + testDigest + `", "network": "container:x"}`:     "network",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "0m"}`:               "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "8m"}`:               "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "17g"}`:              "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "1.5g"}`:             "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "-1m"}`:              "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": 512}`:                "memory",
+		`{"type": "docker", "image": "a@` + testDigest + `", "command": "sh"}`:              "command",
+		`{"type": "docker", "image": "a@` + testDigest + `", "url": "http://x"}`:            "url",
+		`{"type": "docker", "image": "a@` + testDigest + `", "wake": {"containers":["c"]}}`: "wake",
+		// The sandbox fields on other servers: fail closed.
+		`{"command": "x", "image": "a@` + testDigest + `"}`: "needs type",
+		`{"command": "x", "network": "none"}`:               "needs type",
+		`{"url": "http://x", "memory": "256m"}`:             "needs type",
+	}
+	for in, want := range bad {
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
+		if err != nil {
+			t.Fatalf("Parse(%s) error = %v", in, err)
+		}
+		if got := cfg.Servers["s"].Error; !strings.Contains(got, want) {
+			t.Errorf("Parse(%s) server error = %q, want it to contain %q", in, got, want)
+		}
+	}
+}
+
+func TestSandboxChangesRestart(t *testing.T) {
+	parse := func(extra string) *Config {
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": {"type": "docker", "image": "a@`+testDigest+`"`+extra+`}}}`), env(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	base := parse("")
+	if base.Servers["s"].StartHash() == "" {
+		t.Fatal("no start hash")
+	}
+	for _, extra := range []string{`, "network": "bridge"`, `, "memory": "1g"`, `, "args": ["x"]`, `, "env": {"A": "b"}`} {
+		changed := parse(extra)
+		if base.Servers["s"].StartHash() == changed.Servers["s"].StartHash() {
+			t.Errorf("start hash does not change for %s", extra)
+		}
+		got := Diff(base, changed)
+		if len(got) != 1 || got[0].Kind != Restart {
+			t.Errorf("Diff for %s = %+v, want one restart", extra, got)
+		}
+	}
+	if got := Diff(base, parse("")); len(got) != 0 {
+		t.Errorf("Diff of equal configs = %+v", got)
+	}
 }

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - README badges: test coverage (rendered by octocov in CI and stored on the `badges` branch), OpenSSF Scorecard and the container image on ghcr.io.
+- Docker sandbox: `"type": "docker"` runs a stdio server in a locked-down container (image pinned by digest, no network by default, memory limit, read-only root, no capabilities, no mounts). MCPortal talks to Docker through its own socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix://`), separate from the one for container wake. `mcportal doctor` checks that proxy and warns if the stdio servers could reach it.
 
 ## [1.0.0-rc1] - 2026-12-11
 
