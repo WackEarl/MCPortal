@@ -1,0 +1,540 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/WackEarl/mcportal/internal/auth"
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/store"
+)
+
+//go:embed templates/*.html static/*
+var assets embed.FS
+
+var templates = template.Must(template.New("").Funcs(template.FuncMap{
+	"left": func(now, t time.Time) string {
+		d := t.Sub(now).Round(time.Second)
+		if d <= 0 {
+			return "expired"
+		}
+		return d.String()
+	},
+	"stamp":      func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
+	"minutesFor": minutesFor,
+}).ParseFS(assets, "templates/*.html"))
+
+// Unlocker is what the pages need from the unlock service.
+type Unlocker interface {
+	Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error)
+	GrantInAdvance(ctx context.Context, bot, server string, minutes int, via, actor string) (store.Grant, error)
+	Revoke(ctx context.Context, bot, server, actor string) (int, error)
+	MaxMinutes(server string) (int, bool)
+}
+
+// Options configure the password pages.
+type Options struct {
+	Store  *store.Store
+	Unlock Unlocker
+	// LockedServers lists the servers with unlock settings (for the
+	// "unlock in advance" form).
+	LockedServers func() []string
+	Clock         clock.Clock
+	Logger        *slog.Logger
+	// SecretKey decrypts the operator's TOTP secret; nil if not set.
+	SecretKey *auth.SecretKey
+	// ClientIP returns the client address (honouring trusted proxies).
+	ClientIP func(*http.Request) netip.Addr
+	// InsecureCookies drops the Secure flag of the cookies, for plain
+	// http on a LAN. Browsers send Secure cookies only over https (and to
+	// localhost).
+	InsecureCookies bool
+}
+
+// Session and login rules (spec 9.1, 9.2).
+const (
+	sessionIdle     = 30 * time.Minute
+	sessionMax      = 8 * time.Hour
+	freshLogin      = 15 * time.Minute
+	sessionCookie   = "mcportal_session"
+	loginCookie     = "mcportal_login"
+	auditOnPage     = 30
+	maxFormBytes    = 16 << 10
+	operatorActor   = "operator"
+	csrfField       = "csrf"
+	passwordVia     = "password"
+	loginFailureMsg = "login failure from "
+)
+
+// Pages serves /login, /logout and /unlock….
+type Pages struct {
+	opts     Options
+	log      *slog.Logger
+	throttle *loginThrottle
+}
+
+// New returns the password pages.
+func New(opts Options) *Pages {
+	if opts.Clock == nil {
+		opts.Clock = clock.Real()
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.LockedServers == nil {
+		opts.LockedServers = func() []string { return nil }
+	}
+	if opts.ClientIP == nil {
+		opts.ClientIP = func(r *http.Request) netip.Addr {
+			ap, _ := netip.ParseAddrPort(r.RemoteAddr)
+			return ap.Addr().Unmap()
+		}
+	}
+	return &Pages{opts: opts, log: opts.Logger, throttle: newLoginThrottle(opts.Clock)}
+}
+
+// Register mounts the pages on mux.
+func (p *Pages) Register(mux *http.ServeMux) {
+	mux.Handle("GET /static/", p.secure(http.FileServerFS(assets)))
+	mux.Handle("GET /login", p.secure(p.operator(p.loginForm)))
+	mux.Handle("POST /login", p.secure(p.operator(p.login)))
+	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
+	mux.Handle("GET /unlock", p.secure(p.operator(p.session(p.overview))))
+	mux.Handle("GET /unlock/r/{id}", p.secure(p.operator(p.session(p.request))))
+	mux.Handle("POST /unlock/r/{id}", p.secure(p.operator(p.session(p.decide))))
+	mux.Handle("POST /unlock/lock", p.secure(p.operator(p.session(p.lock))))
+	mux.Handle("POST /unlock/advance", p.secure(p.operator(p.session(p.advance))))
+}
+
+// secure sets the security headers of every page.
+func (p *Pages) secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		next.ServeHTTP(w, r)
+	})
+}
+
+type opHandler func(w http.ResponseWriter, r *http.Request, op store.Operator)
+
+// operator serves the pages only if an operator password is set.
+func (p *Pages) operator(next opHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		op, err := p.opts.Store.GetOperator(r.Context())
+		if errors.Is(err, store.ErrNotFound) {
+			p.render(w, http.StatusNotFound, "message.html", map[string]any{
+				"Title": "Password page off", "Text": `No operator password is set. Set one with "mcportal passwd".`,
+			})
+			return
+		}
+		if err != nil {
+			p.fail(w, "reading the operator failed", err)
+			return
+		}
+		next(w, r, op)
+	}
+}
+
+type sessHandler func(w http.ResponseWriter, r *http.Request, op store.Operator, s store.Session)
+
+// session requires a valid session; GET requests without one are sent to
+// the login, all others are refused.
+func (p *Pages) session(next sessHandler) opHandler {
+	return func(w http.ResponseWriter, r *http.Request, op store.Operator) {
+		s, ok := p.currentSession(r)
+		if !ok {
+			if r.Method == http.MethodGet {
+				http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+				return
+			}
+			p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Not logged in", "Text": "Your session ended. Log in again."})
+			return
+		}
+		if r.Method == http.MethodPost {
+			if err := r.ParseForm(); err != nil {
+				p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "The form could not be read."})
+				return
+			}
+			if subtle.ConstantTimeCompare([]byte(r.PostFormValue(csrfField)), []byte(s.CSRF)) != 1 {
+				p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "The form is not valid for this session. Reload the page and try again."})
+				return
+			}
+		}
+		if err := p.opts.Store.TouchSession(r.Context(), s.TokenHash, false); err != nil {
+			p.fail(w, "recording session activity failed", err)
+			return
+		}
+		next(w, r, op, s)
+	}
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails since Go 1.24
+	return hex.EncodeToString(b)
+}
+
+func (p *Pages) currentSession(r *http.Request) (store.Session, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || len(c.Value) != 64 {
+		return store.Session{}, false
+	}
+	s, err := p.opts.Store.GetSession(r.Context(), hashToken(c.Value))
+	if err != nil {
+		return store.Session{}, false
+	}
+	now := p.opts.Clock.Now()
+	if now.Sub(s.LastSeenAt) > sessionIdle || now.Sub(s.CreatedAt) > sessionMax {
+		return store.Session{}, false
+	}
+	return s, true
+}
+
+func (p *Pages) setCookie(w http.ResponseWriter, name, value, path string, maxAge time.Duration) {
+	// Secure is dropped only for plain http on a LAN (InsecureCookies).
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Strict always; Secure unless InsecureCookies
+		Name: name, Value: value, Path: path, MaxAge: int(maxAge / time.Second),
+		HttpOnly: true, Secure: !p.opts.InsecureCookies, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// safeNext keeps redirects after the login on the unlock pages.
+func safeNext(next string) string {
+	if next == "/unlock" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
+		return next
+	}
+	return "/unlock"
+}
+
+func (p *Pages) loginForm(w http.ResponseWriter, r *http.Request, op store.Operator) {
+	// Login CSRF: the form carries the value of a SameSite=Strict cookie.
+	token := randomToken()
+	p.setCookie(w, loginCookie, token, "/login", 15*time.Minute)
+	p.render(w, http.StatusOK, "login.html", map[string]any{
+		"Title": "Log in", "LoginCSRF": token, "Next": safeNext(r.URL.Query().Get("next")), "TOTP": op.TOTPSecret != "",
+		"Reauth": r.URL.Query().Get("reauth") != "",
+	})
+}
+
+func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator) {
+	ctx := r.Context()
+	ip := p.opts.ClientIP(r)
+	key := auth.ThrottleKey(ip)
+	if d := p.throttle.wait(key); d > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(d.Round(time.Second)/time.Second)+1))
+		p.render(w, http.StatusTooManyRequests, "message.html", map[string]any{
+			"Title": "Too many attempts", "Text": "Too many failed logins. Wait " + d.Round(time.Second).String() + " and try again.",
+		})
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "The form could not be read."})
+		return
+	}
+	c, err := r.Cookie(loginCookie)
+	if err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue(csrfField))) != 1 {
+		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "Reload the login page and try again."})
+		return
+	}
+	next := safeNext(r.PostFormValue("next"))
+	ok := auth.CheckPassword(op.PasswordHash, r.PostFormValue("password"))
+	if ok && op.TOTPSecret != "" {
+		ok = p.checkTOTP(ctx, op, r.PostFormValue("code"))
+	}
+	if !ok {
+		p.throttle.fail(key)
+		p.log.Warn(loginFailureMsg+ip.String(), "ip", ip.String()) // fixed format for fail2ban; ip is a parsed address
+		p.audit(ctx, "login_fail", "ip="+ip.String())
+		p.render(w, http.StatusUnauthorized, "login.html", map[string]any{
+			"Title": "Log in", "LoginCSRF": c.Value, "Next": next, "TOTP": op.TOTPSecret != "", "Error": "Wrong password or code.",
+		})
+		return
+	}
+	p.throttle.succeed(key)
+	now := p.opts.Clock.Now()
+	if err := p.opts.Store.SweepSessions(ctx, now.Add(-sessionIdle), now.Add(-sessionMax)); err != nil {
+		p.log.Warn("removing old sessions failed", "error", err.Error())
+	}
+	// A new session on every login: a session ID planted before the login
+	// is never upgraded (session fixation).
+	if old, err := r.Cookie(sessionCookie); err == nil {
+		_ = p.opts.Store.DeleteSession(ctx, hashToken(old.Value))
+	}
+	token := randomToken()
+	if _, err := p.opts.Store.CreateSession(ctx, hashToken(token), randomToken()); err != nil {
+		p.fail(w, "creating a session failed", err)
+		return
+	}
+	p.audit(ctx, "login_ok", "ip="+ip.String())
+	p.setCookie(w, loginCookie, "", "/login", -1)
+	p.setCookie(w, sessionCookie, token, "/", sessionMax)
+	http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // G710: next passed safeNext, which only allows /unlock paths
+}
+
+func (p *Pages) checkTOTP(ctx context.Context, op store.Operator, code string) bool {
+	if p.opts.SecretKey == nil {
+		p.log.Error("TOTP is enabled but MCPORTAL_SECRET_KEY is not set; logins fail")
+		return false
+	}
+	secret, err := p.opts.SecretKey.Open(op.TOTPSecret)
+	if err != nil {
+		p.log.Error("the TOTP secret cannot be decrypted; logins fail", "error", err.Error())
+		return false
+	}
+	step, ok := auth.CheckTOTP(secret, code, p.opts.Clock.Now())
+	if !ok {
+		return false
+	}
+	fresh, err := p.opts.Store.UseTOTPStep(ctx, step)
+	if err != nil {
+		p.log.Error("recording the TOTP step failed", "error", err.Error())
+		return false
+	}
+	return fresh // a code works only once
+}
+
+func (p *Pages) logout(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	if err := p.opts.Store.DeleteSession(r.Context(), s.TokenHash); err != nil {
+		p.fail(w, "ending the session failed", err)
+		return
+	}
+	p.setCookie(w, sessionCookie, "", "/", -1)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// requestView is an unlock request as shown on the pages.
+type requestView struct {
+	store.UnlockRequest
+	Arguments string // pretty, with invisible characters made visible
+	Full      bool   // the arguments are shown in full
+	Max       int
+	Locked    bool
+}
+
+func (p *Pages) view(r store.UnlockRequest) requestView {
+	v := requestView{UnlockRequest: r}
+	v.Max, v.Locked = p.opts.Unlock.MaxMinutes(r.Server)
+	if r.Minutes == 0 && r.ArgsSize <= store.MaxStoredArguments && r.Arguments != "" {
+		v.Arguments, v.Full = prettyArgs(r.Arguments), true
+	}
+	return v
+}
+
+// minutesFor lists the durations offered for a request: common steps up
+// to maxMinutes plus the requested duration.
+func minutesFor(v requestView) []int {
+	var out []int
+	for _, m := range []int{5, 15, 30, 60, 120, 240, 480, 1440} {
+		if m < v.Max {
+			out = append(out, m)
+		}
+	}
+	if v.Max > 0 {
+		out = append(out, v.Max)
+	}
+	if v.Minutes > 0 && v.Minutes < v.Max && !slices.Contains(out, v.Minutes) {
+		out = append(out, v.Minutes)
+		slices.Sort(out)
+	}
+	return out
+}
+
+// prettyArgs indents the arguments and escapes invisible and
+// direction-changing characters, so that the text cannot hide anything.
+func prettyArgs(canon string) string {
+	var out strings.Builder
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(canon), "", "  "); err != nil {
+		buf.Reset()
+		buf.WriteString(canon)
+	}
+	for _, r := range buf.String() {
+		if r != '\n' && (unicode.Is(unicode.Cf, r) || !unicode.IsPrint(r) && r != ' ') {
+			out.WriteString(`\u` + strconv.FormatInt(int64(r), 16))
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	ctx := r.Context()
+	reqs, err := p.opts.Store.ListRequests(ctx, true)
+	if err != nil {
+		p.fail(w, "listing requests failed", err)
+		return
+	}
+	now := p.opts.Clock.Now()
+	var views []requestView
+	for _, rq := range reqs {
+		if rq.ExpiresAt.After(now) {
+			views = append(views, p.view(rq))
+		}
+	}
+	grants, err := p.opts.Store.ListGrants(ctx)
+	if err != nil {
+		p.fail(w, "listing grants failed", err)
+		return
+	}
+	entries, err := p.opts.Store.ListAudit(ctx, auditOnPage, "")
+	if err != nil {
+		p.fail(w, "reading the audit log failed", err)
+		return
+	}
+	servers := slices.Clone(p.opts.LockedServers())
+	slices.Sort(servers)
+	p.render(w, http.StatusOK, "overview.html", map[string]any{
+		"Title": "Unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries,
+		"Servers": servers, "Notice": r.URL.Query().Get("done"),
+	})
+}
+
+func (p *Pages) request(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	rq, err := p.opts.Store.GetRequest(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		p.render(w, http.StatusNotFound, "message.html", map[string]any{"Title": "Unknown request", "Text": "There is no such unlock request.", "Back": true})
+		return
+	}
+	if err != nil {
+		p.fail(w, "reading the request failed", err)
+		return
+	}
+	now := p.opts.Clock.Now()
+	p.render(w, http.StatusOK, "request.html", map[string]any{
+		"Title": "Unlock request", "CSRF": s.CSRF, "Now": now, "R": p.view(rq),
+		"Open":  rq.State == store.StatePending && rq.ExpiresAt.After(now),
+		"Fresh": now.Sub(s.AuthAt) <= freshLogin,
+	})
+}
+
+// fresh sends the operator to log in again if the last login is older
+// than 15 minutes; grants need a fresh login (spec 9.1).
+func (p *Pages) fresh(w http.ResponseWriter, r *http.Request, s store.Session, back string) bool {
+	if p.opts.Clock.Now().Sub(s.AuthAt) <= freshLogin {
+		return true
+	}
+	http.Redirect(w, r, "/login?reauth=1&next="+url.QueryEscape(back), http.StatusSeeOther)
+	return false
+}
+
+func (p *Pages) decide(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	id := r.PathValue("id")
+	back := "/unlock/r/" + id
+	grant := r.PostFormValue("action") == "grant"
+	if grant && !p.fresh(w, r, s, back) {
+		return
+	}
+	var minutes *int
+	if grant {
+		if m := r.PostFormValue("minutes"); m != "once" {
+			n, err := strconv.Atoi(m)
+			if err != nil || n < 1 {
+				p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad duration", "Text": "Choose a duration.", "Back": true})
+				return
+			}
+			minutes = &n
+		} else if rq, err := p.opts.Store.GetRequest(r.Context(), id); err != nil || !p.view(rq).Full {
+			p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Not possible", "Text": `"Only this call" needs the arguments shown in full.`, "Back": true})
+			return
+		}
+	} else if r.PostFormValue("action") != "deny" {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "Unknown action.", "Back": true})
+		return
+	}
+	rq, err := p.opts.Unlock.Decide(r.Context(), id, grant, minutes, passwordVia, operatorActor)
+	switch {
+	case errors.Is(err, store.ErrNotPending), errors.Is(err, store.ErrNotFound):
+		p.render(w, http.StatusConflict, "message.html", map[string]any{"Title": "Already decided", "Text": "The request is no longer open.", "Back": true})
+		return
+	case err != nil:
+		p.fail(w, "deciding the request failed", err)
+		return
+	}
+	verb := "denied"
+	if grant {
+		verb = "granted"
+	}
+	p.log.Info("unlock "+verb, "via", passwordVia, "bot", rq.Bot, "server", rq.Server, "request", rq.ID)
+	http.Redirect(w, r, "/unlock?done="+verb, http.StatusSeeOther)
+}
+
+func (p *Pages) lock(w http.ResponseWriter, r *http.Request, _ store.Operator, _ store.Session) {
+	bot, server := r.PostFormValue("bot"), r.PostFormValue("server")
+	if server == "" {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "No server given.", "Back": true})
+		return
+	}
+	if _, err := p.opts.Unlock.Revoke(r.Context(), bot, server, operatorActor); err != nil {
+		p.fail(w, "locking failed", err)
+		return
+	}
+	http.Redirect(w, r, "/unlock?done=locked", http.StatusSeeOther)
+}
+
+func (p *Pages) advance(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	if !p.fresh(w, r, s, "/unlock") {
+		return
+	}
+	bot, server := strings.TrimSpace(r.PostFormValue("bot")), r.PostFormValue("server")
+	minutes, err := strconv.Atoi(r.PostFormValue("minutes"))
+	if err != nil || !auth.ValidBotName(bot) {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "Give a valid bot name and duration.", "Back": true})
+		return
+	}
+	if _, err := p.opts.Unlock.GrantInAdvance(r.Context(), bot, server, minutes, passwordVia, operatorActor); err != nil {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Not granted", "Text": err.Error(), "Back": true})
+		return
+	}
+	http.Redirect(w, r, "/unlock?done=granted", http.StatusSeeOther)
+}
+
+func (p *Pages) audit(ctx context.Context, event, detail string) {
+	if err := p.opts.Store.Audit(ctx, store.AuditEntry{Actor: operatorActor, Event: event, Detail: detail}); err != nil {
+		p.log.Error("writing the audit log failed", "event", event, "error", err.Error())
+	}
+}
+
+func (p *Pages) fail(w http.ResponseWriter, msg string, err error) {
+	p.log.Error(msg, "error", err.Error())
+	p.render(w, http.StatusInternalServerError, "message.html", map[string]any{"Title": "Error", "Text": "Something went wrong; see the server log."})
+}
+
+func (p *Pages) render(w http.ResponseWriter, status int, name string, data map[string]any) {
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
+		p.log.Error("rendering a page failed", "page", name, "error", err.Error())
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}

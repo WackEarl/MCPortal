@@ -1,0 +1,10 @@
+{{define "login.html"}}{{template "head" .}}
+{{if .Reauth}}<p class="notice">Granting needs a login within the last 15 minutes. Log in again.</p>{{end}}
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{{.LoginCSRF}}"><input type="hidden" name="next" value="{{.Next}}">
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+{{if .TOTP}}<label for="code">Code from the authenticator app</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>{{end}}
+<p><button class="primary">Log in</button></p>
+</form>
+{{template "foot" .}}{{end}}

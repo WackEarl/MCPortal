@@ -1,0 +1,6 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>{{.Title}} · MCPortal</title><link rel="stylesheet" href="/static/style.css"></head><body>
+<header><h1>MCPortal · {{.Title}}</h1>{{if .CSRF}}<form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Log out</button></form>{{end}}</header>
+{{end}}
+{{define "foot"}}</body></html>{{end}}

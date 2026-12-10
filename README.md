@@ -13,7 +13,7 @@ An MCP hub written in Go that bundles many MCP servers (stdio and HTTP) behind o
 
 **Work in progress, for test setups only.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
 
-Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, bot authentication with one Bearer token per bot, locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal token`, `mcportal unlock` and `mcportal audit` commands and [approvals through approk](docs/approk.md).
+Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, bot authentication with one Bearer token per bot, locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal token`, `mcportal unlock` and `mcportal audit` commands, the password page `/unlock` and [approvals through approk](docs/approk.md).
 
 Every bot needs its own token; `/hub` refuses all requests until one exists:
 
@@ -26,6 +26,17 @@ mcportal audit --bot my-bot
 ```
 
 Bots send it as `Authorization: Bearer <token>`. Behind a reverse proxy set `MCPORTAL_TRUSTED_PROXIES` (comma-separated CIDRs) so that failed attempts are counted per client address. Per-bot limits: `MCPORTAL_BOT_RATE` (requests per second, default 50, 0 = unlimited), `MCPORTAL_BOT_BURST` (default 200) and `MCPORTAL_BOT_CONCURRENCY` (concurrent requests, default 64, 0 = unlimited).
+
+### Password page
+
+The operator decides unlock requests on `/unlock` (or with `mcportal unlock`). The page is off until a password exists:
+
+```sh
+mcportal passwd        # reads the password twice from stdin (no echo on a terminal)
+mcportal totp enable   # optional; needs MCPORTAL_SECRET_KEY (32 bytes, e.g. "openssl rand -hex 32")
+```
+
+With `MCPORTAL_PUBLIC_URL` set, a locked call answers with `unlockUrl`, the link to its request on the page; the link alone unlocks nothing. Cookies are `Secure` unless `MCPORTAL_PUBLIC_URL` starts with `http://` (plain http on a LAN).
 
 ## Development
 

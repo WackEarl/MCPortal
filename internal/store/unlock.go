@@ -46,7 +46,16 @@ type UnlockRequest struct {
 	DecidedVia  string
 	RunID       string // approk run, if any
 	ApprovalURL string
+	// Arguments of a single-call request (canonical JSON), kept only while
+	// the request is pending and only up to MaxStoredArguments bytes;
+	// ArgsSize is their full size, so a larger value means "not stored".
+	Arguments string
+	ArgsSize  int
 }
+
+// MaxStoredArguments is the largest argument text kept for the password
+// page (8 KiB).
+const MaxStoredArguments = 8 << 10
 
 // Grant is an active unlock.
 type Grant struct {
@@ -128,7 +137,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int, bot string) ([]AuditEn
 }
 
 const requestCols = `id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at,
-	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url`
+	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -136,7 +145,7 @@ func scanRequest(row scanner) (UnlockRequest, error) {
 	var r UnlockRequest
 	var created, expires, decided int64
 	err := row.Scan(&r.ID, &r.Code, &r.Bot, &r.Server, &r.Tool, &r.ArgHash, &r.Minutes, &r.State,
-		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL)
+		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL, &r.Arguments, &r.ArgsSize)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -206,9 +215,12 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 		return r, false, err
 	}
 	r.State, r.CreatedAt = StatePending, s.clock.Now()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt)); err != nil {
+	if len(r.Arguments) > MaxStoredArguments {
+		r.Arguments = ""
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at, arguments, args_size)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt), r.Arguments, r.ArgsSize); err != nil {
 		return r, false, fmt.Errorf("create request: %w", err)
 	}
 	if err := s.audit(ctx, tx, AuditEntry{Actor: r.Bot, Event: "request_created", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID,
@@ -274,6 +286,9 @@ type Decision struct {
 	Via      string // approk, cli, password
 	Actor    string
 	Detail   string
+	// Window turns a single-call request into a time-window grant (the
+	// operator chose a duration instead of "only this call").
+	Window bool
 }
 
 // Decide moves a pending, not yet expired request to granted or denied and
@@ -306,7 +321,7 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	if d.Grant {
 		event = "granted_via_" + d.Via
 		g := Grant{ID: d.RequestID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, RequestID: r.ID, Via: d.Via}
-		if r.Minutes == 0 {
+		if r.Minutes == 0 && !d.Window {
 			g.Kind, g.Tool, g.ArgHash = KindOnce, r.Tool, r.ArgHash
 		}
 		if err := s.insertGrant(ctx, tx, g, now, now.Add(d.Duration)); err != nil {

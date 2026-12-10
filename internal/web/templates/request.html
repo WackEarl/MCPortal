@@ -1,0 +1,30 @@
+{{define "request.html"}}{{template "head" .}}
+{{with .R}}
+<table>
+<tr><th>Code</th><td class="code">{{.Code}}</td></tr>
+<tr><th>Bot</th><td>{{.Bot}}</td></tr>
+<tr><th>Server</th><td>{{.Server}}</td></tr>
+<tr><th>Tool</th><td>{{if .Tool}}<code>{{.Tool}}</code>{{else}}<span class="muted">all locked tools</span>{{end}}</td></tr>
+<tr><th>Requested</th><td>{{if eq .Minutes 0}}only this call{{else}}{{.Minutes}} minutes{{end}}</td></tr>
+<tr><th>State</th><td>{{.State}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}} left{{end}}</td></tr>
+</table>
+{{if eq .Minutes 0}}
+<h2>Arguments <span class="model">(written by the model)</span></h2>
+{{if .Full}}<pre class="args">{{.Arguments}}</pre>{{else if .ArgsSize}}<p class="muted">The arguments ({{.ArgsSize}} bytes) are too large to show; "only this call" is not offered.</p>{{else}}<p class="muted">The arguments are no longer kept.</p>{{end}}
+{{end}}
+{{end}}
+{{if .Open}}
+<h2>Decision</h2>
+<p>Compare the code with the one the bot told you.{{if not .Fresh}} Granting asks for your password again.{{end}}</p>
+<form method="post" action="/unlock/r/{{.R.ID}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="minutes">Unlock for</label>
+<select id="minutes" name="minutes">
+{{if and (eq .R.Minutes 0) .R.Full}}<option value="once" selected>only this call</option>{{end}}
+{{range $m := minutesFor .R}}<option value="{{$m}}"{{if eq $m $.R.Minutes}} selected{{end}}>{{$m}} minutes</option>{{end}}
+</select>
+<p><button class="primary" name="action" value="grant">Unlock</button> <button class="danger" name="action" value="deny">Deny</button></p>
+</form>
+{{end}}
+<p><a href="/unlock">Back to the overview</a></p>
+{{template "foot" .}}{{end}}

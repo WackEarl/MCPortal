@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,6 +107,14 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		Rate: float64(settings.BotRate), Burst: settings.BotBurst, MaxConcurrent: settings.BotConcurrency,
 	})
 
+	var secretKey *auth.SecretKey
+	if settings.SecretKey != "" {
+		if secretKey, err = auth.ParseSecretKey(settings.SecretKey); err != nil {
+			return err
+		}
+	}
+	logOperator(ctx, log, db, secretKey)
+
 	approver, err := newApprover(log, settings, cfg)
 	if err != nil {
 		return err
@@ -140,13 +149,20 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	unlockDone := make(chan error, 1)
 	go func() { unlockDone <- us.Run(supCtx) }() // ends with the supervisor context
 
-	hb := hub.New(sv, hub.Options{Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us})
+	hb := hub.New(sv, hub.Options{
+		Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us,
+		UnlockPage: unlockPage(db, settings.PublicURL),
+	})
 	hb.SetUnlockVisible(cfg.HasUnlock())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
 	mux.Handle("GET /health", healthHandler(authn, sv, version))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
+	web.New(web.Options{
+		Store: db, Unlock: us, LockedServers: lockedServers(sv), Logger: log, SecretKey: secretKey,
+		ClientIP: authn.ClientIP, InsecureCookies: strings.HasPrefix(settings.PublicURL, "http://"),
+	}).Register(mux)
 	if approver != nil && settings.ApprokCallbackSecret != "" {
 		mux.Handle("/approk/callback", approk.NewCallbackHandler(approk.CallbackOptions{
 			Secret: settings.ApprokCallbackSecret, Deliveries: db, Reconciler: us, Logger: log,
@@ -245,6 +261,48 @@ func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": version, "servers": servers})
 	})
+}
+
+// logOperator says at start whether the password page is on.
+func logOperator(ctx context.Context, log *slog.Logger, db *store.Store, key *auth.SecretKey) {
+	op, err := db.GetOperator(ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		log.Info("password page off: no operator password; set one with \"mcportal passwd\"")
+	case err != nil:
+		log.Error("reading the operator failed", "error", err.Error())
+	case op.TOTPSecret != "" && key == nil:
+		log.Error("TOTP is enabled but MCPORTAL_SECRET_KEY is not set: logins to the password page fail")
+	default:
+		log.Info("password page on", "path", "/unlock", "totp", op.TOTPSecret != "")
+	}
+}
+
+// unlockPage returns the links to requests on the password page for the
+// bots: only with MCPORTAL_PUBLIC_URL and while a password is set.
+func unlockPage(db *store.Store, publicURL string) func(context.Context, string) string {
+	return func(ctx context.Context, id string) string {
+		if publicURL == "" {
+			return ""
+		}
+		if _, err := db.GetOperator(ctx); err != nil {
+			return ""
+		}
+		return publicURL + "/unlock/r/" + id
+	}
+}
+
+// lockedServers lists the servers with unlock settings.
+func lockedServers(sv *supervisor.Supervisor) func() []string {
+	return func() []string {
+		var out []string
+		for _, info := range sv.List() {
+			if info.Config.Error == "" && info.Config.Unlock != nil {
+				out = append(out, info.Name)
+			}
+		}
+		return out
+	}
 }
 
 // limitsOf returns the current unlock settings of a server from the

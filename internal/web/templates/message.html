@@ -1,0 +1,4 @@
+{{define "message.html"}}{{template "head" .}}
+<p>{{.Text}}</p>
+{{if .Back}}<p><a href="/unlock">Back to the overview</a></p>{{end}}
+{{template "foot" .}}{{end}}

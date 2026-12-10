@@ -237,6 +237,19 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 ### 9.2 Sessions and security
 Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=Strict`; idle 30 min, absolute 8 h; CSRF token per session; strict CSP, `X-Frame-Options: DENY`; Argon2id parameters as in approk; TOTP secret encrypted with secretbox (`MCPORTAL_SECRET_KEY`); changing password/TOTP ends all sessions.
 
+**Details decided during implementation:**
+- **Arguments:** a single-call request keeps its canonical JSON arguments in `unlock_requests.arguments` only while it is pending, up to 8 KiB; a trigger clears them when the request is decided or expires. Larger arguments are not stored, and then "only this call" is not offered. The page escapes them, shows invisible and direction-changing characters as `\uXXXX`, and marks them as written by the model.
+- **Durations:** the operator may answer a single-call request with a time window instead of the single call; the choice is capped by `maxMinutes`.
+- **Login:**
+  - Login CSRF uses a `SameSite=Strict` cookie that the form repeats.
+  - Each login creates a new session, against session fixation.
+  - After 3 failures from an address (IPv6 per /64), each attempt waits; the pause doubles per failure, up to 15 min.
+  - After 30 failures from all addresses, the same pause applies globally.
+  - Failures are forgotten after an hour. The log line is `login failure from <ip>`.
+- **TOTP:** `mcportal totp enable` prints the secret and the otpauth URI and asks for a code before it switches TOTP on; the confirmation step cannot be reused for a login.
+- **Cookies:** cookies drop `Secure` only if `MCPORTAL_PUBLIC_URL` starts with `http://`.
+- **Bot link:** bots receive `unlockUrl` only if `MCPORTAL_PUBLIC_URL` is set and a password exists.
+
 ### 9.3 Storage
 SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `clients`, `operator`, `sessions`, `unlock_requests`, `grants`, `approk_deliveries`, `tool_snapshots`, `audit`.
 

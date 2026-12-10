@@ -147,10 +147,10 @@ func (a *Authenticator) trusted(addr netip.Addr) bool {
 	return false
 }
 
-// throttleKey is the address failures are counted for: IPv6 clients count
+// ThrottleKey is the address failures are counted for: IPv6 clients count
 // per /64, because one host usually owns a whole /64 and could otherwise
 // use a fresh address for every attempt.
-func throttleKey(addr netip.Addr) netip.Addr {
+func ThrottleKey(addr netip.Addr) netip.Addr {
 	if addr.Is6() && !addr.Is4In6() {
 		if p, err := addr.Prefix(64); err == nil {
 			return p.Addr()
@@ -206,7 +206,7 @@ func (a *Authenticator) fail(addr, ip netip.Addr) {
 // Failed attempts count against the client address.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (string, error) {
 	ip := a.ClientIP(r)
-	addr := throttleKey(ip)
+	addr := ThrottleKey(ip)
 	if a.blocked(addr) {
 		return "", errTooManyFailures
 	}

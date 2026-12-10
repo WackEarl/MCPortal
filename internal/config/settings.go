@@ -32,6 +32,8 @@ type Settings struct {
 	// only requests from there may set the client address with
 	// X-Forwarded-For.
 	TrustedProxies string
+	// SecretKey (MCPORTAL_SECRET_KEY) encrypts the operator's TOTP secret.
+	SecretKey string
 	// Per-bot limits: requests per second, burst and concurrent requests.
 	BotRate        int
 	BotBurst       int
@@ -111,6 +113,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	var level string
 	str(&level, "MCPORTAL_LOG_LEVEL", "info")
 	str(&s.TrustedProxies, "MCPORTAL_TRUSTED_PROXIES", "")
+	str(&s.SecretKey, "MCPORTAL_SECRET_KEY", "")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
@@ -126,6 +129,10 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	if s.ApprokCallbackSecret != "" && s.ApprokURL == "" {
 		return nil, errors.New("MCPORTAL_APPROK_CALLBACK_SECRET needs MCPORTAL_APPROK_URL and MCPORTAL_APPROK_TOKEN")
 	}
+	if s.PublicURL != "" && !strings.HasPrefix(s.PublicURL, "https://") && !strings.HasPrefix(s.PublicURL, "http://") {
+		return nil, errors.New("MCPORTAL_PUBLIC_URL must start with https:// or http://")
+	}
+	s.PublicURL = strings.TrimRight(s.PublicURL, "/")
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}

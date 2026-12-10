@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; --accent: #2f6fdf; --warn: #b3261e; --muted: #777; }
+body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #8884; }
+table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid #8883; vertical-align: top; }
+code, pre { font: 13px/1.4 ui-monospace, monospace; } .code { font-size: 1.3rem; letter-spacing: .2em; font-weight: 600; }
+pre.args { max-height: 30rem; overflow: auto; padding: .6rem; border: 1px solid var(--warn); white-space: pre-wrap; word-break: break-all; }
+.model { color: var(--warn); font-weight: 600; } .muted { color: var(--muted); } .error { color: var(--warn); } .notice { color: var(--accent); }
+form.inline { display: inline; } label { display: block; margin: .6rem 0 .2rem; }
+input, select, button { font: inherit; padding: .3rem .5rem; } button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 4px; }
+button.danger { color: var(--warn); }
