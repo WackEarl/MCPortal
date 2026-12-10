@@ -242,7 +242,13 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 		s.log.Error("recording the approval run failed", "request", r.ID, "error", err.Error())
 		return r, "the approval request could not be recorded; the operator can still approve the request directly"
 	}
-	r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	// A concurrent submission may have recorded another run first; that one
+	// counts.
+	if cur, err := s.opts.Store.GetRequest(actx, r.ID); err == nil {
+		r.RunID, r.ApprovalURL = cur.RunID, cur.ApprovalURL
+	} else {
+		r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	}
 	return r, ""
 }
 

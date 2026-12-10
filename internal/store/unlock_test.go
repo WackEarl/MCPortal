@@ -247,3 +247,23 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 		t.Error("re-created bot inherited a grant")
 	}
 }
+
+// Two submissions of one request (the bot's call and the sweeper's retry)
+// must not replace the run that was recorded first.
+func TestSetRunKeepsTheFirstRun(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRun(ctx, "r1", "run-1", "https://approve.example/1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRun(ctx, "r1", "run-2", "https://approve.example/2"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.GetRequest(ctx, "r1")
+	if err != nil || r.RunID != "run-1" || r.ApprovalURL != "https://approve.example/1" {
+		t.Errorf("request = run %q url %q, %v; want the first run kept", r.RunID, r.ApprovalURL, err)
+	}
+}
