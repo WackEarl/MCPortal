@@ -1,0 +1,338 @@
+# MCPortal – Specification v1
+
+Status: approved on 2026-12-10 (see section 15). Sister project of [approk](https://github.com/WackEarl/approk).
+This is the English repo version of the specification. It is written neutrally as MCPortal's own design.
+
+---
+
+## 1. Goal and scope
+
+**What MCPortal is:** An MCP hub written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It is a sister project of **approk**: unlock approvals preferably go through approk, but MCPortal also works **standalone** (its own password page, admin CLI).
+
+**Design principles:**
+- The meaning of the meta-tools is stable; wording and format are chosen for clarity. The design follows Go idioms.
+- **Config:** MCPortal reads a Claude-style `mcp.json` (`mcpServers`). Features that are not supported do not work, but say so clearly.
+- **Authentication:** fixed Bearer token **per bot**, no OAuth server.
+- **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
+- **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.15.0, current base images and Actions.
+- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked as sister projects. Logo, colour and typeface ("MCP" highlighted, "ortal" styled like "appr") will be presented as 2–3 variants.
+
+**Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
+
+---
+
+## 2. Architecture (packages)
+
+Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4). Interfaces are defined at the consumer; constructors return concrete types.
+
+| Package | Purpose |
+|---|---|
+| `cmd/mcportal` | main, subcommands, signal/shutdown wiring |
+| `internal/config` | read, validate and reload `mcp.json`, `${VAR}` substitution; settings from env |
+| `internal/store` | SQLite (WAL), embedded migrations, repositories |
+| `internal/supervisor` | per-server lifecycle (actor), states, ping, backoff, on-demand, tool snapshot |
+| `internal/upstream` | transports: stdio (`os/exec`, process group), Streamable HTTP with fixed headers; Docker transport (package 10) |
+| `internal/toolfilter` | `allowTools`/`denyTools` (exact or `prefix*`) |
+| `internal/hub` | `/hub` MCP server, the 8 meta-tools, error mapping |
+| `internal/auth` | Bearer clients, operator password (Argon2id), TOTP, sessions, rate limits |
+| `internal/unlock` | requests, codes, grants, gate, sweeper, audit |
+| `internal/approk` | `Approver` interface, approk client, reconcile, callback receiver |
+| `internal/web` | `/login`, `/unlock`, callback and health handlers, `html/template` |
+| `internal/dockerctl` | client for the Docker socket proxy (container wake, sandbox) |
+| `internal/secretbox` | encryption of the TOTP secret etc. (code copied from approk) |
+
+**Context tree:** `main` → `signal.NotifyContext`; from it a supervisor context; from it one runtime context per server (cancelled on removal/stop); per call a derived context with a timeout. `context.Context` is always the first parameter and never stored in a struct. Background work (wake, pre-warm, reconcile) belongs to the supervisor context or uses `context.WithoutCancel` plus its own timeout, so that a cancelled request cannot leave a half-finished wake. Authentication info (bot name) lives in the context as a request-scoped value (the only allowed context-value use).
+
+**Error strategy:** sentinels `ErrUnknownServer`, `ErrUnknownTool`, `ErrServerDown`, `ErrWakeTimeout`, `ErrLocked`, `ErrDenied`, `ErrNotAllowed`; typed errors (`*LockedError` with request ID and code) for `errors.As`. Wrapping with `%w`; **handle once**: lower layers return, only `internal/hub` and `internal/web` log or map to tool errors/HTTP status. At system boundaries (answers to bots) internal texts are not passed through.
+
+**Concurrency:** one actor per server (one goroutine, commands via channel: wake, sleep, tick, reload, shutdown) serialises all state transitions; calls run in parallel on the held session. `singleflight` per server for wake. Every goroutine has a documented owner and end; `go test -race` is mandatory.
+
+---
+
+## 3. Config
+
+### 3.1 Claude-style `mcp.json` (`mcpServers`)
+
+File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level only `mcpServers`. Supported fields per server:
+
+| Field | Meaning |
+|---|---|
+| `command`, `args`, `env` | stdio server. The type is derived from `command`. |
+| `type: "http"`, `url`, `headers` | Streamable HTTP upstream. Without `type` the type is derived from `url`. `headers` carries a fixed `Authorization`. |
+| `allowTools`, `denyTools` | Patterns: exact or `prefix*`. Filtered tools are invisible (not in `list_tools`, `toolCount`) and are rejected with "unknown tool" **before** the server is woken. |
+| `unlock` | `true` or `{tools: [...], maxMinutes}`; default `tools: ["*"]`, `maxMinutes` 240, range 0–240. |
+| `idleMinutes` | Idle sleep per stdio server; otherwise `MCPORTAL_IDLE_MINUTES`, default 60. |
+| `description` | Shown in `list_servers`. |
+| `wake` | Container wake for HTTP servers (package 9, see 12.1). |
+| `type: "docker"`, `image`, … | Docker sandbox (package 10, see 12.2). |
+
+**Strict / fail-closed:** unknown fields inside `unlock` → the server is **not** served (`config_error`), so that a typo can never leave a server unlocked. Other unknown fields (`hub`, `oauth`, `keepAlive`, `subscriptions`, …): warning at load; for `oauth`/`type: sse`/`type: unix|tcp` additionally `config_error` for that one server (it is missing, the others run). Invalid JSON at top level: start aborts; on reload the old config stays active and `/health` shows the error.
+
+### 3.2 `${VAR}` substitution
+
+In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `${VAR}` and `${VAR:-default}`, escape `$${`. Source is only the process environment of MCPortal, applied once (no recursion). Missing variable without default → `config_error` for the server, naming the variable (never its value); no silent empty replacement. Resolved values never appear in logs, errors or `/health`.
+
+### 3.3 Settings (env, with `_FILE` variant for secrets)
+
+`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy, only packages 9/10), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
+
+### 3.4 Hot reload
+
+Poll every 2 s on size/mtime/hash (no fsnotify; unreliable with Docker bind mounts of single files). The whole file is parsed and validated, then **compared per server**:
+- unchanged → untouched;
+- changed start parameters (`command`, `args`, `env`, `url`, `headers`, `image`) → the server is restarted (stdio: sleeps, next call starts with the new config; HTTP: reconnects);
+- `allowTools`, `denyTools`, `unlock`, `idleMinutes`, `description` take effect **immediately without restart** (including adding/removing `unlock`);
+- removed → stop; new → create.
+
+Every change is logged with server name and field names (without values).
+
+---
+
+## 4. Server lifecycle
+
+### 4.1 States
+`starting`, `up`, `down`, `sleeping`, `stopped` (internal/removed only) and `config_error`. These status words are part of the public behaviour, because bots and skills check them.
+
+### 4.2 Behaviour
+- **stdio (on-demand):** no start at boot. The first call/wake starts the child (budget 120 s, covers `npx -y` cold starts), then an idle timer (`idleMinutes`, otherwise default 60). The timer is reset only by real calls, not by pings. When sleeping: wait up to 30 s for running calls, then abort; child gets SIGTERM to its process group, after 5 s SIGKILL.
+- **HTTP (always connected):** connected at boot, ping every 60 s (two failures → `down`).
+- **Crash of a stdio child:** state `down`, **no** background restart; the next call starts it (on-demand principle).
+- **Tool snapshot:** after every successful `tools/list`, stored in SQLite (key: server name + hash of the start parameters). `list_tools`/`toolCount` answer from the snapshot for sleeping servers and pre-warm them in the background (prewarm, `singleflight`). Without a snapshot `list_tools` wakes the server and blocks.
+- **Timeouts:** `call_tool` 5 min, reset by progress notifications of the upstream.
+
+### 4.3 Design choices
+1. **Reconnect on the next call.** If an HTTP server is `down` at call time, MCPortal tries to reconnect **immediately** (10 s) and then runs the call. The background backoff is short and capped: 1 s, doubling, **cap 30 s**, jitter, reset after 60 s stable; continuous, never gives up.
+2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true`; otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
+3. **Clear errors** with a code and a cause (see 5.2).
+4. **Clean process hygiene:** children in their own process group, stderr in a bounded ring buffer plus debug log with server name, zombies handled by a `cmd.Wait` goroutine and `tini` in the image.
+5. **Clean shutdown:** SIGTERM → stop accepting, after 10 s abort running calls, stop children, close DB, **exit code 0 within 15 s** (CI test; avoids SIGKILL exit 137 on container stop).
+6. **Process environment:** children do **not** receive the environment of MCPortal (via `${VAR}` it holds the secrets of all servers), only `PATH`, `HOME`, `LANG`, `TZ`, cache variables and the `env` of the respective server.
+
+### 4.4 Container wake and sandbox
+See 12 (v1 extensions).
+
+### 4.5 Trust boundary of the children
+stdio children are third-party code with access to shell, mail or DNS. If a child runs under the same UID as MCPortal, it can read and write the SQLite file (grants!), keys and `/proc/<pid>/environ`, i.e. **set grants itself**. Therefore MCPortal starts children via `SysProcAttr.Credential` under a **different, unprivileged UID/GID** (`MCPORTAL_CHILD_UID/GID`); the data directory is `0700` and owned by MCPortal. If the setting is missing and MCPortal runs as root, `mcportal doctor` and the start log warn loudly. Landlock remains optional hardening (some kernels do not provide it; `doctor` shows what is enforced). File permissions of the data volumes for the child UID are checked by ops (15.3).
+
+---
+
+## 5. `/hub` and meta-tools
+
+Streamable HTTP via the go-sdk, **stateless** (every request authenticated on its own, no session state), both protocol revisions of the SDK. Answers come both as `structuredContent` and as JSON text.
+
+### 5.1 Tools
+| Tool | Arguments | Answer / behaviour |
+|---|---|---|
+| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`; for locks additionally `locked`, `lockedTools`, `unlockedUntil` (for the calling bot). Never wakes anything. |
+| `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`. Filters applied. |
+| `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations. |
+| `call_tool` | `server`, `tool`, `arguments?` | Gate → filter → wake if needed → call. Upstream result unchanged (content, `structuredContent`, `_meta`, `isError`). |
+| `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. |
+| `sleep_server` | `server` | Stops immediately; restarted on the next call. |
+| `request_unlock` | `server`, `minutes?`, `tool?` | see 7. Visible only if at least one server has `unlock`. |
+| `lock_server` | `server` | Ends the bot's own grants for the server; can never unlock anything. |
+
+### 5.2 Errors
+Tool errors (`isError: true`) with text `<code>: <message>` and a structured `code`: `unknown_server`, `unknown_tool`, `server_down`, `wake_timeout`, `locked`, `deny_cooldown`, `invalid_arguments`, `upstream_error`, `timeout`, `config_error`. Messages name the state and the next step; never hosts, headers, env values or paths.
+
+### 5.3 Gate order
+Auth → filter (unknown?) → unlock gate → wake → call. The filter acts before the wake, the gate before every forward.
+
+---
+
+## 6. Authentication
+
+- **Bots:** `Authorization: Bearer mcp_<43 characters>` (32 bytes `crypto/rand`, base64url). **One token per bot**: `mcportal token create <bot>` shows it **once**, only SHA-256 is stored (table `clients`: name, hash, prefix, created, last used, `disabled`). `token list|revoke|rotate`. The bot name in the token record is the identity for gate, grants and audit.
+- **Protection:** failed attempts max. 10 per 15 min per IP → 429, log line `authentication failure from <ip>` (for fail2ban); IP from `X-Forwarded-For` only for `MCPORTAL_TRUSTED_PROXIES`. Per-client rate and concurrency limits (configurable, generous defaults), body limit `MCPORTAL_MAX_BODY_MB`, `ReadHeaderTimeout` 10 s, no overall write timeout on `/hub`.
+- **Operator** (web/CLI only, not `/hub`): password with Argon2id, optional TOTP (RFC 6238, ±1 step, reuse of a step forbidden), details in 9.
+- **Without** a password set, `/login` and `/unlock` are disabled (the start log says so); `/hub` still works.
+- No OAuth, no DCR. If a client without fixed header is needed later → v2.
+
+---
+
+## 7. Unlock core
+
+### 7.1 Flow
+1. A bot calls a locked tool or `request_unlock{server, minutes?, tool?}`. MCPortal first checks for an existing valid grant.
+2. Otherwise it creates a **request**: ID (128 bit, `crypto/rand`), **code** (6 characters, unambiguous alphabet, `crypto/rand`), bot, server, tool, argument hash, duration, time, validity **10 min**, state `pending`. Only **one** open request per bot+server (dedup; avoids spam in approk).
+3. Answer to the bot: `status: pending`, `code`, `expiresAt`, a link to the password page and, if configured, the approk approval link. The bot tells the operator the code in the chat; the operator compares it with the code in approk or on the page.
+4. Decision via **approk** (duration = requested by the bot, yes/no) **or** via the **password page** (the operator picks the duration up to `maxMinutes`) or via the **CLI**. The first decision wins; state changes `pending → granted|denied|expired` are atomic (`UPDATE … WHERE state='pending'`, exactly one row).
+5. The bot repeats the call; the gate lets it through.
+
+### 7.2 Grants and binding
+- **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers the locked tools of the server; fixed expiry, use does not extend it.
+- **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
+- The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
+- Denial → `deny_cooldown` of 2 min for the same bot+server combination.
+- All data in SQLite; grants survive restarts; **no in-memory cache**, the gate reads per call (local, indexed), so CLI changes take effect immediately.
+- **Sweeper** every 5 s: remove expired grants/requests; when the last grant of an on-demand server ends, put it to sleep.
+- **Gate** acts before every forward to a locked server (with `tools: ["*"]` for all tools; `list_tools`/`get_tool_schema` stay allowed so the bot knows what exists).
+
+### 7.3 Audit
+Table `audit`: time, actor, event (`request_created`, `granted_via_approk|password|cli`, `denied`, `expired`, `grant_used`, `grant_revoked`, `login_ok|fail`, `token_*`), bot, server, tool, request ID. **No arguments**, only the hash. Visible in `/unlock` and via `mcportal audit`.
+
+---
+
+## 8. approk binding
+
+MCPortal is an **ordinary API client** of approk; approk stays unchanged. Everything sits behind an `Approver` interface (`Request(ctx, Request) (RunRef, error)`, `Reconcile(ctx, RunRef) (Outcome, error)`), so approk is replaceable and tests use a fake.
+
+### 8.1 Setup (config only on the approk side)
+- API client `mcportal` permitted **only** for the action `mcportal-unlock` and for reading its own runs.
+- Callback URL on the client: `https://<mcportal-host>/approk/callback` (or http on the LAN); approk generates the signing secret once → `MCPORTAL_APPROK_CALLBACK_SECRET`.
+- Fixed action (sketch; check the syntax against approk 1.0 before building):
+```yaml
+id: mcportal-unlock
+title: "MCPortal: unlock server"
+approval: required
+rate_limit: {max: 20, per: 1h}
+params:
+  - {name: server,  type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+  - {name: minutes, type: int, min: 0, max: 240, required: true}      # 0 = only this call
+  - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
+  - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
+  - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+parts:
+  - {id: confirm, title: "Confirm unlock", purpose: "Harmless read-only access to MCPortal; MCPortal grants access itself after checking the run",
+     category: safe, executor: mcportal, language: http, code: "call health"}
+```
+`server` is a pattern, not an enum: new locked servers need no approk change. approk sees **server, tool, duration, code and bot name** (15.2); **arguments never leave MCPortal**.
+
+### 8.2 Flow
+- `POST /api/v1/actions/mcportal-unlock/runs` with `params` and a short `reason` (the text "MCPortal unlock request" plus a short request ID, no arguments) → `run_id`, `approval_url`. `run_id` is stored on the request (`approk_run_id`, unique).
+- The bot receives the code and `approval_url`.
+- approk sends `approved`, `denied`, `expired`, `run_finished` (headers `X-Approk-Signature: t=…,v1=HMAC-SHA256(secret, t+"."+body)`, `X-Approk-Delivery`, `X-Approk-Event`). The body never contains parameters.
+
+### 8.3 Replay protection and binding
+The callback endpoint **grants nothing itself**. It is only a wake-up call for `Reconcile(run_id)`. The decision comes from MCPortal's own record plus a **query back to approk**:
+1. **Signature:** timestamp `t` at most 5 min old and at most 1 min in the future; HMAC-SHA256 in constant time (`hmac.Equal`); body ≤ 64 KiB (limited before reading); method POST. Failure → 401, without a reason in the body.
+2. **Replay:** `X-Approk-Delivery` is stored in `approk_deliveries` (kept 24 h, indexed); known ID → 200 without effect.
+3. **Mapping:** `run_id` must belong to one of MCPortal's own requests in state `pending`; unknown → 200, ignored (no retry storms; approk retries only on 5xx/408/429).
+4. **Query back:** `GET /api/v1/runs/{id}` with MCPortal's own token. Grant **only** if action = `mcportal-unlock`, state = `succeeded`, the run's parameters match the request (server, minutes, tool, code, bot; if the run does not expose `params`, see 15.4) and the run started after the request. `denied`/`expired`/`stale`/`cancelled` end the request (denial with cooldown).
+5. **Exactly once:** state change `pending → granted` is atomic; a second callback or poll for the same `run_id` changes nothing. Duration and binding come **from MCPortal's own request**, never from the callback.
+6. **Poll as fallback:** while requests are open, MCPortal polls the runs every 5 s. If the callback fails (or no URL/secret is configured) it still works; without a secret MCPortal has **no** inbound endpoint for approk.
+
+### 8.4 Threat model
+| Risk | Effect in MCPortal | Countermeasure |
+|---|---|---|
+| Additional approval authority: whoever may approve in approk (or controls approk) can unlock | Intended for convenience, but a second path exists next to the password page. | Only unlocks that a bot requested at MCPortal before (binding to MCPortal's own request); duration capped by `maxMinutes`; approk approval requires approk's TOTP; a forged callback alone is never enough (query back); empty `MCPORTAL_APPROK_*` = approk path off; CLI/password path remains; audit shows the path per grant. Residual risk documented in `SECURITY.md`. |
+| Tool arguments leave MCPortal | – | approk receives only server, tool, duration, code and bot name. Arguments are stored only as a hash and shown on the password page (after login). |
+| The inbound grant endpoint needs replay protection, key handling and binding to exactly one call | The endpoint is only a wake-up call. | 8.3: signature, time window, delivery ID, run ID once, query back, binding (single-call grant to tool+hash). Secret only via env/file, never logged; rotation = set a new secret in approk. |
+| Proprietary protocol on the access path | – | No proprietary protocol: approk's public REST API and documented callbacks. `Approver` is replaceable. |
+| approk unavailable | The request fails **closed** with a clear message | Fallback password page/CLI. |
+| A stdio child reads MCPortal's state | It could create grants | Separate child UID (4.5). |
+
+---
+
+## 9. Password page and CLI
+
+### 9.1 Pages (`html/template`, no third-party JS, no CDN)
+- `/login`: password, plus code if TOTP is enabled. Throttling per IP and globally (growing pause after failures).
+- `/unlock` (overview, login required): open requests with bot, server, tool, **full arguments** (≤ 8 KiB, marked as "written by the model", masked/escaped), code, time left; active grants with **"Lock now"**; "unlock in advance" form for bot+server; latest audit entries.
+- `/unlock/r/{id}`: target of the link the bot receives; the link alone unlocks nothing, it leads to the login and then to the request. Valid 10 min.
+- Decision: choose a duration (up to `maxMinutes`; default = requested), **Deny** (2 min cooldown). "Only this call" only if the arguments can be shown in full.
+- Grants require a **fresh login** (≤ 15 min); otherwise password/TOTP again.
+
+### 9.2 Sessions and security
+Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=Strict`; idle 30 min, absolute 8 h; CSRF token per session; strict CSP, `X-Frame-Options: DENY`; Argon2id parameters as in approk; TOTP secret encrypted with secretbox (`MCPORTAL_SECRET_KEY`); changing password/TOTP ends all sessions.
+
+### 9.3 Storage
+SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `clients`, `operator`, `sessions`, `unlock_requests`, `grants`, `approk_deliveries`, `tool_snapshots`, `audit`.
+
+### 9.4 CLI (`mcportal …`)
+`serve`, `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version), `doctor` (UID separation, permissions, Docker access, kernel hardening), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
+
+### 9.5 Endpoints
+`/hub` (Bearer), `/approk/callback` (HMAC), `/livez` (open, liveness only), `/health` (open: only `ok`; with Bearer: servers, status, config errors, version), `/login`, `/logout`, `/unlock…`.
+
+---
+
+## 10. Operations and migration
+
+### 10.1 Image (container host; operations and deployment are handled by ops)
+Multi-stage: Go builder (Go 1.27.x) → slim Debian base image (current stable variant). **Includes the runtimes needed by the stdio servers** (example inventory: 19 × node/npx, 9 × python/uvx, 1 × native binary):
+- `tini` (PID 1), `ca-certificates`, `tzdata`, **`git`** (some uvx servers install via `git+https`).
+- **Node + npm** in the current stable version.
+- **uv** in the current version and **CPython 3.12 and 3.13 pinned in the image** (`UV_PYTHON_INSTALL_DIR`), because some servers require `--python 3.13`. `UV_PYTHON=3.12` as default for servers without pin; this differs for servers without `--python` and belongs in the parity tests (15.7).
+- Caches (`NPM_CONFIG_CACHE`, `UV_CACHE_DIR`, `HOME` of the children) on a persistent volume, so on-demand starts are fast and restarts reload nothing.
+- **Server-specific files and data directories** (e.g. local server scripts, prebuilt binaries, local Python wheels, data of file-system servers) come via volume or image layer and must sit at the **same absolute paths** that the config expects, otherwise the config cannot be reused unchanged.
+- Runs as root with privilege separation towards the children (4.5), optionally `cap_drop: ALL` except `SETUID`, `SETGID`, `KILL`; healthcheck `mcportal healthcheck`; multi-arch image `ghcr.io/wackearl/mcportal`, signed releases as with approk.
+- Unpinned packages remain possible, `validate` warns; pinning is up to ops. Offline/lockfile mode is v2.
+
+### 10.2 Migration
+1. New hostname (e.g. `mcportal.example.com`; DNS/proxy by ops), **parallel operation** with the existing hub; the same `mcp.json` mounted read-only in both (note: stdio children then run separately per hub; watch exclusive resources).
+2. One token per bot (`token create`), the bot's connector is switched to the new URL with a fixed header. Bots move one by one, starting with a pilot bot.
+3. Parity check per bot (script checklist: `list_servers`, one read call per server type, one unlock run via approk and via the password page).
+4. The old hub stays unchanged for at least 7 days after the last bot has moved (way back = switch the connector back); then shut down.
+5. Update skills and wiki texts (`request_unlock` gains `minutes`). Open grants are **not** migrated.
+
+### 10.3 Operating rules
+Logging `log/slog` JSON (server and bot as fields, no secrets/arguments), version at start, one start line per locked server. Releases as with approk: conventions, CHANGELOG, release candidates, final version only with the operator's approval.
+
+---
+
+## 11. Tests
+
+Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.15.0, `govulncheck`, CodeQL as with approk). Every fix gets a regression test (red first, then green).
+- **Unit:** config (Claude-style format, `${VAR}`, escape, missing variable, strict `unlock` fields, reload diff), tool filter, argument hash (canonical, numbers), unlock state machine (atomic transitions, deny cooldown, dedup, capping), token/password/TOTP/session logic, callback check (time window, replay, wrong signature, unknown run ID, mismatched parameters).
+- **Integration with real transports:** fake MCP servers (stdio via re-exec of the test binary, HTTP via `httptest`), in-process approk fake (signed callbacks, `GET /runs/{id}`), tests for wake/idle/crash/reconnect/backoff with a controllable clock, gate before wake, single-call grant consumption, parallel wakes (`singleflight`), shutdown exit code 0 in < 15 s.
+- **Security:** a child cannot read MCPortal's env and SQLite (UID separation, container test only), body/header limits, CSRF, session fixation, no secrets in logs (log scan in the test), fuzzing for config parser and callback body.
+- **Compatibility:** synthetic fixture with the same field combinations as a real production `mcp.json` (without real values); comparison of the previous setup and MCPortal per meta-tool; contract test against an approk release image (load action, create run, callback signature, `GET /runs`).
+- **Container tests** (image build in CI): `node`, `npx`, `uvx`, `git`, Python 3.12/3.13 present; one `uvx --python 3.13` start.
+- **Real test before release:** parallel operation on a test host (ops); no emulator/browser needed.
+
+---
+
+## 12. v1 extensions
+
+Required in v1: stdio+HTTP, `env`, `headers` with fixed `Authorization`, `${VAR}`, `allowTools`/`denyTools`, `unlock` with `tools`/`maxMinutes`, on-demand with `idleMinutes`, `wake_server`/`sleep_server`, `description` in `list_servers`, hot reload – all covered in sections 3–5. The optional ideas below are also v1 scope, as separate packages **at the end of the order**:
+
+### 12.1 Container wake (package 9)
+For **HTTP** servers whose container is normally stopped (example: a browser automation server). Config: `"wake": {"containers": ["<name>", …], "readyTimeoutSeconds": 120, "idleMinutes": N}`. The first call (or `wake_server`) starts the containers **in the given order**, waits for a successful upstream connection; after idle the connection is closed and the containers are stopped. Access **only via a Docker socket proxy with an allowlist** (`MCPORTAL_DOCKER_URL`); MCPortal never holds the socket; it only uses start, stop and inspect for the names listed in the config. **MCPortal stops only containers it started itself** (if a container is already running, e.g. started manually, it is adopted and not stopped). It does not replace the container itself and does not apply to permanently running wrappers. **Not in v1:** multi-container chains (e.g. emulator + device bridge: ordering, about 80 s until ready, occupancy lock, saving logs before stop) – pre-stop hooks are missing for that; such chains stay with the existing test-container server (15.5).
+
+### 12.2 Docker sandbox for stdio (package 10, lowest priority)
+`type: "docker"` with `image` (digest only), `network` (default `none`), `memory`, `env`. MCPortal creates a container `mcportal-sandbox-<name>` per start (read-only root, `cap_drop ALL`, `no-new-privileges`, pids/memory limit, no host mounts) and speaks stdio over the Docker attach connection (stream demux, go-sdk IO transport). The container is removed when sleeping. Docker access only via a socket proxy (its own instance with create rights, separate from the wake instance); MCPortal generates the container spec itself, the config only selects the named fields. If this package delays the release, it may slip past 1.0.0 if it blocks the migration (15.6).
+
+---
+
+## 13. v1 scope versus v2
+
+**v1:** everything in 2–12, i.e. packages 1–10.
+**v2 (assess individually):** `unlock.via` per server (approk/password/both); server allowlist per bot; OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; metrics endpoint; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
+
+---
+
+## 14. Work packages (rough size, Go without tests)
+
+| # | Package | Content | LOC |
+|---|---|---|---|
+| 1 | Core | Config, `${VAR}`, reload, filter, store+migrations, slog, `/livez`, `validate` | 900–1,100 |
+| 2 | Supervisor + upstream | stdio/HTTP, actor, ping, backoff, on-demand, snapshot, process hygiene, UID separation | 1,800–2,200 |
+| 3 | `/hub` | HTTP server, 8 meta-tools, error mapping, limits | 700–900 |
+| 4 | Bot auth | Tokens, rate limits, trusted proxies | 300–400 |
+| 5 | Unlock core | Requests, codes, grants, gate, sweeper, audit | 700–900 |
+| 6 | approk binding | Client, reconcile, callback, poll, dedup | 450–650 |
+| 7 | Password page + CLI | Argon2id, TOTP, sessions, CSRF, pages, CLI | 1,100–1,500 |
+| 8 | Operations | Dockerfile (runtimes), CI, release, docs, `doctor` | about 400 + CI |
+| 9 | Container wake | `dockerctl`, wake policy | 450–650 |
+| 10 | Docker sandbox | Container spec, attach transport | 800–1,100 |
+| 11 | Parity + migration | Tests against real servers, parallel operation | tests about 9–12k |
+
+Sum Go without tests **about 7.6–9.9k lines**, with tests about 17–22k. Order with intermediate states: 1 → 2 → 3 (hub without locks, test only) → 5 → 4 → 7 (usable standalone) → 6 → 8 → 11 (parity, parallel operation) → 9 → 10. Release candidates are made by the developer; the final 1.0.0 only with the operator's approval; the tester tests from intermediate state 3 and receives test instructions.
+
+---
+
+## 15. Decided
+
+Approved on 2026-12-10 (all points accepted, following the recommendations):
+
+1. **Grant binding:** time-window grant = bot + server; single-call grant = bot + server + tool + argument hash (7.2).
+2. **Bot name in approk:** yes. The action `mcportal-unlock` gets the parameter `bot` (pattern like `server`); approk shows the bot name (8.1). Arguments stay in MCPortal.
+3. **UID separation:** ops clarifies which UID/GID the stdio children get without failing on write permissions of the data volumes; to be agreed during implementation.
+4. **Does the approk run expose `params`?** Check in a spike against approk 1.0. If not, the binding stays via run ID and MCPortal's own record and the parameter comparison is dropped.
+5. **Container wake for the emulator chain** (emulator + device bridge): not in v1, stays with the existing test-container server; v1 covers single containers only (12.1).
+6. **Docker sandbox:** in v1, but as the last package (10). May slip past 1.0.0 if it blocks the migration.
+7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
+8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
+9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration.
+10. **Repository:** approved and created. Logo/colour/typeface follow as variants.

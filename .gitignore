@@ -1,0 +1,26 @@
+# Binaries and build output
+/mcportal
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Local data and config with secrets
+*.db
+*.db-shm
+*.db-wal
+/data/
+.env
+*.env
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
