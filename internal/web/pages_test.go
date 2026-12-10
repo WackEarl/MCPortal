@@ -196,8 +196,11 @@ func TestSecurityHeadersAndCookies(t *testing.T) {
 	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'none'") || strings.Contains(csp, "unsafe") {
 		t.Errorf("CSP = %q", csp)
 	}
-	if strings.Contains(body, "<script") || strings.Contains(body, "http://") || strings.Contains(body, "https://") {
-		t.Error("the login page loads scripts or third-party resources")
+	if strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+		t.Error("the login page loads third-party resources")
+	}
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("CSP = %q, want script-src 'self' for the theme toggle", csp)
 	}
 	if resp, css := e.get("/static/style.css"); resp.StatusCode != http.StatusOK || !strings.Contains(css, "body") {
 		t.Errorf("GET /static/style.css = %d", resp.StatusCode)
