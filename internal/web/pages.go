@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -26,20 +27,31 @@ import (
 	"github.com/WackEarl/mcportal/internal/store"
 )
 
-//go:embed templates/*.html static/*
+//go:embed templates/*.html static/* static/fonts/*
 var assets embed.FS
 
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
-	"left": func(now, t time.Time) string {
-		d := t.Sub(now).Round(time.Second)
-		if d <= 0 {
-			return "expired"
-		}
-		return d.String()
-	},
+	"left":       leftText,
 	"stamp":      func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
 	"minutesFor": minutesFor,
 }).ParseFS(assets, "templates/*.html"))
+
+// leftText is the time until t as "28 min left" or "3 h 5 min left"; under a
+// minute it says "<1 min left".
+func leftText(now, t time.Time) string {
+	d := t.Sub(now)
+	switch {
+	case d <= 0:
+		return "expired"
+	case d < time.Minute:
+		return "<1 min left"
+	}
+	m := int((d + time.Minute - 1) / time.Minute) // round up: never show less than is left, except under a minute
+	if m < 60 {
+		return fmt.Sprintf("%d min left", m)
+	}
+	return fmt.Sprintf("%d h %d min left", m/60, m%60)
+}
 
 // Unlocker is what the pages need from the unlock service.
 type Unlocker interface {
@@ -75,7 +87,8 @@ const (
 	freshLogin      = 15 * time.Minute
 	sessionCookie   = "mcportal_session"
 	loginCookie     = "mcportal_login"
-	auditOnPage     = 30
+	auditOnOverview = 5  // newest entries on the overview
+	auditPageSize   = 50 // entries per page of the full audit log
 	maxFormBytes    = 16 << 10
 	operatorActor   = "operator"
 	csrfField       = "csrf"
@@ -117,6 +130,7 @@ func (p *Pages) Register(mux *http.ServeMux) {
 	mux.Handle("POST /login", p.secure(p.operator(p.login)))
 	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
 	mux.Handle("GET /unlock", p.secure(p.operator(p.session(p.overview))))
+	mux.Handle("GET /unlock/audit", p.secure(p.operator(p.session(p.auditLog))))
 	mux.Handle("GET /unlock/r/{id}", p.secure(p.operator(p.session(p.request))))
 	mux.Handle("POST /unlock/r/{id}", p.secure(p.operator(p.session(p.decide))))
 	mux.Handle("POST /unlock/lock", p.secure(p.operator(p.session(p.lock))))
@@ -127,7 +141,7 @@ func (p *Pages) Register(mux *http.ServeMux) {
 func (p *Pages) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -237,7 +251,7 @@ func notice(done string) string {
 
 // safeNext keeps redirects after the login on the unlock pages.
 func safeNext(next string) string {
-	if next == "/unlock" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
+	if next == "/unlock" || next == "/unlock/audit" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
 		return next
 	}
 	return "/unlock"
@@ -413,7 +427,7 @@ func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operato
 		p.fail(w, "listing grants failed", err)
 		return
 	}
-	entries, err := p.opts.Store.ListAudit(ctx, auditOnPage, "")
+	entries, err := p.opts.Store.ListAudit(ctx, auditOnOverview, "")
 	if err != nil {
 		p.fail(w, "reading the audit log failed", err)
 		return
@@ -534,6 +548,28 @@ func (p *Pages) audit(ctx context.Context, event, detail string) {
 func (p *Pages) fail(w http.ResponseWriter, msg string, err error) {
 	p.log.Error(msg, "error", err.Error())
 	p.render(w, http.StatusInternalServerError, "message.html", map[string]any{"Title": "Error", "Text": "Something went wrong; see the server log."})
+}
+
+// auditLog shows the full audit log, one page at a time (?page=N, from 1).
+func (p *Pages) auditLog(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	page := 1
+	if q := r.URL.Query().Get("page"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 1_000_000 {
+			p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "The page number is not valid.", "Back": true})
+			return
+		}
+		page = n
+	}
+	entries, more, err := p.opts.Store.AuditPage(r.Context(), auditPageSize, (page-1)*auditPageSize)
+	if err != nil {
+		p.fail(w, "reading the audit log failed", err)
+		return
+	}
+	p.render(w, http.StatusOK, "audit.html", map[string]any{
+		"Title": "Audit log", "CSRF": s.CSRF, "Audit": entries, "Page": page,
+		"Newer": page - 1, "Older": page + 1, "HasOlder": more,
+	})
 }
 
 func (p *Pages) render(w http.ResponseWriter, status int, name string, data map[string]any) {

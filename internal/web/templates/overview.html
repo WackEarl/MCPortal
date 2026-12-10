@@ -1,29 +1,49 @@
 {{define "overview.html"}}{{template "head" .}}
 <h1>Unlock</h1>
 {{if .Notice}}<p class="notice" role="status">Done: {{.Notice}}.</p>{{end}}
-<h2>Open requests</h2>
-{{if .Requests}}<div class="table-wrap"><table class="stack"><tr><th>Code</th><th>Bot</th><th>Server</th><th>Tool</th><th>Wish</th><th>Left</th><th></th></tr>
-{{range .Requests}}<tr><td class="code" data-label="Code">{{.Code}}</td><td data-label="Bot">{{.Bot}}</td><td data-label="Server">{{.Server}}</td><td data-label="Tool">{{if .Tool}}<code>{{.Tool}}</code>{{end}}</td>
-<td data-label="Wish">{{if eq .Minutes 0}}this call{{else}}{{.Minutes}} min{{end}}</td><td data-label="Left">{{left $.Now .ExpiresAt}}</td><td class="row-actions"><a href="/unlock/r/{{.ID}}">Decide</a></td></tr>
-{{if .Full}}<tr class="args-row"><td></td><td colspan="6"><span class="model">Arguments written by the model:</span><pre class="args">{{.Arguments}}</pre></td></tr>{{end}}
-{{end}}</table></div>{{else}}<p class="muted">None.</p>{{end}}
 
-<h2>Active unlocks</h2>
-{{if .Grants}}<div class="table-wrap"><table class="stack"><tr><th>Bot</th><th>Server</th><th>Kind</th><th>Until</th><th>Via</th><th></th></tr>
-{{range .Grants}}<tr><td data-label="Bot">{{.Bot}}</td><td data-label="Server">{{.Server}}</td><td data-label="Kind">{{if eq .Kind "once"}}one call of <code>{{.Tool}}</code>{{else}}time window{{end}}</td>
-<td data-label="Until">{{stamp .ExpiresAt}}</td><td data-label="Via">{{.Via}}</td>
-<td class="row-actions"><form class="inline" method="post" action="/unlock/lock"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="bot" value="{{.Bot}}"><input type="hidden" name="server" value="{{.Server}}"><button class="danger">Lock now</button></form></td></tr>
-{{end}}</table></div>{{else}}<p class="muted">None.</p>{{end}}
+<section class="block" aria-labelledby="open-h">
+<h2 id="open-h">Open requests <span class="count">{{len .Requests}}</span></h2>
+{{if .Requests}}<ul class="items">
+{{range .Requests}}<li class="item">
+<div class="item-main">
+<span class="code">{{.Code}}</span>
+<span class="item-bot">{{.Bot}}</span>
+{{if .Tool}}<code>{{.Tool}}</code>{{else}}<span class="muted">all locked tools</span>{{end}}
+<span class="muted item-left">{{left $.Now .ExpiresAt}}</span>
+</div>
+<a class="button small primary" href="/unlock/r/{{.ID}}">Decide<span class="sr-only"> request {{.Code}}</span></a>
+</li>
+{{end}}</ul>{{else}}<p class="muted">None.</p>{{end}}
+</section>
 
-{{if .Servers}}<h2>Unlock in advance</h2>
+<section class="block" aria-labelledby="active-h">
+<h2 id="active-h">Active unlocks <span class="count">{{len .Grants}}</span></h2>
+{{if .Grants}}<ul class="items">
+{{range .Grants}}<li class="item">
+<div class="item-main">
+<span class="item-bot">{{.Bot}}</span> <span class="muted">· {{.Server}}</span>
+{{if eq .Kind "once"}}<span class="badge"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 5v3.2l2 1.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>one call of <code>{{.Tool}}</code></span>{{end}}
+<span class="muted item-left" title="Until {{stamp .ExpiresAt}}">{{left $.Now .ExpiresAt}}</span>
+</div>
+<form class="inline" method="post" action="/unlock/lock"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="bot" value="{{.Bot}}"><input type="hidden" name="server" value="{{.Server}}"><button class="small danger">Lock now<span class="sr-only"> for {{.Bot}} on {{.Server}}</span></button></form>
+</li>
+{{end}}</ul>{{else}}<p class="muted">None.</p>{{end}}
+
+{{if .Servers}}<details class="disclosure">
+<summary class="button">Unlock in advance</summary>
 <form method="post" action="/unlock/advance" class="card advance"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <label for="bot">Bot</label><input id="bot" name="bot" required pattern="[a-z0-9][a-z0-9_\-]{0,63}">
 <label for="server">Server</label><select id="server" name="server">{{range .Servers}}<option>{{.}}</option>{{end}}</select>
 <label for="adv-minutes">Minutes</label><input id="adv-minutes" name="minutes" type="number" min="1" value="60" required>
-<p><button class="primary">Unlock</button></p></form>{{end}}
+<p><button class="primary">Unlock</button></p></form>
+</details>{{end}}
+</section>
 
-<h2>Latest audit entries</h2>
-<div class="table-wrap"><table class="stack audit"><tr><th>Time</th><th>Actor</th><th>Event</th><th>Bot</th><th>Server</th><th>Tool</th><th>Detail</th></tr>
-{{range .Audit}}<tr><td data-label="Time">{{stamp .At}}</td><td data-label="Actor">{{.Actor}}</td><td data-label="Event">{{.Event}}</td><td data-label="Bot">{{.Bot}}</td><td data-label="Server">{{.Server}}</td><td data-label="Tool">{{.Tool}}</td><td class="muted" data-label="Detail">{{.Detail}}</td></tr>{{end}}
-</table></div>
+<section class="block" aria-labelledby="audit-h">
+<div class="section-head"><h2 id="audit-h">Recent activity</h2><a href="/unlock/audit">Full log</a></div>
+{{if .Audit}}<ul class="activity">
+{{range .Audit}}<li><span class="muted activity-time"><time datetime="{{stamp .At}}">{{stamp .At}}</time></span><span class="activity-actor">{{.Actor}}</span><span class="activity-event">{{.Event}}</span></li>
+{{end}}</ul>{{else}}<p class="muted">None.</p>{{end}}
+</section>
 {{template "foot" .}}{{end}}
