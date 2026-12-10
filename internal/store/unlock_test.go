@@ -194,7 +194,7 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	if known, _ := s.DeliveryKnown(ctx, "d1"); known {
 		t.Error("delivery older than 24 h not swept")
 	}
-	entries, err := s.ListAudit(ctx, 10)
+	entries, err := s.ListAudit(ctx, 10, "")
 	if err != nil || len(entries) < 4 {
 		t.Fatalf("ListAudit() = %d entries, %v", len(entries), err)
 	}
@@ -204,5 +204,8 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	}
 	if got := fmt.Sprint(events); got != "[denied request_created grant_revoked granted_via_cli]" {
 		t.Errorf("audit events (newest first) = %s", got)
+	}
+	if other, err := s.ListAudit(ctx, 10, "beta"); err != nil || len(other) != 0 {
+		t.Errorf("ListAudit(beta) = %v, %v, want none", other, err)
 	}
 }

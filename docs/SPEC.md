@@ -74,7 +74,7 @@ In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `
 
 ### 3.3 Settings (env, with `_FILE` variant for secrets)
 
-`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy, only packages 9/10), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
+`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy, only packages 9/10), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
 
 ### 3.4 Hot reload
 
@@ -142,7 +142,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 
 ## 6. Authentication
 
-- **Bots:** `Authorization: Bearer mcp_<43 characters>` (32 bytes `crypto/rand`, base64url). **One token per bot**: `mcportal token create <bot>` shows it **once**, only SHA-256 is stored (table `clients`: name, hash, prefix, created, last used, `disabled`). `token list|revoke|rotate`. The bot name in the token record is the identity for gate, grants and audit.
+- **Bots:** `Authorization: Bearer mcp_<43 characters>` (32 bytes `crypto/rand`, base64url). **One token per bot**: `mcportal token create <bot>` shows it **once**, only SHA-256 is stored (table `clients`: name, hash, prefix, created, last used, `disabled`). `token list|revoke|rotate`. The bot name in the token record is the identity for gate, grants and audit. Lookup by the stored prefix (first 12 characters), then constant-time comparison of the SHA-256; `last used` is written at most once per minute; `revoke` disables the bot (its audit entries stay), `create` on a revoked bot issues a new token.
 - **Protection:** failed attempts max. 10 per 15 min per IP → 429, log line `authentication failure from <ip>` (for fail2ban); IP from `X-Forwarded-For` only for `MCPORTAL_TRUSTED_PROXIES`. Per-client rate and concurrency limits (configurable, generous defaults), body limit `MCPORTAL_MAX_BODY_MB`, `ReadHeaderTimeout` 10 s, no overall write timeout on `/hub`.
 - **Operator** (web/CLI only, not `/hub`): password with Argon2id, optional TOTP (RFC 6238, ±1 step, reuse of a step forbidden), details in 9.
 - **Without** a password set, `/login` and `/unlock` are disabled (the start log says so); `/hub` still works.

@@ -1,0 +1,269 @@
+package auth
+
+import (
+	"bytes"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/store"
+)
+
+func TestNewToken(t *testing.T) {
+	token, hash, prefix := NewToken()
+	if !regexp.MustCompile(`^mcp_[A-Za-z0-9_-]{43}$`).MatchString(token) {
+		t.Errorf("token %q has the wrong format", token)
+	}
+	if hash != HashToken(token) || len(hash) != 64 || strings.Contains(hash, token) {
+		t.Errorf("hash = %q", hash)
+	}
+	if prefix != token[:12] {
+		t.Errorf("prefix = %q", prefix)
+	}
+	if other, _, _ := NewToken(); other == token {
+		t.Error("two equal tokens")
+	}
+}
+
+type env struct {
+	a     *Authenticator
+	st    *store.Store
+	clk   *clock.Fake
+	logs  *syncBuffer
+	token string
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func newEnv(t *testing.T, opts Options) *env {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	token, hash, prefix := NewToken()
+	if err := st.CreateClient(t.Context(), "alpha", hash, prefix, "test"); err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuffer{}
+	opts.Clients, opts.Clock, opts.Logger = st, clk, slog.New(slog.NewJSONHandler(logs, nil))
+	return &env{a: New(opts), st: st, clk: clk, logs: logs, token: token}
+}
+
+func (e *env) do(t *testing.T, h http.Handler, header, remote string, xff ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/hub", nil)
+	if header != "" {
+		req.Header.Set("Authorization", header)
+	}
+	for _, x := range xff {
+		req.Header.Add("X-Forwarded-For", x)
+	}
+	if remote != "" {
+		req.RemoteAddr = remote
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+var echoBot = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bot, _ := Bot(r.Context())
+	_, _ = w.Write([]byte(bot))
+})
+
+func TestMiddlewareAcceptsOnlyValidTokens(t *testing.T) {
+	e := newEnv(t, Options{})
+	h := e.a.Middleware(echoBot)
+	if rec := e.do(t, h, "Bearer "+e.token, ""); rec.Code != http.StatusOK || rec.Body.String() != "alpha" {
+		t.Errorf("valid token: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := e.do(t, h, "bearer "+e.token, ""); rec.Code != http.StatusOK {
+		t.Errorf("lower-case scheme: %d", rec.Code)
+	}
+	wrong := e.token[:len(e.token)-1] + "A"
+	if wrong == e.token {
+		wrong = e.token[:len(e.token)-1] + "B"
+	}
+	for name, header := range map[string]string{
+		"missing": "", "basic": "Basic " + e.token, "no prefix": "Bearer " + e.token[4:],
+		"short": "Bearer mcp_abc", "same prefix, other secret": "Bearer " + wrong,
+	} {
+		rec := e.do(t, h, header, "")
+		if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
+	}
+	if !strings.Contains(e.logs.String(), `"msg":"authentication failure from 192.0.2.1"`) {
+		t.Errorf("no fail2ban line in %s", e.logs.String())
+	}
+	if strings.Contains(e.logs.String(), e.token[12:]) {
+		t.Error("token in the log")
+	}
+	clients, _ := e.st.ListClients(t.Context())
+	if clients[0].LastUsedAt.IsZero() {
+		t.Error("last use not recorded")
+	}
+}
+
+func TestRevokeAndRotate(t *testing.T) {
+	e := newEnv(t, Options{})
+	h := e.a.Middleware(echoBot)
+	newToken, hash, prefix := NewToken()
+	if err := e.st.RotateClient(t.Context(), "alpha", hash, prefix, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("old token after rotate: %d", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+newToken, ""); rec.Code != http.StatusOK {
+		t.Errorf("new token: %d", rec.Code)
+	}
+	if err := e.st.RevokeClient(t.Context(), "alpha", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.do(t, h, "Bearer "+newToken, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("revoked token: %d", rec.Code)
+	}
+}
+
+func TestFailuresAreThrottledPerAddress(t *testing.T) {
+	e := newEnv(t, Options{})
+	h := e.a.Middleware(echoBot)
+	for i := range 10 {
+		if rec := e.do(t, h, "Bearer nope", "198.51.100.7:1234"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, rec.Code)
+		}
+	}
+	// Even the right token is refused from this address now.
+	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.7:1234"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("11th attempt: %d, want 429", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.8:1234"); rec.Code != http.StatusOK {
+		t.Errorf("other address: %d", rec.Code)
+	}
+	e.clk.Advance(15 * time.Minute)
+	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.7:1234"); rec.Code != http.StatusOK {
+		t.Errorf("after the window: %d", rec.Code)
+	}
+}
+
+func TestClientIPAndTrustedProxies(t *testing.T) {
+	trusted, err := ParsePrefixes("10.0.0.0/8, 192.168.1.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, Options{TrustedProxies: trusted})
+	ip := func(remote string, xff ...string) string {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		for _, x := range xff {
+			req.Header.Add("X-Forwarded-For", x)
+		}
+		return e.a.ClientIP(req).String()
+	}
+	for _, tc := range []struct{ got, want string }{
+		{ip("203.0.113.9:1", "1.2.3.4"), "203.0.113.9"},             // untrusted peer: header ignored
+		{ip("10.1.1.1:1", "1.2.3.4"), "1.2.3.4"},                    // trusted proxy
+		{ip("10.1.1.1:1", "6.6.6.6, 1.2.3.4, 10.2.2.2"), "1.2.3.4"}, // right-most untrusted hop
+		{ip("192.168.1.5:1", "6.6.6.6", "1.2.3.4"), "1.2.3.4"},      // several header lines
+		{ip("10.1.1.1:1", "garbage"), "10.1.1.1"},                   // unparsable: the proxy itself
+		{ip("[::ffff:10.1.1.1]:1", "1.2.3.4"), "1.2.3.4"},           // IPv4-mapped peer
+	} {
+		if tc.got != tc.want {
+			t.Errorf("ClientIP = %s, want %s", tc.got, tc.want)
+		}
+	}
+	if _, err := ParsePrefixes("10.0.0.0/33"); err == nil {
+		t.Error("ParsePrefixes(invalid) error = nil")
+	}
+	// Failures behind a trusted proxy count for the real client.
+	h := e.a.Middleware(echoBot)
+	for range 10 {
+		e.do(t, h, "Bearer nope", "10.1.1.1:1", "1.2.3.4")
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "10.1.1.1:1", "5.6.7.8"); rec.Code != http.StatusOK {
+		t.Errorf("other client behind the proxy: %d", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "10.1.1.1:1", "1.2.3.4"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("throttled client behind the proxy: %d", rec.Code)
+	}
+}
+
+func TestPerBotRateAndConcurrency(t *testing.T) {
+	e := newEnv(t, Options{Rate: 1, Burst: 2})
+	h := e.a.Middleware(echoBot)
+	codes := []int{}
+	for range 3 {
+		codes = append(codes, e.do(t, h, "Bearer "+e.token, "").Code)
+	}
+	if codes[0] != 200 || codes[1] != 200 || codes[2] != http.StatusTooManyRequests {
+		t.Errorf("codes = %v, want 200 200 429", codes)
+	}
+	e.clk.Advance(time.Second)
+	if rec := e.do(t, h, "Bearer "+e.token, ""); rec.Code != http.StatusOK {
+		t.Errorf("after refill: %d", rec.Code)
+	}
+
+	c := newEnv(t, Options{MaxConcurrent: 1})
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	slow := c.a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		entered <- struct{}{}
+		<-unblock
+	}))
+	done := make(chan int)
+	go func() { done <- c.do(t, slow, "Bearer "+c.token, "").Code }()
+	<-entered
+	if rec := c.do(t, slow, "Bearer "+c.token, ""); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("second concurrent request: %d, want 429", rec.Code)
+	}
+	close(unblock)
+	if code := <-done; code != http.StatusOK {
+		t.Errorf("first request: %d", code)
+	}
+	go func() { <-entered }()
+	if rec := c.do(t, slow, "Bearer "+c.token, ""); rec.Code != http.StatusOK {
+		t.Errorf("after release: %d", rec.Code)
+	}
+}
+
+func TestCreateClientTwice(t *testing.T) {
+	e := newEnv(t, Options{})
+	_, hash, prefix := NewToken()
+	if err := e.st.CreateClient(t.Context(), "alpha", hash, prefix, "test"); err == nil {
+		t.Error("second create of an active bot succeeded")
+	}
+	if err := e.st.RevokeClient(t.Context(), "alpha", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CreateClient(t.Context(), "alpha", hash, prefix, "test"); err != nil {
+		t.Errorf("create after revoke: %v", err)
+	}
+	if err := e.st.RevokeClient(t.Context(), "nobody", "test"); err == nil {
+		t.Error("revoke of an unknown bot succeeded")
+	}
+}

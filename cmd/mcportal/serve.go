@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,15 +75,12 @@ func serve(ctx context.Context, stderr io.Writer, getenv func(string) string) in
 	return 0
 }
 
-// errNoAuth stops serve until bot authentication exists.
-var errNoAuth = errors.New("bot authentication is not implemented yet; set MCPORTAL_INSECURE_NO_AUTH=1 to serve /hub without authentication (test setups only)")
-
 func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings) error {
 	log.Info("starting", "version", version)
-	if !settings.InsecureNoAuth {
-		return errNoAuth
+	trusted, err := auth.ParsePrefixes(settings.TrustedProxies)
+	if err != nil {
+		return fmt.Errorf("MCPORTAL_TRUSTED_PROXIES: %w", err)
 	}
-	log.Warn("serving /hub WITHOUT authentication (MCPORTAL_INSECURE_NO_AUTH=1)")
 	// The watcher's baseline is exactly the content loaded here, so no
 	// change between loading and watching is lost.
 	watcher := config.NewWatcher(settings.ConfigPath, os.LookupEnv, clock.Real())
@@ -97,6 +95,16 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		return err
 	}
 	defer db.Close()
+
+	if n, err := db.CountActiveClients(ctx); err != nil {
+		return err
+	} else if n == 0 {
+		log.Warn("no bot tokens yet: /hub refuses every request; create one with \"mcportal token create <bot>\"")
+	}
+	authn := auth.New(auth.Options{
+		Clients: db, Logger: log, TrustedProxies: trusted,
+		Rate: float64(settings.BotRate), Burst: settings.BotBurst, MaxConcurrent: settings.BotConcurrency,
+	})
 
 	approver, err := newApprover(log, settings, cfg)
 	if err != nil {
@@ -137,8 +145,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
-	mux.HandleFunc("GET /health", web.Livez)
-	mux.Handle("/hub", insecureBot(hb.Handler()))
+	mux.Handle("GET /health", healthHandler(authn, sv, version))
+	mux.Handle("/hub", authn.Middleware(hb.Handler()))
 	if approver != nil && settings.ApprokCallbackSecret != "" {
 		mux.Handle("/approk/callback", approk.NewCallbackHandler(approk.CallbackOptions{
 			Secret: settings.ApprokCallbackSecret, Deliveries: db, Reconciler: us, Logger: log,
@@ -212,11 +220,30 @@ func waitUnlock(log *slog.Logger, done <-chan error) {
 	}
 }
 
-// insecureBot gives every request the bot identity "anonymous" until bot
-// authentication exists (MCPORTAL_INSECURE_NO_AUTH=1).
-func insecureBot(next http.Handler) http.Handler {
+// healthHandler answers /health: "ok" without a token; with a valid bot
+// token the servers with their status and config errors and the version.
+// Invalid tokens count as failed attempts like on /hub.
+func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(auth.WithBot(r.Context(), "anonymous")))
+		if r.Header.Get("Authorization") == "" {
+			web.Livez(w, r)
+			return
+		}
+		if _, err := authn.Authenticate(r.Context(), r); err != nil {
+			authn.WriteError(w, err)
+			return
+		}
+		type server struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Error  string `json:"error,omitempty"`
+		}
+		servers := []server{}
+		for _, info := range sv.List() {
+			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": version, "servers": servers})
 	})
 }
 

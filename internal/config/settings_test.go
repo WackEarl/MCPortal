@@ -17,8 +17,8 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if s.ConfigPath != "/config/mcp.json" || s.Listen != ":8080" || s.IdleMinutes != 60 || s.MaxBodyMB != 64 || s.LogLevel != slog.LevelInfo {
 		t.Errorf("LoadSettings() = %+v, want defaults", s)
 	}
-	if s.ChildUID != nil || s.InsecureNoAuth {
-		t.Errorf("LoadSettings() = %+v, want no child uid and auth required", s)
+	if s.ChildUID != nil || s.BotRate != 50 || s.BotBurst != 200 || s.BotConcurrency != 64 || s.TrustedProxies != "" {
+		t.Errorf("LoadSettings() = %+v, want default limits and no child uid", s)
 	}
 }
 
@@ -30,12 +30,12 @@ func TestLoadSettingsValuesAndFile(t *testing.T) {
 	s, err := LoadSettings(getenv(map[string]string{
 		"MCPORTAL_LISTEN_FILE": f, "MCPORTAL_IDLE_MINUTES": "5",
 		"MCPORTAL_CHILD_UID": "1000", "MCPORTAL_CHILD_GID": "100", "MCPORTAL_LOG_LEVEL": "debug",
-		"MCPORTAL_INSECURE_NO_AUTH": "1",
+		"MCPORTAL_TRUSTED_PROXIES": "10.0.0.0/8", "MCPORTAL_BOT_RATE": "0",
 	}))
 	if err != nil {
 		t.Fatalf("LoadSettings() error = %v", err)
 	}
-	if s.Listen != ":9090" || s.IdleMinutes != 5 || *s.ChildUID != 1000 || *s.ChildGID != 100 || s.LogLevel != slog.LevelDebug || !s.InsecureNoAuth {
+	if s.Listen != ":9090" || s.IdleMinutes != 5 || *s.ChildUID != 1000 || *s.ChildGID != 100 || s.LogLevel != slog.LevelDebug || s.TrustedProxies != "10.0.0.0/8" || s.BotRate != 0 {
 		t.Errorf("LoadSettings() = %+v, want values from env and file", s)
 	}
 }
@@ -53,6 +53,8 @@ func TestLoadSettingsErrors(t *testing.T) {
 		{"MCPORTAL_CHILD_UID": "-1", "MCPORTAL_CHILD_GID": "1"},
 		{"MCPORTAL_LOG_LEVEL": "loud"},
 		{"MCPORTAL_LISTEN_FILE": "/nonexistent/file"},
+		{"MCPORTAL_BOT_BURST": "0"},
+		{"MCPORTAL_BOT_RATE": "-1"},
 		{"MCPORTAL_APPROK_URL": "https://approk.example"},
 		{"MCPORTAL_APPROK_TOKEN": "t"},
 		{"MCPORTAL_APPROK_CALLBACK_SECRET": "s"},

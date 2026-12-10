@@ -28,10 +28,14 @@ type Settings struct {
 	ApprokToken          string
 	ApprokCallbackSecret string
 	ApprokAction         string
-	// InsecureNoAuth allows serving /hub without bot authentication. Bot
-	// tokens are not implemented yet; without this switch serve refuses to
-	// start.
-	InsecureNoAuth bool
+	// TrustedProxies (MCPORTAL_TRUSTED_PROXIES, comma-separated CIDRs):
+	// only requests from there may set the client address with
+	// X-Forwarded-For.
+	TrustedProxies string
+	// Per-bot limits: requests per second, burst and concurrent requests.
+	BotRate        int
+	BotBurst       int
+	BotConcurrency int
 }
 
 // GetenvFunc reads one environment variable.
@@ -106,8 +110,10 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.ApprokAction, "MCPORTAL_APPROK_ACTION", "mcportal-unlock")
 	var level string
 	str(&level, "MCPORTAL_LOG_LEVEL", "info")
-	var insecure string
-	str(&insecure, "MCPORTAL_INSECURE_NO_AUTH", "")
+	str(&s.TrustedProxies, "MCPORTAL_TRUSTED_PROXIES", "")
+	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
+	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
+	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +129,5 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}
-	s.InsecureNoAuth = insecure == "1" || insecure == "true"
 	return s, nil
 }

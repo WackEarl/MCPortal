@@ -6,9 +6,19 @@ An MCP hub written in Go that bundles many MCP servers (stdio and HTTP) behind o
 
 **Work in progress, for test setups only.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
 
-Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, and locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal unlock` and `mcportal audit` commands and [approvals through approk](docs/approk.md). Bot authentication is not implemented yet:
+Implemented so far: config with hot reload, stdio and Streamable HTTP upstreams with on-demand start, idle sleep and reconnects, the `/hub` endpoint with its meta-tools, bot authentication with one Bearer token per bot, locked servers with unlock requests, time-window and single-call grants, an audit log, the `mcportal token`, `mcportal unlock` and `mcportal audit` commands and [approvals through approk](docs/approk.md).
 
-- `mcportal serve` only starts with `MCPORTAL_INSECURE_NO_AUTH=1`, which serves `/hub` **without authentication**; all requests then act as the bot `anonymous`. Never expose such a setup.
+Every bot needs its own token; `/hub` refuses all requests until one exists:
+
+```sh
+mcportal token create my-bot   # prints the token once; only its SHA-256 is stored
+mcportal token list            # bots, token prefixes, last use
+mcportal token rotate my-bot   # new token, the old one stops working
+mcportal token revoke my-bot
+mcportal audit --bot my-bot
+```
+
+Bots send it as `Authorization: Bearer <token>`. Behind a reverse proxy set `MCPORTAL_TRUSTED_PROXIES` (comma-separated CIDRs) so that failed attempts are counted per client address. Per-bot limits: `MCPORTAL_BOT_RATE` (requests per second, default 50, 0 = unlimited), `MCPORTAL_BOT_BURST` (default 200) and `MCPORTAL_BOT_CONCURRENCY` (concurrent requests, default 64, 0 = unlimited).
 
 ## Development
 
