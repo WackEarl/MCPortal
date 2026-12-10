@@ -15,7 +15,7 @@ MCPortal runs as a container. The image `ghcr.io/wackearl/mcportal` contains the
 ```yaml
 services:
   mcportal:
-    image: ghcr.io/wackearl/mcportal:1   # or a digest, see docs/releasing.md
+    image: ghcr.io/wackearl/mcportal:1.0.0-rc1   # a release tag or a digest, see docs/releasing.md
     restart: unless-stopped
     ports:
       - "8080:8080"

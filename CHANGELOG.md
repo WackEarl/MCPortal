@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc1] - 2026-12-11
+
+First release candidate: MCPortal as a signed binary and a multi-arch container image (`linux/amd64`, `linux/arm64`) for test setups. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 ### Changed
 
 - README with screenshots, install and configuration guides; `examples/` with a Compose file and an `mcp.json`.
@@ -31,3 +35,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The password page gets a new look with self-hosted fonts (Poppins for headings, DM Sans for text, JetBrains Mono for code) and a sun/moon theme toggle. The overview is shorter: open requests show code, bot, tool and time left; active unlocks show bot, server and time left; "Unlock in advance" is collapsed; recent activity lists the last 5 entries. The full audit log with all columns is on `/unlock/audit` (signed-in operators only, paged).
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
+
+[1.0.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc1
