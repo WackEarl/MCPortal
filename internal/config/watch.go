@@ -38,19 +38,35 @@ type Watcher struct {
 	sum   [sha256.Size]byte
 }
 
-// NewWatcher returns a watcher whose baseline is the current file content.
-func NewWatcher(ctx context.Context, path string, lookup LookupFunc, clk clock.Clock) *Watcher {
-	w := &Watcher{path: path, lookup: lookup, clock: clk}
-	if ctx.Err() != nil {
-		return w
+// NewWatcher returns a watcher for path. Its baseline is set by Load, which
+// must be called once before Run.
+func NewWatcher(path string, lookup LookupFunc, clk clock.Clock) *Watcher {
+	return &Watcher{path: path, lookup: lookup, clock: clk}
+}
+
+// Load reads and parses the file and makes exactly the content it parsed
+// the baseline of the watcher. A change written after the read is reported
+// by Run; none can fall between loading and watching.
+func (w *Watcher) Load(ctx context.Context) (*Config, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if fi, err := os.Stat(path); err == nil {
-		w.size, w.mtime = fi.Size(), fi.ModTime()
-		if data, err := os.ReadFile(path); err == nil {
-			w.sum = sha256.Sum256(data)
-		}
+	// Stat before the read: if the file changes in between, the newer
+	// content is loaded and the next check only finds an equal hash.
+	fi, err := os.Stat(w.path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
 	}
-	return w
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	cfg, err := Parse(data, w.lookup)
+	if err != nil {
+		return nil, err
+	}
+	w.size, w.mtime, w.sum = fi.Size(), fi.ModTime(), sha256.Sum256(data)
+	return cfg, nil
 }
 
 // Run polls until ctx is done. onChange receives every changed, valid

@@ -26,7 +26,10 @@ func TestWatcherReloadsAndKeepsOldOnError(t *testing.T) {
 	write(`{"mcpServers": {"a": {"command": "x"}}}`, base)
 
 	clk := clock.NewFake(time.Unix(0, 0))
-	w := NewWatcher(t.Context(), path, env(nil), clk)
+	w := NewWatcher(path, env(nil), clk)
+	if _, err := w.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	changes := make(chan *Config, 1)
 	errs := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -91,6 +94,66 @@ func TestLoad(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := Load(ctx, path, env(nil)); err == nil {
+		t.Error("Load(cancelled ctx) error = nil, want error")
+	}
+}
+
+// A change written right after the first load must be reported: the
+// baseline is the content that was loaded, not a later read.
+func TestWatcherBaselineIsTheLoadedContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	mtime := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(path, []byte(`{"mcpServers": {"a": {"command": "x"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Unix(0, 0))
+	w := NewWatcher(path, env(nil), clk)
+	cfg, err := w.Load(t.Context())
+	if err != nil || len(cfg.Servers) != 1 {
+		t.Fatalf("Load() = %v, %v", cfg, err)
+	}
+	// Changed between loading and watching.
+	if err := os.WriteFile(path, []byte(`{"mcpServers": {"a": {"command": "x"}, "b": {"command": "y"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan *Config, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		_ = w.Run(ctx, func(_ context.Context, c *Config) { changes <- c }, func(context.Context, error) {})
+	}()
+	if !clk.WaitForTimers(1, 5*time.Second) {
+		t.Fatal("watcher timer not armed")
+	}
+	clk.Advance(PollInterval)
+	select {
+	case c := <-changes:
+		if len(c.Servers) != 2 {
+			t.Errorf("reported config has %d servers, want 2", len(c.Servers))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("change between load and watch was lost")
+	}
+}
+
+func TestWatcherLoadErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	w := NewWatcher(path, env(nil), clock.NewFake(time.Unix(0, 0)))
+	if _, err := w.Load(t.Context()); err == nil {
+		t.Error("Load(missing file) error = nil, want error")
+	}
+	if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Load(t.Context()); err == nil {
+		t.Error("Load(invalid JSON) error = nil, want error")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := w.Load(ctx); err == nil {
 		t.Error("Load(cancelled ctx) error = nil, want error")
 	}
 }

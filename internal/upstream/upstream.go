@@ -121,7 +121,13 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	cs, err := client.Connect(hctx, transport, nil)
 	if err != nil {
 		if proc != nil {
-			proc.stop(ctx, c.opts.Grace)
+			// The child never became a session: the whole cleanup gets one
+			// grace period instead of one per stop step, so that a hung
+			// child cannot block the caller for long. A cancelled ctx (shutdown)
+			// still kills the process group at once.
+			stopCtx, cancelStop := context.WithTimeout(ctx, c.opts.Grace)
+			proc.stop(stopCtx, c.opts.Grace)
+			cancelStop()
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

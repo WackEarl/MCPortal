@@ -80,13 +80,16 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		return errNoAuth
 	}
 	log.Warn("serving /hub WITHOUT authentication (MCPORTAL_INSECURE_NO_AUTH=1)")
-	cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
+	// The watcher's baseline is exactly the content loaded here, so no
+	// change between loading and watching is lost.
+	watcher := config.NewWatcher(settings.ConfigPath, os.LookupEnv, clock.Real())
+	cfg, err := watcher.Load(ctx)
 	if err != nil {
 		return err
 	}
 	logConfig(log, cfg)
 
-	db, err := store.Open(ctx, settings.DataDir)
+	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {
 		return err
 	}
@@ -130,7 +133,6 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	log.Info("listening", "addr", ln.Addr().String())
 
 	var wg sync.WaitGroup
-	watcher := config.NewWatcher(ctx, settings.ConfigPath, os.LookupEnv, clock.Real())
 	wg.Go(func() {
 		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
 			logConfig(log, c)
