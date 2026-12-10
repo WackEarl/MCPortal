@@ -14,6 +14,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
@@ -70,8 +71,15 @@ func serve(ctx context.Context, stderr io.Writer, getenv func(string) string) in
 	return 0
 }
 
+// errNoAuth stops serve until bot authentication exists.
+var errNoAuth = errors.New("bot authentication is not implemented yet; set MCPORTAL_INSECURE_NO_AUTH=1 to serve /hub without authentication (test setups only)")
+
 func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings) error {
 	log.Info("starting", "version", version)
+	if !settings.InsecureNoAuth {
+		return errNoAuth
+	}
+	log.Warn("serving /hub WITHOUT authentication (MCPORTAL_INSECURE_NO_AUTH=1)")
 	cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
 	if err != nil {
 		return err
@@ -102,8 +110,13 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	supDone := make(chan error, 1)
 	go func() { supDone <- sv.Run(supCtx, cfg) }()
 
+	hb := hub.New(sv, hub.Options{Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20})
+	hb.SetUnlockVisible(cfg.HasUnlock())
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
+	mux.HandleFunc("GET /health", web.Livez)
+	mux.Handle("/hub", hb.Handler())
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.Listen)
 	if err != nil {
@@ -124,6 +137,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			if _, err := sv.Reload(ctx, c); err != nil {
 				log.Warn("config reload interrupted", "error", err.Error())
 			}
+			hb.SetUnlockVisible(c.HasUnlock())
 		}, func(_ context.Context, err error) {
 			log.Error("config reload failed, keeping the previous config", "error", err.Error())
 		})

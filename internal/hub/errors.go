@@ -1,0 +1,94 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/upstream"
+)
+
+// Code is the machine-readable error code of a failed meta-tool call.
+type Code string
+
+// Error codes. They are part of the public behaviour.
+const (
+	CodeUnknownServer    Code = "unknown_server"
+	CodeUnknownTool      Code = "unknown_tool"
+	CodeServerDown       Code = "server_down"
+	CodeWakeTimeout      Code = "wake_timeout"
+	CodeLocked           Code = "locked"
+	CodeDenyCooldown     Code = "deny_cooldown"
+	CodeInvalidArguments Code = "invalid_arguments"
+	CodeUpstreamError    Code = "upstream_error"
+	CodeTimeout          Code = "timeout"
+	CodeConfigError      Code = "config_error"
+	CodeNotImplemented   Code = "not_implemented"
+)
+
+// toolError is a meta-tool failure with a code and a message for the bot.
+// The message names the state and the next step, never hosts, headers,
+// environment values or paths.
+type toolError struct {
+	code Code
+	msg  string
+}
+
+func (e *toolError) Error() string { return string(e.code) + ": " + e.msg }
+
+func errorf(code Code, format string, args ...any) *toolError {
+	return &toolError{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// errorPayload is the structured content of an error result.
+type errorPayload struct {
+	Code    Code   `json:"code"`
+	Message string `json:"message"`
+}
+
+func errorResult(e *toolError) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError:           true,
+		Content:           []mcp.Content{&mcp.TextContent{Text: e.Error()}},
+		StructuredContent: errorPayload{Code: e.code, Message: e.msg},
+	}
+}
+
+// mapError turns an internal error into a tool error for server. Internal
+// texts are not passed through.
+func mapError(ctx context.Context, server string, err error) *toolError {
+	if te, ok := errors.AsType[*toolError](err); ok {
+		return te
+	}
+	switch {
+	case errors.Is(err, supervisor.ErrUnknownServer):
+		return errorf(CodeUnknownServer, "unknown server %q; call list_servers for the available servers", server)
+	case errors.Is(err, supervisor.ErrConfig):
+		return errorf(CodeConfigError, "server %q has a config error and is not served; the operator has to fix the configuration", server)
+	case errors.Is(err, supervisor.ErrWakeTimeout):
+		return errorf(CodeWakeTimeout, "server %q did not start in time; try again in a minute", server)
+	case errors.Is(err, supervisor.ErrCallInterrupted):
+		return errorf(CodeUpstreamError, "the connection to server %q failed during the call, so it may or may not have run; check its effect before repeating it (the server reconnects in the background)", server)
+	case errors.Is(err, upstream.ErrCallTimeout):
+		return errorf(CodeTimeout, "server %q did not answer in time (no result and no progress); the call was cancelled", server)
+	case errors.Is(err, upstream.ErrProtocol):
+		msg := "the request was rejected"
+		if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
+			msg = fmt.Sprintf("the request was rejected (code %d: %s)", je.Code, truncate(je.Message, 200))
+		}
+		return errorf(CodeUpstreamError, "server %q: %s", server, msg)
+	case errors.Is(err, supervisor.ErrStopped):
+		return errorf(CodeServerDown, "MCPortal is shutting down; try again shortly")
+	case errors.Is(err, supervisor.ErrServerDown), errors.Is(err, upstream.ErrTransport):
+		return errorf(CodeServerDown, "server %q is down; try again later, it reconnects or starts on the next call", server)
+	case ctx.Err() != nil:
+		return errorf(CodeTimeout, "the request was cancelled")
+	}
+	return errorf(CodeUpstreamError, "server %q failed; try again later", server)
+}
+
+func isAlwaysRunning(err error) bool { return errors.Is(err, supervisor.ErrAlwaysRunning) }
