@@ -127,7 +127,10 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 		t.Fatal("serve did not log its address")
 	}
 	logs := &lockedBuffer{}
-	serveLogs.Store(t.Name(), logs)
+	st := stateOf(t)
+	st.mu.Lock()
+	st.logs = logs
+	st.mu.Unlock()
 	go func() { _, _ = io.Copy(logs, stderrRest(sc)) }()
 	return cmd, "http://" + addr, sc
 }
@@ -136,22 +139,47 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 // of bot "test-bot" (see botToken).
 func testData(t *testing.T) string {
 	t.Helper()
-	if dir, ok := dataDirs.Load(t.Name()); ok {
-		return dir.(string)
+	st := stateOf(t)
+	st.mu.Lock()
+	dir := st.dataDir
+	st.mu.Unlock()
+	if dir != "" {
+		return dir
 	}
-	dir := filepath.Join(t.TempDir(), "data")
+	dir = filepath.Join(t.TempDir(), "data")
 	var out, errOut bytes.Buffer
 	if code := run(t.Context(), []string{"token", "create", "test-bot"}, strings.NewReader(""), &out, &errOut, func(k string) string {
 		return map[string]string{"MCPORTAL_DATA": dir}[k]
 	}); code != 0 {
 		t.Fatalf("token create = %d: %s", code, errOut.String())
 	}
-	dataDirs.Store(t.Name(), dir)
-	tokens.Store(t.Name(), strings.TrimSpace(out.String()))
+	st.mu.Lock()
+	st.dataDir = dir
+	st.token = strings.TrimSpace(out.String())
+	st.mu.Unlock()
 	return dir
 }
 
-var dataDirs, tokens, serveLogs sync.Map
+// testState holds what is shared between the helpers of one test run. It is
+// keyed by the test itself, not by its name: with -count>1 every repetition
+// has the same name but its own t.TempDir.
+type testState struct {
+	mu      sync.Mutex
+	dataDir string
+	token   string
+	logs    *lockedBuffer // log of the serve process (see waitLog)
+}
+
+var testStates sync.Map // *testing.T -> *testState
+
+func stateOf(t *testing.T) *testState {
+	t.Helper()
+	v, loaded := testStates.LoadOrStore(t, &testState{})
+	if !loaded {
+		t.Cleanup(func() { testStates.Delete(t) })
+	}
+	return v.(*testState)
+}
 
 // lockedBuffer collects the log of a serve process (see waitLog).
 type lockedBuffer struct {
@@ -174,11 +202,13 @@ func (b *lockedBuffer) String() string {
 // waitLog waits up to 5 s for the serve log of the test to contain s.
 func waitLog(t *testing.T, s string) {
 	t.Helper()
-	v, ok := serveLogs.Load(t.Name())
-	if !ok {
+	st := stateOf(t)
+	st.mu.Lock()
+	logs := st.logs
+	st.mu.Unlock()
+	if logs == nil {
 		t.Fatal("no serve process")
 	}
-	logs := v.(*lockedBuffer)
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if strings.Contains(logs.String(), s) {
 			return
@@ -191,8 +221,10 @@ func waitLog(t *testing.T, s string) {
 func botToken(t *testing.T) string {
 	t.Helper()
 	testData(t)
-	tok, _ := tokens.Load(t.Name())
-	return tok.(string)
+	st := stateOf(t)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.token
 }
 
 type bearer struct{ token string }
