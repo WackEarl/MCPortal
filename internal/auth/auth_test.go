@@ -2,6 +2,8 @@ package auth
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -265,5 +267,59 @@ func TestCreateClientTwice(t *testing.T) {
 	}
 	if err := e.st.RevokeClient(t.Context(), "nobody", "test"); err == nil {
 		t.Error("revoke of an unknown bot succeeded")
+	}
+}
+
+// countingClients counts TouchClient calls and can fail the lookup.
+type countingClients struct {
+	Clients
+	mu      sync.Mutex
+	touches int
+	fail    error
+}
+
+func (c *countingClients) ClientsByPrefix(ctx context.Context, prefix string) ([]store.Client, error) {
+	if c.fail != nil {
+		return nil, c.fail
+	}
+	return c.Clients.ClientsByPrefix(ctx, prefix)
+}
+
+func (c *countingClients) TouchClient(ctx context.Context, name string) error {
+	c.mu.Lock()
+	c.touches++
+	c.mu.Unlock()
+	return c.Clients.TouchClient(ctx, name)
+}
+
+func TestLastUseIsWrittenOncePerMinute(t *testing.T) {
+	e := newEnv(t, Options{})
+	cc := &countingClients{Clients: e.st}
+	a := New(Options{Clients: cc, Clock: e.clk})
+	h := a.Middleware(echoBot)
+	for range 3 {
+		if rec := e.do(t, h, "Bearer "+e.token, "192.0.2.1:1"); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	}
+	if cc.touches != 1 {
+		t.Errorf("touches after 3 requests in one minute = %d, want 1", cc.touches)
+	}
+	e.clk.Advance(time.Minute)
+	e.do(t, h, "Bearer "+e.token, "192.0.2.1:1")
+	if cc.touches != 2 {
+		t.Errorf("touches after a minute = %d, want 2", cc.touches)
+	}
+}
+
+func TestStoreFailureIs503AndNoFailedAttempt(t *testing.T) {
+	e := newEnv(t, Options{})
+	cc := &countingClients{Clients: e.st, fail: errors.New("disk gone")}
+	a := New(Options{Clients: cc, Clock: e.clk, MaxFailures: 1})
+	h := a.Middleware(echoBot)
+	for range 2 {
+		if rec := e.do(t, h, "Bearer "+e.token, "192.0.2.1:1"); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("status with a failing store = %d, want 503", rec.Code)
+		}
 	}
 }
