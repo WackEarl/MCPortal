@@ -364,7 +364,12 @@ func TestRunPollsSweepsAndStopsWithContext(t *testing.T) {
 	// Without any callback, polling grants.
 	tick()
 	waitFor(t, func() bool { _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); return ok })
-	// Expiry: the sweeper reports the server whose last grant ended.
+	// Expiry: the sweeper reports the server whose last grant ended. The
+	// sweeper re-arms its timer only after the tick, so wait for that
+	// first; advancing earlier would leave the new timer in the future.
+	if !e.clk.WaitForTimers(1, 5*time.Second) {
+		t.Fatal("sweeper timer not re-armed")
+	}
 	e.clk.Advance(30 * time.Minute)
 	select {
 	case server := <-e.ended:
