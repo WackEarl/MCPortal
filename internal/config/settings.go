@@ -38,6 +38,9 @@ type Settings struct {
 	BotRate        int
 	BotBurst       int
 	BotConcurrency int
+	// DockerURL (MCPORTAL_DOCKER_URL) is the Docker socket proxy for
+	// container wake and the sandbox; empty means both are off.
+	DockerURL string
 }
 
 // GetenvFunc reads one environment variable.
@@ -113,6 +116,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	var level string
 	str(&level, "MCPORTAL_LOG_LEVEL", "info")
 	str(&s.TrustedProxies, "MCPORTAL_TRUSTED_PROXIES", "")
+	str(&s.DockerURL, "MCPORTAL_DOCKER_URL", "")
 	str(&s.SecretKey, "MCPORTAL_SECRET_KEY", "")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
@@ -133,6 +137,10 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 		return nil, errors.New("MCPORTAL_PUBLIC_URL must start with https:// or http://")
 	}
 	s.PublicURL = strings.TrimRight(s.PublicURL, "/")
+	if s.DockerURL != "" && !strings.HasPrefix(s.DockerURL, "http://") && !strings.HasPrefix(s.DockerURL, "https://") {
+		return nil, errors.New("MCPORTAL_DOCKER_URL must start with http:// or https:// (the address of the Docker socket proxy)")
+	}
+	s.DockerURL = strings.TrimRight(s.DockerURL, "/")
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}

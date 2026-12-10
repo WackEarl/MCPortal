@@ -31,11 +31,12 @@ func TestLoadSettingsValuesAndFile(t *testing.T) {
 		"MCPORTAL_LISTEN_FILE": f, "MCPORTAL_IDLE_MINUTES": "5",
 		"MCPORTAL_CHILD_UID": "1000", "MCPORTAL_CHILD_GID": "100", "MCPORTAL_LOG_LEVEL": "debug",
 		"MCPORTAL_TRUSTED_PROXIES": "10.0.0.0/8", "MCPORTAL_BOT_RATE": "0",
+		"MCPORTAL_DOCKER_URL": "http://docker-proxy:2375/",
 	}))
 	if err != nil {
 		t.Fatalf("LoadSettings() error = %v", err)
 	}
-	if s.Listen != ":9090" || s.IdleMinutes != 5 || *s.ChildUID != 1000 || *s.ChildGID != 100 || s.LogLevel != slog.LevelDebug || s.TrustedProxies != "10.0.0.0/8" || s.BotRate != 0 {
+	if s.Listen != ":9090" || s.IdleMinutes != 5 || *s.ChildUID != 1000 || *s.ChildGID != 100 || s.LogLevel != slog.LevelDebug || s.TrustedProxies != "10.0.0.0/8" || s.BotRate != 0 || s.DockerURL != "http://docker-proxy:2375" {
 		t.Errorf("LoadSettings() = %+v, want values from env and file", s)
 	}
 }
@@ -55,6 +56,7 @@ func TestLoadSettingsErrors(t *testing.T) {
 		{"MCPORTAL_LISTEN_FILE": "/nonexistent/file"},
 		{"MCPORTAL_BOT_BURST": "0"},
 		{"MCPORTAL_PUBLIC_URL": "portal.example"},
+		{"MCPORTAL_DOCKER_URL": "tcp://proxy:2375"},
 		{"MCPORTAL_BOT_RATE": "-1"},
 		{"MCPORTAL_APPROK_URL": "https://approk.example"},
 		{"MCPORTAL_APPROK_TOKEN": "t"},

@@ -1,0 +1,65 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# GoReleaser configuration for MCPortal. It is run by
+# .github/workflows/release.yml for version tags; see docs/releasing.md.
+version: 2
+project_name: mcportal
+
+builds:
+  - id: mcportal
+    main: ./cmd/mcportal
+    binary: mcportal
+    env:
+      - CGO_ENABLED=0
+    # MCPortal relies on Linux features (process groups, credentials of the
+    # children, /proc), so Linux only.
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+# Plain binaries named after the tag.
+archives:
+  - id: binary
+    formats: [binary]
+    name_template: "mcportal-{{ .Tag }}-{{ .Os }}-{{ .Arch }}"
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+# One SPDX SBOM per binary (needs syft on the PATH; the workflow installs it).
+sboms:
+  - id: binary
+    artifacts: binary
+    documents: ["{{ .ArtifactName }}.spdx.json"]
+    cmd: syft
+    args: ["$artifact", "--output", "spdx-json=$document"]
+
+# Keyless signature of the checksum file with the workflow's OIDC identity.
+# No key or secret is involved. The bundle holds the signature, certificate
+# and the transparency log entry.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+    output: true
+
+# The changelog pipe stays enabled: disabling it also skips loading the notes
+# passed with --release-notes (the CHANGELOG.md section from
+# contrib/release-notes.sh in release.yml), which would leave the release
+# body empty.
+
+release:
+  github:
+    owner: WackEarl
+    name: MCPortal
+  name_template: "{{ .ProjectName }} {{ .Tag }}"
+  # Versions with a suffix (1.0.0-rc1) are marked as pre-releases.
+  prerelease: auto
+  # A release that already exists keeps its notes; its assets are replaced.
+  mode: keep-existing
+  replace_existing_artifacts: true

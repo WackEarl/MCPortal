@@ -1,0 +1,403 @@
+// Package doctor checks a MCPortal installation: the separation of the
+// stdio children from MCPortal's data, file permissions, the runtimes of the
+// image, Docker access and the kernel hardening of the process.
+package doctor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/store"
+)
+
+// Level is the outcome of one check.
+type Level int
+
+// Levels, from good to bad. Only Fail makes "mcportal doctor" exit with 1.
+const (
+	OK Level = iota
+	Info
+	Warn
+	Fail
+)
+
+func (l Level) String() string {
+	switch l {
+	case OK:
+		return "ok"
+	case Info:
+		return "info"
+	case Warn:
+		return "warn"
+	default:
+		return "FAIL"
+	}
+}
+
+// Result is one finding.
+type Result struct {
+	Level  Level
+	Check  string
+	Detail string
+}
+
+// Env is what the checks look at. Zero fields use the real system.
+type Env struct {
+	Settings *config.Settings
+	// Getenv reads MCPortal's environment (the children's HOME and caches).
+	Getenv func(string) string
+	// Euid is MCPortal's effective user id.
+	Euid int
+	// ProcRoot and SysRoot are "/proc" and "/sys" unless a test replaces
+	// them.
+	ProcRoot, SysRoot string
+	// DockerSocket is the path of a directly mounted Docker socket.
+	DockerSocket string
+	LookPath     func(string) (string, error)
+	// Command runs a short command and returns its output.
+	Command func(ctx context.Context, name string, args ...string) (string, error)
+	HTTP    *http.Client
+}
+
+// checkTimeout bounds every command and request of a check.
+const checkTimeout = 10 * time.Second
+
+func (e *Env) defaults() {
+	if e.Getenv == nil {
+		e.Getenv = os.Getenv
+	}
+	if e.ProcRoot == "" {
+		e.ProcRoot = "/proc"
+	}
+	if e.SysRoot == "" {
+		e.SysRoot = "/sys"
+	}
+	if e.DockerSocket == "" {
+		e.DockerSocket = "/var/run/docker.sock"
+	}
+	if e.LookPath == nil {
+		e.LookPath = exec.LookPath
+	}
+	if e.Command == nil {
+		e.Command = func(ctx context.Context, name string, args ...string) (string, error) {
+			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput() //nolint:gosec // G204: fixed commands of the checks
+			return strings.TrimSpace(string(out)), err
+		}
+	}
+	if e.HTTP == nil {
+		e.HTTP = &http.Client{Timeout: checkTimeout}
+	}
+}
+
+// Run performs all checks in a fixed order.
+func Run(ctx context.Context, env Env) []Result {
+	env.defaults()
+	proc := readProcStatus(filepath.Join(env.ProcRoot, "self", "status"))
+	var out []Result
+	out = append(out, separation(&env, proc)...)
+	out = append(out, dataDir(&env)...)
+	out = append(out, childDirs(&env)...)
+	out = append(out, runtimes(ctx, &env)...)
+	out = append(out, docker(ctx, &env)...)
+	out = append(out, kernel(&env, proc)...)
+	return out
+}
+
+// Failed reports whether any result is a failure.
+func Failed(rs []Result) bool {
+	for _, r := range rs {
+		if r.Level == Fail {
+			return true
+		}
+	}
+	return false
+}
+
+// Capability numbers from linux/capability.h that matter here.
+const (
+	capKill     = 5
+	capSetGID   = 6
+	capSetUID   = 7
+	capSysAdmin = 21
+)
+
+var capNames = []string{
+	"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID",
+	"SETPCAP", "LINUX_IMMUTABLE", "NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW",
+	"IPC_LOCK", "IPC_OWNER", "SYS_MODULE", "SYS_RAWIO", "SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT",
+	"SYS_ADMIN", "SYS_BOOT", "SYS_NICE", "SYS_RESOURCE", "SYS_TIME", "SYS_TTY_CONFIG", "MKNOD",
+	"LEASE", "AUDIT_WRITE", "AUDIT_CONTROL", "SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG",
+	"WAKE_ALARM", "BLOCK_SUSPEND", "AUDIT_READ", "PERFMON", "BPF", "CHECKPOINT_RESTORE",
+}
+
+// procStatus holds the fields of /proc/self/status that the checks use.
+type procStatus struct {
+	ok         bool
+	capEff     uint64
+	noNewPrivs string
+	seccomp    string
+}
+
+func readProcStatus(path string) procStatus {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return procStatus{}
+	}
+	ps := procStatus{ok: true}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		k, v, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch k {
+		case "CapEff":
+			n, err := strconv.ParseUint(v, 16, 64)
+			if err != nil {
+				return procStatus{}
+			}
+			ps.capEff = n
+		case "NoNewPrivs":
+			ps.noNewPrivs = v
+		case "Seccomp":
+			ps.seccomp = v
+		}
+	}
+	return ps
+}
+
+func (p procStatus) has(c int) bool { return p.capEff&(1<<c) != 0 }
+
+func capList(mask uint64) string {
+	var names []string
+	for i := range 64 {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		if i < len(capNames) {
+			names = append(names, capNames[i])
+		} else {
+			names = append(names, strconv.Itoa(i))
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
+}
+
+func separation(env *Env, proc procStatus) []Result {
+	const check = "child separation"
+	s := env.Settings
+	if s.ChildUID == nil {
+		if env.Euid == 0 {
+			return []Result{{Fail, check, "MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root and can read and change MCPortal's data and grants"}}
+		}
+		return []Result{{Warn, check, fmt.Sprintf("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as MCPortal's own UID %d and can read and change its data and grants", env.Euid)}}
+	}
+	uid, gid := *s.ChildUID, *s.ChildGID
+	switch {
+	case uid == 0:
+		return []Result{{Fail, check, "MCPORTAL_CHILD_UID is 0: stdio servers would run as root"}}
+	case int64(uid) == int64(env.Euid):
+		return []Result{{Fail, check, fmt.Sprintf("MCPORTAL_CHILD_UID %d is MCPortal's own UID: no separation", uid)}}
+	}
+	if proc.ok {
+		var missing []string
+		for _, c := range []int{capSetUID, capSetGID, capKill} {
+			if !proc.has(c) {
+				missing = append(missing, capNames[c])
+			}
+		}
+		if len(missing) > 0 {
+			return []Result{{Fail, check, fmt.Sprintf("MCPortal lacks the capabilities %s: it cannot start stdio servers as %d:%d or stop them", strings.Join(missing, ", "), uid, gid)}}
+		}
+	}
+	return []Result{{OK, check, fmt.Sprintf("stdio servers run as %d:%d, MCPortal as UID %d", uid, gid, env.Euid)}}
+}
+
+func owner(fi fs.FileInfo) (int64, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int64(st.Uid), true
+}
+
+func dataDir(env *Env) []Result {
+	const check = "data directory"
+	dir := env.Settings.DataDir
+	fi, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return []Result{{Warn, check, dir + " does not exist yet; serve creates it with mode 0700"}}
+	case err != nil:
+		return []Result{{Fail, check, err.Error()}}
+	case !fi.IsDir():
+		return []Result{{Fail, check, dir + " is not a directory"}}
+	}
+	var out []Result
+	if uid, ok := owner(fi); ok && uid != int64(env.Euid) {
+		out = append(out, Result{Fail, check, fmt.Sprintf("%s belongs to UID %d, not to MCPortal (UID %d)", dir, uid, env.Euid)})
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		out = append(out, Result{Fail, check, fmt.Sprintf("%s has mode %04o: other users can reach MCPortal's data; chmod 700", dir, perm)})
+	}
+	db := filepath.Join(dir, store.FileName)
+	if fi, err := os.Stat(db); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		out = append(out, Result{Fail, check, fmt.Sprintf("%s has mode %04o; chmod 600", db, fi.Mode().Perm())})
+	}
+	if len(out) == 0 {
+		out = append(out, Result{OK, check, dir + " is private to MCPortal (0700)"})
+	}
+	return out
+}
+
+// childDirVars are the directories the stdio children write to.
+var childDirVars = []string{"HOME", "NPM_CONFIG_CACHE", "UV_CACHE_DIR", "XDG_CACHE_HOME", "TMPDIR"}
+
+func childDirs(env *Env) []Result {
+	const check = "child directories"
+	if env.Settings.ChildUID == nil {
+		return nil
+	}
+	uid := int64(*env.Settings.ChildUID)
+	var out []Result
+	var good []string
+	for _, v := range childDirVars {
+		dir := env.Getenv(v)
+		if dir == "" {
+			continue
+		}
+		fi, err := os.Stat(dir)
+		if err != nil {
+			out = append(out, Result{Warn, check, fmt.Sprintf("%s=%s: %v", v, dir, err)})
+			continue
+		}
+		o, _ := owner(fi)
+		if !fi.IsDir() || (o != uid && fi.Mode().Perm()&0o002 == 0) {
+			out = append(out, Result{Warn, check, fmt.Sprintf("%s=%s is not writable for UID %d: servers that cache or install packages fail", v, dir, uid)})
+			continue
+		}
+		good = append(good, v+"="+dir)
+	}
+	if len(good) > 0 {
+		out = append(out, Result{OK, check, "writable for the children: " + strings.Join(good, ", ")})
+	}
+	return out
+}
+
+func runtimes(ctx context.Context, env *Env) []Result {
+	const check = "runtimes"
+	var found, missing []string
+	for _, name := range []string{"node", "npm", "npx", "uv", "uvx", "git"} {
+		if _, err := env.LookPath(name); err != nil {
+			missing = append(missing, name)
+		} else {
+			found = append(found, name)
+		}
+	}
+	var out []Result
+	if len(found) > 0 {
+		out = append(out, Result{OK, check, "found: " + strings.Join(found, ", ")})
+	}
+	if len(missing) > 0 {
+		out = append(out, Result{Warn, check, "not found: " + strings.Join(missing, ", ") + "; servers that need them cannot start"})
+	}
+	if _, err := env.LookPath("uv"); err != nil {
+		return out
+	}
+	for _, v := range []string{"3.12", "3.13"} {
+		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		path, err := env.Command(cctx, "uv", "python", "find", "--no-project", v)
+		cancel()
+		if err != nil {
+			out = append(out, Result{Warn, "python " + v, "not installed for uv: servers with --python " + v + " download it or fail"})
+			continue
+		}
+		out = append(out, Result{OK, "python " + v, path})
+	}
+	return out
+}
+
+func docker(ctx context.Context, env *Env) []Result {
+	const check = "docker"
+	var out []Result
+	if _, err := os.Stat(env.DockerSocket); err == nil {
+		out = append(out, Result{Warn, check, env.DockerSocket + " is mounted: MCPortal only needs the socket proxy (MCPORTAL_DOCKER_URL), and the socket gives control over the host"})
+	}
+	u := env.Settings.DockerURL
+	if u == "" {
+		return append(out, Result{Info, check, "MCPORTAL_DOCKER_URL is not set: container wake and the sandbox are off"})
+	}
+	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u+"/_ping", nil)
+	if err != nil {
+		return append(out, Result{Fail, check, "MCPORTAL_DOCKER_URL: " + err.Error()})
+	}
+	resp, err := env.HTTP.Do(req)
+	if err != nil {
+		return append(out, Result{Fail, check, "the socket proxy does not answer: " + err.Error()})
+	}
+	_ = resp.Body.Close() // only the status matters
+	if resp.StatusCode != http.StatusOK {
+		return append(out, Result{Fail, check, "the socket proxy answers /_ping with " + resp.Status})
+	}
+	detail := "the socket proxy answers"
+	if v := resp.Header.Get("Api-Version"); v != "" {
+		detail += " (Docker API " + v + ")"
+	}
+	return append(out, Result{OK, check, detail})
+}
+
+func kernel(env *Env, proc procStatus) []Result {
+	var out []Result
+	if !proc.ok {
+		out = append(out, Result{Warn, "kernel hardening", "cannot read /proc/self/status"})
+	} else {
+		if proc.seccomp == "2" {
+			out = append(out, Result{OK, "seccomp", "a seccomp filter is active"})
+		} else {
+			out = append(out, Result{Warn, "seccomp", "no seccomp filter (the container runtime's default profile is off)"})
+		}
+		if proc.noNewPrivs == "1" {
+			out = append(out, Result{OK, "no_new_privs", "set: setuid binaries cannot raise privileges"})
+		} else {
+			out = append(out, Result{Warn, "no_new_privs", "not set; run the container with security_opt no-new-privileges:true"})
+		}
+		caps := Result{OK, "capabilities", capList(proc.capEff)}
+		if proc.has(capSysAdmin) {
+			caps.Level = Warn
+			caps.Detail += "; SYS_ADMIN looks like a privileged container: MCPortal needs only SETUID, SETGID and KILL"
+		}
+		out = append(out, caps)
+	}
+	lsm := Result{Info, "landlock", "unknown (no securityfs); MCPortal does not use Landlock in v1"}
+	if b, err := os.ReadFile(filepath.Join(env.SysRoot, "kernel", "security", "lsm")); err == nil {
+		list := strings.TrimSpace(string(b))
+		state := "not available"
+		if strings.Contains(","+list+",", ",landlock,") {
+			state = "available"
+		}
+		lsm.Detail = fmt.Sprintf("%s (LSMs: %s); MCPortal does not use Landlock in v1", state, list)
+	}
+	out = append(out, lsm)
+	if b, err := os.ReadFile(filepath.Join(env.ProcRoot, "self", "attr", "current")); err == nil {
+		if label := strings.TrimRight(string(b), "\x00\n"); label != "" {
+			out = append(out, Result{Info, "security profile", label})
+		}
+	}
+	return out
+}

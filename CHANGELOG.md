@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Claude-style `mcp.json` with `${VAR}` substitution, strict validation and hot reload; `mcportal validate` lists config errors and warns about unpinned `npx`/`uvx` packages.
+- stdio and Streamable HTTP upstreams with on-demand start, idle sleep, reconnects with backoff, clean process groups and stdio servers under their own UID/GID (`MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID`).
+- The stateless `/hub` endpoint with the meta-tools `list_servers`, `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock` and `lock_server`, plus per-server tool filters.
+- One Bearer token per bot (`mcportal token`), per-bot rate and concurrency limits, a login throttle per client address and `MCPORTAL_TRUSTED_PROXIES`.
+- Locked servers: unlock requests, time-window and single-call grants bound to the bot, the server and (for a single call) the tool and its arguments; deny cooldown; audit log (`mcportal audit`); `mcportal unlock` as the emergency path.
+- Approvals through approk: signed callbacks, the read-back of the run and polling; requests whose submission failed are submitted again.
+- The password page `/unlock` with Argon2id, optional TOTP, sessions with CSRF protection, a strict CSP and a link for the bots (`unlockUrl`).
+- `mcportal doctor` checks the separation of the stdio servers, the permissions of the data directory, the runtimes, the Docker socket proxy and the kernel hardening; `mcportal healthcheck` is the image's health check.
+- Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance.
