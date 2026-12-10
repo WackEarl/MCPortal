@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README badges: test coverage (rendered by octocov in CI and stored on the `badges` branch), OpenSSF Scorecard and the container image on ghcr.io.
+
 ## [1.0.0-rc1] - 2026-12-11
 
 First release candidate: MCPortal as a signed binary and a multi-arch container image (`linux/amd64`, `linux/arm64`) for test setups. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).

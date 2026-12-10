@@ -27,6 +27,9 @@
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/WackEarl/MCPortal" alt="Go version"></a>
   <img src="https://img.shields.io/badge/platforms-linux%2Famd64%20%7C%20linux%2Farm64-informational" alt="Platforms: linux/amd64 and linux/arm64">
   <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1" alt="MCP over Streamable HTTP">
+  <a href="https://github.com/WackEarl/MCPortal/actions/workflows/ci.yml"><img src="https://raw.githubusercontent.com/WackEarl/MCPortal/badges/coverage.svg" alt="Test coverage"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/WackEarl/MCPortal"><img src="https://api.scorecard.dev/projects/github.com/WackEarl/MCPortal/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/WackEarl/MCPortal/pkgs/container/mcportal"><img src="https://img.shields.io/badge/ghcr.io-wackearl%2Fmcportal-2496ED?logo=docker&logoColor=white" alt="Container image on ghcr.io"></a>
 </p>
 
 <p align="center">

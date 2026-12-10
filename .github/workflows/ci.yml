@@ -29,7 +29,14 @@ jobs:
             echo "use the caller's context"; exit 1
           fi
       - name: Tests (race)
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Upload the coverage profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 7
       - name: Child UID separation (as root)
         run: sudo env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test -race -count=1 -v -run 'TestChildUIDAndGID' ./internal/upstream
       - name: Fuzz the config parser (short)
