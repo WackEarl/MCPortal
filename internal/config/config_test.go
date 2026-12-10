@@ -1,0 +1,299 @@
+package config
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func env(m map[string]string) LookupFunc {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
+
+func TestExpand(t *testing.T) {
+	lookup := env(map[string]string{"TOKEN": "s3cr3t", "EMPTY": "", "NESTED": "${TOKEN}"})
+	tests := []struct {
+		in, want string
+		wantErr  bool
+	}{
+		{in: "plain", want: "plain"},
+		{in: "Bearer ${TOKEN}", want: "Bearer s3cr3t"},
+		{in: "${MISSING:-fallback}", want: "fallback"},
+		{in: "${EMPTY:-fallback}", want: "fallback"},
+		{in: "${EMPTY}", want: ""},
+		{in: "$${TOKEN}", want: "${TOKEN}"},
+		{in: "a$${b}c${TOKEN}", want: "a${b}cs3cr3t"},
+		{in: "${NESTED}", want: "${TOKEN}"}, // no recursion
+		{in: "$TOKEN", want: "$TOKEN"},
+		{in: "${MISSING}", wantErr: true},
+		{in: "${UNTERMINATED", wantErr: true},
+		{in: "${1BAD}", wantErr: true},
+	}
+	for _, tt := range tests {
+		got, err := Expand(tt.in, lookup)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("Expand(%q) error = %v, want error %v", tt.in, err, tt.wantErr)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("Expand(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestExpandMissingVarNamesVariable(t *testing.T) {
+	_, err := Expand("x ${API_KEY}", env(nil))
+	var mv *MissingVarError
+	if !errors.As(err, &mv) || mv.Name != "API_KEY" {
+		t.Fatalf("Expand() error = %v, want *MissingVarError for API_KEY", err)
+	}
+}
+
+const fixture = `{
+  "mcpServers": {
+    "files": {"command": "npx", "args": ["-y", "@scope/server-files@1.2.3", "${HOME_DIR:-/srv}"], "env": {"TOKEN": "${FILES_TOKEN}"}, "description": "File access", "idleMinutes": 5},
+    "remote": {"type": "http", "url": "https://${REMOTE_HOST}/mcp", "headers": {"Authorization": "Bearer ${REMOTE_TOKEN}"}, "allowTools": ["get_*"], "denyTools": ["get_secret"]},
+    "implicit-http": {"url": "http://127.0.0.1:9000/mcp"},
+    "shell": {"command": "uvx", "args": ["shell-server"], "unlock": true},
+    "mail": {"command": "mail-server", "unlock": {"tools": ["send_*"], "maxMinutes": 30}},
+    "typo": {"command": "x", "unlock": {"tool": ["*"]}},
+    "range": {"command": "x", "unlock": {"maxMinutes": 241}},
+    "sse": {"type": "sse", "url": "http://x/sse"},
+    "oauth": {"url": "http://x/mcp", "oauth": {}},
+    "missing": {"command": "x", "env": {"K": "${NOT_SET}"}},
+    "extra": {"command": "x", "keepAlive": true},
+    "later": {"url": "http://x/mcp", "wake": {"containers": ["c"]}}
+  },
+  "hub": {"port": 1}
+}`
+
+func parseFixture(t *testing.T) *Config {
+	t.Helper()
+	cfg, err := Parse([]byte(fixture), env(map[string]string{
+		"FILES_TOKEN": "tok-files", "REMOTE_HOST": "example.test", "REMOTE_TOKEN": "tok-remote",
+	}))
+	if err != nil {
+		t.Fatalf("Parse(fixture) error = %v", err)
+	}
+	return cfg
+}
+
+func TestParseFixture(t *testing.T) {
+	cfg := parseFixture(t)
+	files := cfg.Servers["files"]
+	if files.Kind != KindStdio || files.Error != "" {
+		t.Fatalf("files = kind %q error %q, want stdio without error", files.Kind, files.Error)
+	}
+	if diff := cmp.Diff([]string{"-y", "@scope/server-files@1.2.3", "/srv"}, files.Args); diff != "" {
+		t.Errorf("files.Args mismatch (-want +got):\n%s", diff)
+	}
+	if got := files.Env["TOKEN"]; got != "tok-files" {
+		t.Errorf("files.Env[TOKEN] = %q, want %q", got, "tok-files")
+	}
+	if files.IdleMinutes != 5 || files.Description != "File access" {
+		t.Errorf("files idle/description = %d/%q, want 5/%q", files.IdleMinutes, files.Description, "File access")
+	}
+	remote := cfg.Servers["remote"]
+	if remote.Kind != KindHTTP || remote.URL != "https://example.test/mcp" || remote.Headers["Authorization"] != "Bearer tok-remote" {
+		t.Errorf("remote = %+v, want resolved http server", remote)
+	}
+	if f := remote.Filter(); !f.Allowed("get_item") || f.Allowed("get_secret") || f.Allowed("put_item") {
+		t.Error("remote filter does not follow allowTools/denyTools")
+	}
+	if got := cfg.Servers["implicit-http"].Kind; got != KindHTTP {
+		t.Errorf("implicit-http kind = %q, want http", got)
+	}
+	if diff := cmp.Diff(&Unlock{Tools: []string{"*"}, MaxMinutes: 240}, cfg.Servers["shell"].Unlock); diff != "" {
+		t.Errorf("shell unlock mismatch (-want +got):\n%s", diff)
+	}
+	mail := cfg.Servers["mail"]
+	if diff := cmp.Diff(&Unlock{Tools: []string{"send_*"}, MaxMinutes: 30}, mail.Unlock); diff != "" {
+		t.Errorf("mail unlock mismatch (-want +got):\n%s", diff)
+	}
+	if !mail.Locked("send_mail") || mail.Locked("list_mail") {
+		t.Error("mail.Locked does not follow unlock.tools")
+	}
+	if !cfg.HasUnlock() {
+		t.Error("HasUnlock() = false, want true")
+	}
+	for name, wantErr := range map[string]string{
+		"typo":    "unlock",
+		"range":   "maxMinutes",
+		"sse":     "not supported",
+		"oauth":   "OAuth",
+		"missing": "NOT_SET",
+		"later":   "container wake",
+	} {
+		if got := cfg.Servers[name].Error; !strings.Contains(got, wantErr) {
+			t.Errorf("server %q error = %q, want it to contain %q", name, got, wantErr)
+		}
+	}
+	if got := cfg.Servers["extra"].Error; got != "" {
+		t.Errorf("server extra error = %q, want none (unknown field is a warning)", got)
+	}
+	wantWarnings := []string{
+		`server "extra": field "keepAlive" is not supported and ignored`,
+		`server "shell": package is not pinned to a version`,
+		`top-level field "hub" is ignored`,
+	}
+	if diff := cmp.Diff(wantWarnings, cfg.Warnings); diff != "" {
+		t.Errorf("Warnings mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestParseNeverLeaksResolvedValues(t *testing.T) {
+	cfg := parseFixture(t)
+	for _, s := range cfg.Servers {
+		for _, secret := range []string{"tok-files", "tok-remote"} {
+			if strings.Contains(s.Error, secret) {
+				t.Errorf("server %q error contains a resolved value", s.Name)
+			}
+		}
+	}
+	for _, w := range cfg.Warnings {
+		if strings.Contains(w, "tok-") {
+			t.Errorf("warning %q contains a resolved value", w)
+		}
+	}
+}
+
+func TestParseTopLevelErrors(t *testing.T) {
+	for _, in := range []string{`{`, `[]`, `{"servers": {}}`, `{"mcpServers": []}`, `{"mcpServers": {"a": 1}}`} {
+		if _, err := Parse([]byte(in), env(nil)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("Parse(%q) error = %v, want ErrInvalidConfig", in, err)
+		}
+	}
+}
+
+func TestParseServerFieldErrors(t *testing.T) {
+	tests := map[string]string{
+		`{"command": 1}`:                     "command",
+		`{"command": "x", "args": "a"}`:      "args",
+		`{"command": "x", "idleMinutes": 0}`: "idleMinutes",
+		// Larger values would overflow time.Duration.
+		`{"command": "x", "idleMinutes": 9223372036854775807}`: "idleMinutes",
+		`{"command": "x", "idleMinutes": 10081}`:               "idleMinutes",
+		`{"type": "http"}`:                                     "without url",
+		`{"url": "ftp://x"}`:                                   "http://",
+		`{"command": "x", "url": "http://x"}`:                  "both",
+		`{}`:                                                   "neither",
+		`{"type": "docker"}`:                                   "docker",
+		`{"type": "weird", "command": "x"}`:                    "not supported",
+		`{"command": "x", "unlock": {"tools": []}}`:            "tools",
+		`{"command": "x", "unlock": "yes"}`:                    "unlock",
+	}
+	for in, want := range tests {
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
+		if err != nil {
+			t.Fatalf("Parse(%s) error = %v", in, err)
+		}
+		if got := cfg.Servers["s"].Error; !strings.Contains(got, want) {
+			t.Errorf("Parse(%s) server error = %q, want it to contain %q", in, got, want)
+		}
+	}
+	cfg, _ := Parse([]byte(`{"mcpServers": {"bad name!": {"command": "x"}}}`), env(nil))
+	if cfg.Servers["bad name!"].Error == "" {
+		t.Error("invalid server name accepted")
+	}
+}
+
+func TestUnlockFalseMeansUnlocked(t *testing.T) {
+	cfg, _ := Parse([]byte(`{"mcpServers": {"s": {"command": "x", "unlock": false}}}`), env(nil))
+	if s := cfg.Servers["s"]; s.Unlock != nil || s.Error != "" {
+		t.Errorf("unlock:false = %+v, want no unlock and no error", s)
+	}
+}
+
+func TestUnpinnedWarnings(t *testing.T) {
+	tests := []struct {
+		cmd  string
+		args []string
+		want bool
+	}{
+		{"npx", []string{"-y", "pkg"}, true},
+		{"npx", []string{"-y", "pkg@latest"}, true},
+		{"npx", []string{"-y", "@scope/pkg"}, true},
+		{"npx", []string{"-y", "@scope/pkg@2.0.0"}, false},
+		{"/usr/bin/npx", []string{"pkg@1"}, false},
+		{"npx", []string{"-p", "pkg@1", "bin"}, false},
+		{"uvx", []string{"--python", "3.13", "srv"}, true},
+		{"uvx", []string{"--python", "3.13", "srv==1.0"}, false},
+		{"uvx", []string{"--from", "git+https://example.test/x", "srv"}, false},
+		{"uvx", []string{"srv@1.2"}, false},
+		{"node", []string{"server.js"}, false},
+	}
+	for _, tt := range tests {
+		got := len(unpinnedWarnings("s", tt.cmd, tt.args)) > 0
+		if got != tt.want {
+			t.Errorf("unpinnedWarnings(%q, %q) warned = %v, want %v", tt.cmd, tt.args, got, tt.want)
+		}
+	}
+}
+
+func TestDiff(t *testing.T) {
+	parse := func(js string) *Config {
+		t.Helper()
+		cfg, err := Parse([]byte(js), env(map[string]string{"V": "1"}))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		return cfg
+	}
+	oldCfg := parse(`{"mcpServers": {
+		"same": {"command": "a"},
+		"args": {"command": "a", "args": ["1"]},
+		"filter": {"command": "a"},
+		"lock": {"command": "a"},
+		"gone": {"command": "a"},
+		"hdr": {"url": "http://x", "headers": {"A": "${V}"}}
+	}}`)
+	newCfg := parse(`{"mcpServers": {
+		"same": {"command": "a"},
+		"args": {"command": "a", "args": ["2"]},
+		"filter": {"command": "a", "denyTools": ["x"], "description": "d"},
+		"lock": {"command": "a", "unlock": true},
+		"new": {"command": "a"},
+		"hdr": {"url": "http://x", "headers": {"A": "2"}}
+	}}`)
+	want := []Change{
+		{Name: "args", Kind: Restart, Fields: []string{"args"}},
+		{Name: "filter", Kind: Update, Fields: []string{"denyTools", "description"}},
+		{Name: "gone", Kind: Removed},
+		{Name: "hdr", Kind: Restart, Fields: []string{"headers"}},
+		{Name: "lock", Kind: Update, Fields: []string{"unlock"}},
+		{Name: "new", Kind: Added},
+	}
+	if diff := cmp.Diff(want, Diff(oldCfg, newCfg)); diff != "" {
+		t.Errorf("Diff() mismatch (-want +got):\n%s", diff)
+	}
+	if oldCfg.Servers["args"].StartHash() == newCfg.Servers["args"].StartHash() {
+		t.Error("StartHash() did not change with args")
+	}
+	if oldCfg.Servers["filter"].StartHash() != newCfg.Servers["filter"].StartHash() {
+		t.Error("StartHash() changed without a start parameter change")
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add([]byte(fixture))
+	f.Add([]byte(`{"mcpServers": {"s": {"command": "${A:-b}", "unlock": {"tools": ["*"]}}}}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg, err := Parse(data, env(map[string]string{"A": "secret-value"}))
+		if err != nil {
+			return
+		}
+		for _, s := range cfg.Servers {
+			if s.Error == "" && s.Kind == "" {
+				t.Errorf("server %q has no kind and no error", s.Name)
+			}
+			if strings.Contains(s.Error, "secret-value") {
+				t.Errorf("server %q error leaks a resolved value", s.Name)
+			}
+		}
+	})
+}
