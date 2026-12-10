@@ -126,7 +126,8 @@ func TestSeparationProblems(t *testing.T) {
 			tt.mutate(&env)
 			rs := Run(t.Context(), env)
 			wantLevel(t, rs, "child separation", tt.level, tt.detail)
-			if got := Failed(rs); got != (tt.level == Fail) {
+			// Only this check: the other checks depend on the test user.
+			if got := Failed(find(rs, "child separation")); got != (tt.level == Fail) {
 				t.Errorf("Failed() = %v", got)
 			}
 		})
