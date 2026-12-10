@@ -1,13 +1,13 @@
 # MCPortal – Specification v1
 
-Status: approved on 2026-12-10 (see section 15). Sister project of [approk](https://github.com/WackEarl/approk).
+Status: approved on 2026-12-10 (see section 15).
 This is the English repo version of the specification. It is written neutrally as MCPortal's own design.
 
 ---
 
 ## 1. Goal and scope
 
-**What MCPortal is:** An MCP hub written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It is a sister project of **approk**: unlock approvals preferably go through approk, but MCPortal also works **standalone** (its own password page, admin CLI).
+**What MCPortal is:** An MCP hub written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It works together with **approk**, which then handles unlock approvals, but MCPortal also works **standalone** (its own password page, admin CLI).
 
 **Design principles:**
 - The meaning of the meta-tools is stable; wording and format are chosen for clarity. The design follows Go idioms.
@@ -15,7 +15,7 @@ This is the English repo version of the specification. It is written neutrally a
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
 - **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
-- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked as sister projects. Logo, colour and typeface ("MCP" highlighted, "ortal" styled like "appr") will be presented as 2–3 variants.
+- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked with approk. Logo, colour and typeface ("MCP" highlighted, "ortal" styled like "appr") will be presented as 2–3 variants.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
 
