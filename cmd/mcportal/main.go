@@ -28,6 +28,7 @@ commands:
   validate [--config FILE]  check the config and list warnings
   doctor                    check the installation (separation, permissions, runtimes, Docker, kernel)
   healthcheck               ask the running server for /livez (the image's health check)
+  parity --previous URL --next URL  compare the previous hub with MCPortal (migration)
   unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
   token create|list|rotate|revoke  manage the bots' tokens (see "mcportal token")
   audit [--limit N] [--bot BOT]  print the newest audit entries
@@ -50,6 +51,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return doctorCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "healthcheck":
 		return healthcheckCmd(ctx, stderr, getenv)
+	case "parity":
+		return parityCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "unlock":
 		return unlockCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "token":

@@ -1,0 +1,74 @@
+{
+  "mcpServers": {
+    "calendar": {
+      "description": "CalDAV calendars",
+      "command": "uvx",
+      "args": ["--from", "git+https://git.example.com/mcp/caldav-mcp@v1.4.2", "caldav-mcp"],
+      "env": {
+        "CALDAV_URL": "${PARITY_CALDAV_URL}",
+        "CALDAV_USERNAME": "${PARITY_CALDAV_USER}",
+        "CALDAV_PASSWORD": "${PARITY_CALDAV_PASSWORD}"
+      },
+      "unlock": {"tools": ["update_*", "delete_*", "move_event"]}
+    },
+    "mail-read": {
+      "description": "IMAP mailbox",
+      "command": "/opt/mcp/bin/imap-mcp",
+      "args": ["--account", "main"],
+      "env": {"IMAP_HOST": "imap.example.com", "IMAP_PASSWORD": "${PARITY_IMAP_PASSWORD}"},
+      "idleMinutes": 15,
+      "unlock": {"tools": ["delete_messages", "manage_mailbox"], "maxMinutes": 60}
+    },
+    "mail-send": {
+      "description": "SMTP",
+      "command": "node",
+      "args": ["/opt/mcp/smtp/dist/index.js"],
+      "env": {"SMTP_PASSWORD": "${PARITY_SMTP_PASSWORD}"},
+      "unlock": true
+    },
+    "time": {
+      "command": "uvx",
+      "args": ["--python", "3.13", "mcp-server-time==2026.12.5", "--local-timezone", "Europe/Berlin"]
+    },
+    "fetch": {
+      "description": "Fetch web pages",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"]
+    },
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2026.11.4", "/srv/files"],
+      "denyTools": ["write_*", "move_file"]
+    },
+    "notes": {
+      "command": "npx",
+      "args": ["-y", "notes-mcp@latest"],
+      "idleMinutes": 240
+    },
+    "code-host": {
+      "type": "http",
+      "url": "https://mcp.example.com/code/",
+      "headers": {"Authorization": "Bearer ${PARITY_CODE_TOKEN}"},
+      "allowTools": ["get_*", "list_*", "search_*"]
+    },
+    "browser": {
+      "description": "Browser automation",
+      "url": "http://browser:8931/mcp"
+    },
+    "search": {
+      "url": "https://search.example.com/mcp?key=${PARITY_SEARCH_KEY}"
+    },
+    "legacy": {
+      "command": "/opt/mcp/bin/legacy-mcp",
+      "keepAlive": true
+    },
+    "old-sse": {
+      "type": "sse",
+      "url": "https://sse.example.com/sse"
+    },
+    "typo-unlock": {
+      "command": "/opt/mcp/bin/admin-mcp",
+      "unlock": {"tool": ["*"]}
+    }
+  }
+}

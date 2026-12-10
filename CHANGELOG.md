@@ -17,4 +17,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approvals through approk: signed callbacks, the read-back of the run and polling; requests whose submission failed are submitted again.
 - The password page `/unlock` with Argon2id, optional TOTP, sessions with CSRF protection, a strict CSP and a link for the bots (`unlockUrl`).
 - `mcportal doctor` checks the separation of the stdio servers, the permissions of the data directory, the runtimes, the Docker socket proxy and the kernel hardening; `mcportal healthcheck` is the image's health check.
+- `mcportal parity` compares another hub with MCPortal through their meta-tools (arguments, servers and locks, tools, read calls) for the migration checklist in `docs/migration.md`.
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance.
