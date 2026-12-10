@@ -123,8 +123,9 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		if proc != nil {
 			// The child never became a session: the whole cleanup gets one
 			// grace period instead of one per stop step, so that a hung
-			// child cannot block the caller for long.
-			stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), c.opts.Grace)
+			// child cannot block the caller for long. A cancelled ctx (shutdown)
+			// still kills the process group at once.
+			stopCtx, cancelStop := context.WithTimeout(ctx, c.opts.Grace)
 			proc.stop(stopCtx, c.opts.Grace)
 			cancelStop()
 		}

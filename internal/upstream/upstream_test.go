@@ -565,3 +565,21 @@ func TestFailedHandshakeBoundsCleanupOfHungChild(t *testing.T) {
 		t.Errorf("Connect(hung) took %v, want at most handshake + grace (%v)", d, grace+200*time.Millisecond)
 	}
 }
+
+// A cancelled caller (shutdown) must not wait for the grace period of a child
+// that never completed its handshake: the process group is killed at once.
+func TestCancelledHandshakeKillsHungChildImmediately(t *testing.T) {
+	srv := &config.Server{Name: "hung", Kind: config.KindStdio, Command: "sh", Args: []string{"-c", `trap "" TERM; sleep 30`}}
+	const grace = 5 * time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	defer cancel()
+	start := time.Now()
+	_, err := NewConnector(Options{Lookup: testLookup, Grace: grace}).Connect(ctx, srv, time.Minute)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Connect(cancelled) error = %v, want Canceled", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Connect(cancelled) took %v, want a prompt return (grace is %v)", d, grace)
+	}
+}
