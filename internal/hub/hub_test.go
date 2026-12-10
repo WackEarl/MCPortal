@@ -330,24 +330,28 @@ func TestMapError(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	tests := []struct {
-		err  error
-		ctx  context.Context
-		want Code
+		err       error
+		cancelled bool // the request context is cancelled
+		want      Code
 	}{
-		{supervisor.ErrUnknownServer, ctx, CodeUnknownServer},
-		{supervisor.ErrConfig, ctx, CodeConfigError},
-		{supervisor.ErrWakeTimeout, ctx, CodeWakeTimeout},
-		{supervisor.ErrServerDown, ctx, CodeServerDown},
-		{supervisor.ErrStopped, ctx, CodeServerDown},
-		{fmt.Errorf("x: %w", supervisor.ErrCallInterrupted), ctx, CodeUpstreamError},
-		{upstream.ErrCallTimeout, ctx, CodeTimeout},
-		{fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32602, Message: "bad params"}), ctx, CodeUpstreamError},
-		{fmt.Errorf("%w: dial tcp 10.0.0.1:443", upstream.ErrTransport), ctx, CodeServerDown},
-		{context.Canceled, cancelled, CodeTimeout},
-		{errors.New("internal detail /secret/path"), ctx, CodeUpstreamError},
+		{supervisor.ErrUnknownServer, false, CodeUnknownServer},
+		{supervisor.ErrConfig, false, CodeConfigError},
+		{supervisor.ErrWakeTimeout, false, CodeWakeTimeout},
+		{supervisor.ErrServerDown, false, CodeServerDown},
+		{supervisor.ErrStopped, false, CodeServerDown},
+		{fmt.Errorf("x: %w", supervisor.ErrCallInterrupted), false, CodeUpstreamError},
+		{upstream.ErrCallTimeout, false, CodeTimeout},
+		{fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32602, Message: "bad params"}), false, CodeUpstreamError},
+		{fmt.Errorf("%w: dial tcp 10.0.0.1:443", upstream.ErrTransport), false, CodeServerDown},
+		{context.Canceled, true, CodeTimeout},
+		{errors.New("internal detail /secret/path"), false, CodeUpstreamError},
 	}
 	for _, tt := range tests {
-		got := mapError(tt.ctx, "srv", tt.err)
+		reqCtx := ctx
+		if tt.cancelled {
+			reqCtx = cancelled
+		}
+		got := mapError(reqCtx, "srv", tt.err)
 		if got.code != tt.want {
 			t.Errorf("mapError(%v) = %s, want %s", tt.err, got.code, tt.want)
 		}

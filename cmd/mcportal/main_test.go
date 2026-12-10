@@ -245,7 +245,8 @@ func TestServeRequiresAuthSwitch(t *testing.T) {
 }
 
 // TestShutdownWithRunningCall: SIGTERM while a call hangs must still end
-// with exit code 0 in under 15 s (no SIGKILL by the container runtime).
+// with exit code 0 in under 8 s (waitExit): docker stop sends SIGKILL after
+// 10 s, which ends the process with exit code 137.
 func TestShutdownWithRunningCall(t *testing.T) {
 	exe, args := fakemcp.StdioCommand()
 	cfgJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
@@ -267,7 +268,7 @@ func TestShutdownWithRunningCall(t *testing.T) {
 		_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "slow", "tool": "slow", "arguments": map[string]any{"ms": 120000}}})
 		callDone <- err
 	}()
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond) // the call is running in the child now
 	start := time.Now()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
