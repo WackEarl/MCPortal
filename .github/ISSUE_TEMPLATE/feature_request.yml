@@ -1,0 +1,29 @@
+name: Feature request
+description: An idea or an improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe the problem first; the solution can follow. MCPortal decides which bot may call which server, so features that change unlocks, grants or what a server can reach are discussed before they are built.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you want to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like MCPortal to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: textarea
+    id: risk
+    attributes:
+      label: Security impact
+      description: Could this let a bot call something without an unlock, widen what a grant covers, or expose data?

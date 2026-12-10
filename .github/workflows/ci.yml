@@ -82,24 +82,43 @@ jobs:
       - name: Container test
         run: contrib/container-test.sh mcportal:test
 
-  # Builds the multi-arch image without pushing it, like the release does.
-  # Version tags build and push it in release.yml.
+  # Builds the multi-arch image like the release does, pushes it to a throw-away
+  # registry on the runner (never to ghcr.io) and checks the pushed manifest:
+  # both linux/amd64 and linux/arm64 must be in it, and both images must start.
+  # Version tags build and push the real image in release.yml.
   image:
     needs: test
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/mcportal:ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: network=host # so that the builder can push to localhost:5000
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: false
+          push: true
+          tags: ${{ env.IMAGE }}
           build-args: VERSION=${{ github.ref_name }}
           cache-from: type=gha,scope=multiarch
           cache-to: type=gha,scope=multiarch,mode=max
+      - name: The manifest has both platforms
+        run: contrib/check-platforms.sh "$IMAGE"
+      - name: Both images start
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "$IMAGE" version
+          done
 
   # Checks the release configuration and builds the binaries and checksums
   # (without signing or publishing) on every pull request and push.

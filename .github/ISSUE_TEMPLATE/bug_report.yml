@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. If this is a security problem, **do not file it here**; see [SECURITY.md](https://github.com/WackEarl/MCPortal/blob/main/SECURITY.md).
+        Remove secrets, tokens and private hostnames from everything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: MCPortal version
+      description: Output of `mcportal version`, or the image tag.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run MCPortal?
+      options: [Container image, Binary, Built from source]
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Host, architecture and kernel
+      description: For example Debian 13, arm64, Linux 6.12.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Hub endpoint and meta-tools, stdio servers, HTTP servers, Container wake, Unlocks and grants, Password page, approk binding, Configuration, Container image, Documentation, Other]
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest `mcp.json` and call that shows the problem.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `mcportal doctor`
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines of the server log.
+      render: text

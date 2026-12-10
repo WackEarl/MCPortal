@@ -22,8 +22,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    groups:
-      images:
-        patterns: ["*"]
     commit-message:
-      prefix: deps
+      prefix: docker

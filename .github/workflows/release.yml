@@ -101,6 +101,16 @@ jobs:
           # No build cache: a signed release image must not depend on cache
           # entries that other workflow runs could have written.
           no-cache: true
+      - name: Check the platforms and start both images
+        # Nothing is signed or attested for an image that is incomplete or does
+        # not start. Running the arm64 image uses QEMU.
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          contrib/check-platforms.sh "${REGISTRY_IMAGE}@${DIGEST}"
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "${REGISTRY_IMAGE}@${DIGEST}" version
+          done
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image (keyless)
         env:
