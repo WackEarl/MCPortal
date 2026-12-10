@@ -194,7 +194,7 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	if known, _ := s.DeliveryKnown(ctx, "d1"); known {
 		t.Error("delivery older than 24 h not swept")
 	}
-	entries, err := s.ListAudit(ctx, 10)
+	entries, err := s.ListAudit(ctx, 10, "")
 	if err != nil || len(entries) < 4 {
 		t.Fatalf("ListAudit() = %d entries, %v", len(entries), err)
 	}
@@ -204,5 +204,46 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	}
 	if got := fmt.Sprint(events); got != "[denied request_created grant_revoked granted_via_cli]" {
 		t.Errorf("audit events (newest first) = %s", got)
+	}
+	if other, err := s.ListAudit(ctx, 10, "beta"); err != nil || len(other) != 0 {
+		t.Errorf("ListAudit(beta) = %v, %v, want none", other, err)
+	}
+}
+
+func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	for _, bot := range []string{"alpha", "beta"} {
+		if err := s.CreateClient(ctx, bot, "hash-"+bot, "mcp_"+bot, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.GrantWindow(ctx, "g-alpha", "alpha", "mail", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GrantWindow(ctx, "g-beta", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CreateRequest(ctx, newReq("r-alpha", "alpha", "files", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeClient(ctx, "alpha", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+		t.Error("revoked bot keeps its grant")
+	}
+	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail"); !ok {
+		t.Error("revoking alpha ended beta's grant")
+	}
+	if r, err := s.GetRequest(ctx, "r-alpha"); err != nil || r.State == StatePending {
+		t.Errorf("request of the revoked bot = %+v, %v; want it ended", r, err)
+	}
+	// A new bot of the same name must not inherit anything.
+	if err := s.CreateClient(ctx, "alpha", "hash-new", "mcp_new", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+		t.Error("re-created bot inherited a grant")
 	}
 }

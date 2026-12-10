@@ -164,6 +164,7 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	limit := fs.Int("limit", 50, "number of entries")
+	bot := fs.String("bot", "", "only entries of this bot")
 	if err := fs.Parse(args); err != nil || *limit < 1 {
 		return 2
 	}
@@ -173,7 +174,7 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return 1
 	}
 	defer env.db.Close()
-	entries, err := env.db.ListAudit(ctx, *limit)
+	entries, err := env.db.ListAudit(ctx, *limit, *bot)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

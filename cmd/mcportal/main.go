@@ -27,7 +27,8 @@ commands:
   serve                     run the hub
   validate [--config FILE]  check the config and list warnings
   unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
-  audit [--limit N]         print the newest audit entries
+  token create|list|rotate|revoke  manage the bots' tokens (see "mcportal token")
+  audit [--limit N] [--bot BOT]  print the newest audit entries
   version                   print the version
 `
 
@@ -43,6 +44,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return validate(ctx, args[1:], stdout, stderr, getenv)
 	case "unlock":
 		return unlockCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "token":
+		return tokenCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "audit":
 		return auditCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "version", "--version":

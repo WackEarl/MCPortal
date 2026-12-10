@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -99,8 +100,8 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(),
 		"MCPORTAL_TEST_AS_MAIN=1", "MCPORTAL_TEST_ARGS=serve",
-		"MCPORTAL_CONFIG="+cfgPath, "MCPORTAL_DATA="+filepath.Join(t.TempDir(), "data"),
-		"MCPORTAL_LISTEN=127.0.0.1:0", "MCPORTAL_INSECURE_NO_AUTH=1")
+		"MCPORTAL_CONFIG="+cfgPath, "MCPORTAL_DATA="+testData(t),
+		"MCPORTAL_LISTEN=127.0.0.1:0")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -121,8 +122,95 @@ func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, st
 	if addr == "" {
 		t.Fatal("serve did not log its address")
 	}
-	go func() { _, _ = io.Copy(io.Discard, stderrRest(sc)) }()
+	logs := &lockedBuffer{}
+	serveLogs.Store(t.Name(), logs)
+	go func() { _, _ = io.Copy(logs, stderrRest(sc)) }()
 	return cmd, "http://" + addr, sc
+}
+
+// testData returns the data directory of the test, created with the token
+// of bot "test-bot" (see botToken).
+func testData(t *testing.T) string {
+	t.Helper()
+	if dir, ok := dataDirs.Load(t.Name()); ok {
+		return dir.(string)
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	var out, errOut bytes.Buffer
+	if code := run(t.Context(), []string{"token", "create", "test-bot"}, &out, &errOut, func(k string) string {
+		return map[string]string{"MCPORTAL_DATA": dir}[k]
+	}); code != 0 {
+		t.Fatalf("token create = %d: %s", code, errOut.String())
+	}
+	dataDirs.Store(t.Name(), dir)
+	tokens.Store(t.Name(), strings.TrimSpace(out.String()))
+	return dir
+}
+
+var dataDirs, tokens, serveLogs sync.Map
+
+// lockedBuffer collects the log of a serve process (see waitLog).
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitLog waits up to 5 s for the serve log of the test to contain s.
+func waitLog(t *testing.T, s string) {
+	t.Helper()
+	v, ok := serveLogs.Load(t.Name())
+	if !ok {
+		t.Fatal("no serve process")
+	}
+	logs := v.(*lockedBuffer)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if strings.Contains(logs.String(), s) {
+			return
+		}
+	}
+	t.Fatalf("serve log lacks %q:\n%s", s, logs.String())
+}
+
+// botToken returns the token of "test-bot" for the test.
+func botToken(t *testing.T) string {
+	t.Helper()
+	testData(t)
+	tok, _ := tokens.Load(t.Name())
+	return tok.(string)
+}
+
+type bearer struct{ token string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// connectHub connects to /hub with the test bot's token.
+func connectHub(t *testing.T, base string) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: base + "/hub", MaxRetries: -1, HTTPClient: &http.Client{Transport: bearer{botToken(t)}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect to /hub: %v", err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
 }
 
 // stderrRest drains the remaining log lines so that the child never blocks
@@ -182,7 +270,7 @@ func TestServeRejectsInvalidConfig(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	getenv := func(k string) string {
-		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0", "MCPORTAL_INSECURE_NO_AUTH": "1"}[k]
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0"}[k]
 	}
 	if code := run(ctx, []string{"serve"}, io.Discard, &errOut, getenv); code != 1 {
 		t.Errorf("run(serve) with invalid config = %d, want 1; log: %s", code, errOut.String())
@@ -237,14 +325,82 @@ func TestShutdownServerCancelsRunningRequests(t *testing.T) {
 	}
 }
 
-func TestServeRequiresAuthSwitch(t *testing.T) {
-	cfg := writeConfig(t, `{"mcpServers": {}}`)
-	var errOut bytes.Buffer
-	getenv := func(k string) string {
-		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0"}[k]
+// TestHubRequiresBotToken: /hub refuses requests without a valid token,
+// /health shows details only with one, and the fail2ban line is logged.
+func TestHubRequiresBotToken(t *testing.T) {
+	_, base, _ := startServe(t, writeConfig(t, `{"mcpServers": {"a": {"command": "x"}}}`))
+	get := func(path, token string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
 	}
-	if code := run(t.Context(), []string{"serve"}, io.Discard, &errOut, getenv); code != 1 || !strings.Contains(errOut.String(), "MCPORTAL_INSECURE_NO_AUTH") {
-		t.Errorf("run(serve) without auth = %d, %q; want 1 and a hint", code, errOut.String())
+	if code, _ := get("/hub", ""); code != http.StatusUnauthorized {
+		t.Errorf("/hub without token = %d, want 401", code)
+	}
+	if code, _ := get("/hub", "mcp_"+strings.Repeat("x", 43)); code != http.StatusUnauthorized {
+		t.Errorf("/hub with a wrong token = %d, want 401", code)
+	}
+	if code, body := get("/health", ""); code != http.StatusOK || strings.Contains(body, "servers") {
+		t.Errorf("/health without token = %d %q", code, body)
+	}
+	if code, body := get("/health", botToken(t)); code != http.StatusOK || !strings.Contains(body, `"name":"a"`) || !strings.Contains(body, `"version"`) {
+		t.Errorf("/health with token = %d %q", code, body)
+	}
+	cs := connectHub(t, base)
+	if _, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_servers"}); err != nil {
+		t.Errorf("list_servers with token: %v", err)
+	}
+	waitLog(t, `"msg":"authentication failure from 127.0.0.1"`)
+}
+
+func TestTokenCLI(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "data")
+	getenv := func(k string) string { return map[string]string{"MCPORTAL_DATA": data}[k] }
+	cli := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(t.Context(), args, &out, &errOut, getenv)
+		return code, out.String(), errOut.String()
+	}
+	code, tok, _ := cli("token", "create", "alpha")
+	if code != 0 || !strings.HasPrefix(tok, "mcp_") || len(strings.TrimSpace(tok)) != 47 {
+		t.Fatalf("token create = %d, %q", code, tok)
+	}
+	if code, _, errOut := cli("token", "create", "alpha"); code != 1 || !strings.Contains(errOut, "rotate") {
+		t.Errorf("second create = %d, %q", code, errOut)
+	}
+	code, list, _ := cli("token", "list")
+	if code != 0 || !strings.Contains(list, "alpha") || !strings.Contains(list, tok[:12]) || strings.Contains(list, strings.TrimSpace(tok)) {
+		t.Errorf("token list = %q (must show the prefix only)", list)
+	}
+	if code, rotated, _ := cli("token", "rotate", "alpha"); code != 0 || rotated == tok {
+		t.Errorf("rotate = %d", code)
+	}
+	if code, _, _ := cli("token", "revoke", "alpha"); code != 0 {
+		t.Errorf("revoke = %d", code)
+	}
+	if code, list, _ := cli("token", "list"); code != 0 || !strings.Contains(list, "revoked") {
+		t.Errorf("list after revoke = %q", list)
+	}
+	if code, _, _ := cli("token", "revoke", "alpha"); code != 1 {
+		t.Errorf("second revoke = %d", code)
+	}
+	if code, out, _ := cli("audit", "--bot", "alpha"); code != 0 || !strings.Contains(out, "token_created") || !strings.Contains(out, "token_rotated") || !strings.Contains(out, "token_revoked") || strings.Contains(out, "mcp_") && strings.Contains(out, strings.TrimSpace(tok)) {
+		t.Errorf("audit --bot = %q", out)
+	}
+	for _, args := range [][]string{{"token"}, {"token", "create"}, {"token", "create", "Bad Name"}, {"token", "list", "x"}} {
+		if code, _, _ := cli(args...); code != 2 {
+			t.Errorf("%v = %d, want 2", args, code)
+		}
 	}
 }
 
@@ -257,12 +413,7 @@ func TestShutdownWithRunningCall(t *testing.T) {
 		"slow": map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv()},
 	}})
 	cmd, base, _ := startServe(t, writeConfig(t, string(cfgJSON)))
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/hub", MaxRetries: -1}, nil)
-	if err != nil {
-		t.Fatalf("connect to /hub: %v", err)
-	}
-	defer cs.Close()
+	cs := connectHub(t, base)
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "slow", "tool": "echo", "arguments": map[string]any{"text": "up"}}})
 	if err != nil || res.IsError {
 		t.Fatalf("call_tool(echo) = %v, %v", res, err)
@@ -358,12 +509,7 @@ func TestUnlockThroughApprok(t *testing.T) {
 		"MCPORTAL_APPROK_URL="+fake.URL, "MCPORTAL_APPROK_TOKEN="+approkfake.Token, "MCPORTAL_APPROK_CALLBACK_SECRET=whsec_cli")
 	fake.Callback, fake.Secret = base+"/approk/callback", "whsec_cli"
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/hub", MaxRetries: -1}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cs.Close()
+	cs := connectHub(t, base)
 	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "private-recipient"}}
 	callMail := func() *mcp.CallToolResult {
 		t.Helper()
@@ -386,7 +532,7 @@ func TestUnlockThroughApprok(t *testing.T) {
 		t.Fatalf("locked call = %s", data)
 	}
 	runs := fake.Runs()
-	if len(runs) != 1 || runs[0].Params["code"] != locked.Unlock.Code || runs[0].Params["bot"] != "anonymous" || runs[0].Params["minutes"] != "0" {
+	if len(runs) != 1 || runs[0].Params["code"] != locked.Unlock.Code || runs[0].Params["bot"] != "test-bot" || runs[0].Params["minutes"] != "0" {
 		t.Fatalf("approk runs = %+v", runs)
 	}
 	for _, b := range fake.Bodies() {

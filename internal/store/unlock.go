@@ -102,10 +102,14 @@ func (s *Store) audit(ctx context.Context, db execer, e AuditEntry) error {
 // Audit writes one audit entry. A zero At is the store's current time.
 func (s *Store) Audit(ctx context.Context, e AuditEntry) error { return s.audit(ctx, s.db, e) }
 
-// ListAudit returns the newest audit entries, newest first.
-func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT at, actor, event, bot, server, tool, request_id, detail
-		FROM audit ORDER BY id DESC LIMIT ?`, limit)
+// ListAudit returns the newest audit entries, newest first; only those of
+// bot if it is not empty.
+func (s *Store) ListAudit(ctx context.Context, limit int, bot string) ([]AuditEntry, error) {
+	q, args := `SELECT at, actor, event, bot, server, tool, request_id, detail FROM audit`, []any{}
+	if bot != "" {
+		q, args = q+` WHERE bot = ?`, append(args, bot)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list audit: %w", err)
 	}
