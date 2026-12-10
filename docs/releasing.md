@@ -37,6 +37,16 @@ gh attestation verify "mcportal-${TAG}-linux-amd64" --repo WackEarl/MCPortal
 
 ## Verify the image
 
+The image is a multi-platform index; check that both architectures are in it:
+
+```sh
+docker buildx imagetools inspect ghcr.io/wackearl/mcportal:1.0.0
+# or, with the script of this repository:
+contrib/check-platforms.sh ghcr.io/wackearl/mcportal:1.0.0
+```
+
+Then verify the signature and the attestations:
+
 ```sh
 IMAGE=ghcr.io/wackearl/mcportal:1.0.0
 cosign verify "$IMAGE" \
@@ -51,7 +61,8 @@ Use the image digest (`ghcr.io/wackearl/mcportal@sha256:…`) instead of a tag w
 
 ## For maintainers
 
-- Pull requests run `goreleaser check`, a snapshot build (no signing, no publishing), a multi-arch image build and the container test (`contrib/container-test.sh`), so a broken release or image shows up before a tag is pushed.
+- Pull requests run `goreleaser check`, a snapshot build (no signing, no publishing), the container test (`contrib/container-test.sh`) and a multi-arch image build. The multi-arch build is pushed to a throw-away registry on the runner (never to ghcr.io); `contrib/check-platforms.sh` then checks that its manifest has both `linux/amd64` and `linux/arm64`, and both images are started (arm64 under QEMU). A broken release or image shows up before a tag is pushed.
+- The release workflow runs the same two checks on the image it just pushed and only then signs and attests it.
 - Before tagging, move the entries under `[Unreleased]` in CHANGELOG.md into a section `## [x.y.z] - YYYY-MM-DD`.
 - The first image push creates the package on ghcr.io. Make it public once under the repository's package settings, so that `docker pull` works without a login.
 - Release candidates may be published for testing; a final release needs the maintainer's explicit go.

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README with screenshots, install and configuration guides; `examples/` with a Compose file and an `mcp.json`.
+- Dependencies updated (`golang-jwt/jwt` 5.4.0, `jsonschema-go` 0.4.4, `golang.org/x/net` 0.65.0, `golang.org/x/oauth2` 0.38.0 and others).
+
 ### Fixed
 
 - A connection that finished while MCPortal shut down was not always closed.
@@ -24,4 +29,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mcportal parity` compares another hub with MCPortal through their meta-tools (arguments, servers and locks, tools, read calls) for the migration checklist in `docs/migration.md`.
 - Container wake: HTTP servers with `wake` start their containers through a Docker socket proxy (`MCPORTAL_DOCKER_URL`) on the first call and stop them after idle; containers that already ran are never stopped.
 - The password page gets a new look with self-hosted fonts (Poppins for headings, DM Sans for text, JetBrains Mono for code) and a sun/moon theme toggle. The overview is shorter: open requests show code, bot, tool and time left; active unlocks show bot, server and time left; "Unlock in advance" is collapsed; recent activity lists the last 5 entries. The full audit log with all columns is on `/unlock/audit` (signed-in operators only, paged).
-- Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance.
+- Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
+- Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.

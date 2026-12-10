@@ -96,3 +96,81 @@ func TestLatestChangelogSectionHasNotes(t *testing.T) {
 	}
 	t.Skip("no released version yet")
 }
+
+func checkPlatforms(t *testing.T, index string, env ...string) (string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is not installed")
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "check-platforms.sh", "-")
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdin = strings.NewReader(index)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestCheckPlatforms(t *testing.T) {
+	entry := func(os, arch string) string {
+		return `{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:aa","size":1,"platform":{"os":"` + os + `","architecture":"` + arch + `"}}`
+	}
+	index := func(entries ...string) string {
+		return `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` + strings.Join(entries, ",") + `]}`
+	}
+	tests := []struct {
+		name    string
+		index   string
+		env     []string
+		wantErr string // empty: must pass
+	}{
+		{"both platforms", index(entry("linux", "amd64"), entry("linux", "arm64")), nil, ""},
+		{"attestation manifests are ignored", index(entry("linux", "amd64"), entry("linux", "arm64"), entry("unknown", "unknown")), nil, ""},
+		{"amd64 only", index(entry("linux", "amd64")), nil, "linux/arm64"},
+		{"arm64 only", index(entry("linux", "arm64")), nil, "linux/amd64"},
+		{"wrong os", index(entry("windows", "amd64"), entry("linux", "arm64")), nil, "linux/amd64"},
+		{"empty index", index(), nil, "linux/amd64"},
+		{"single-platform manifest, no index", `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}`, nil, "not an image index"},
+		{"not JSON", `nope`, nil, "not an image index"},
+		{"another platform list", index(entry("linux", "amd64")), []string{"PLATFORMS=linux/amd64"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := checkPlatforms(t, tt.index, tt.env...)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("check-platforms.sh failed: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("check-platforms.sh passed, want an error mentioning %q\n%s", tt.wantErr, out)
+			}
+			if !strings.Contains(out, tt.wantErr) {
+				t.Errorf("output = %q, want it to mention %q", out, tt.wantErr)
+			}
+		})
+	}
+}
+
+// The release builds both platforms and checks the pushed manifest before it
+// signs anything; the pull request build checks it too.
+func TestWorkflowsCheckPlatforms(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", ".github", "workflows", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	release, ci := read("release.yml"), read("ci.yml")
+	if !strings.Contains(release, "platforms: linux/amd64,linux/arm64") {
+		t.Error("release.yml does not build linux/amd64 and linux/arm64")
+	}
+	check, sign := strings.Index(release, "contrib/check-platforms.sh"), strings.Index(release, "cosign sign --yes")
+	if check < 0 || sign < 0 || check > sign {
+		t.Errorf("release.yml must run contrib/check-platforms.sh (at %d) before `cosign sign --yes` (at %d)", check, sign)
+	}
+	if !strings.Contains(ci, "contrib/check-platforms.sh") {
+		t.Error("ci.yml does not check the platforms of the multi-arch image build")
+	}
+}

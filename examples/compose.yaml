@@ -1,0 +1,32 @@
+# Quick start: see "Container" in README.md. Setup and permissions: docs/deployment.md.
+services:
+  mcportal:
+    image: ghcr.io/wackearl/mcportal:${MCPORTAL_VERSION:?set MCPORTAL_VERSION to a release tag, for example 1.0.0-rc1}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # a reverse proxy with HTTPS goes in front
+    environment:
+      MCPORTAL_PUBLIC_URL: http://localhost:8080
+      MCPORTAL_SECRET_KEY_FILE: /run/secrets/mcportal_secret_key
+    secrets:
+      - mcportal_secret_key
+    volumes:
+      - ./mcp.json:/config/mcp.json:ro   # must be readable for others (0644)
+      - mcportal-data:/data              # database, private to MCPortal
+      - mcportal-cache:/cache            # home and package caches of the stdio servers
+      - mcportal-files:/files            # data of the "files" example server (read-only tools here)
+    # MCPortal starts as root so that it can run the stdio servers under their
+    # own UID; it needs only these capabilities.
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mcportal-data:
+  mcportal-cache:
+  mcportal-files:
+
+secrets:
+  mcportal_secret_key:
+    file: ./secret_key   # openssl rand -hex 32 > secret_key
