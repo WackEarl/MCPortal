@@ -1,0 +1,263 @@
+// Package upstream connects to MCP servers: stdio children (own process
+// group, restricted environment, optional separate UID/GID) and Streamable
+// HTTP servers with fixed headers.
+package upstream
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/config"
+)
+
+// Errors returned by Session methods.
+var (
+	// ErrCallTimeout: no result and no progress within the idle timeout.
+	ErrCallTimeout = errors.New("call timed out")
+	// ErrTransport: the connection failed; the session is unusable.
+	ErrTransport = errors.New("transport failure")
+	// ErrProtocol: the upstream answered with a JSON-RPC error; the session
+	// is still usable.
+	ErrProtocol = errors.New("upstream protocol error")
+)
+
+// codeRejectedByTransport is the JSON-RPC code the SDK uses when the
+// transport could not deliver a request.
+const codeRejectedByTransport = -32005
+
+// Options configure connections.
+type Options struct {
+	Logger *slog.Logger
+	Clock  clock.Clock
+	// Version is announced as client version.
+	Version string
+	// ChildUID/ChildGID: run stdio children under these ids (both or none).
+	ChildUID, ChildGID *uint32
+	// Lookup reads MCPortal's own environment for the variables passed to
+	// children (PATH, HOME, ...). Defaults to os.LookupEnv.
+	Lookup config.LookupFunc
+	// Grace is how long a stdio child may take to exit after its stdin was
+	// closed, and again after SIGTERM, before it is killed. Default 5 s.
+	Grace time.Duration
+}
+
+func (o *Options) defaults() {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if o.Grace <= 0 {
+		o.Grace = 5 * time.Second
+	}
+}
+
+// Session is an established connection to one upstream server. Its methods
+// are safe for concurrent use.
+type Session struct {
+	cs       *mcp.ClientSession
+	clock    clock.Clock
+	progress *progressRouter
+	proc     *process // nil for HTTP
+	done     chan struct{}
+	closing  sync.Once
+	closeErr error
+}
+
+// Connector creates sessions.
+type Connector struct {
+	opts Options
+}
+
+// NewConnector returns a Connector.
+func NewConnector(opts Options) *Connector {
+	opts.defaults()
+	return &Connector{opts: opts}
+}
+
+// Connect starts or connects to srv and performs the MCP handshake within
+// the handshake budget. For stdio servers ctx is also the lifetime of the
+// child process: when it is cancelled, the child's process group is
+// terminated.
+func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake time.Duration) (*Session, error) {
+	progress := &progressRouter{handlers: map[string]func(){}}
+	client := mcp.NewClient(&mcp.Implementation{Name: "mcportal", Version: c.opts.Version}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			progress.touch(req.Params.ProgressToken)
+		},
+	})
+	var (
+		transport mcp.Transport
+		proc      *process
+		err       error
+	)
+	switch srv.Kind {
+	case config.KindStdio:
+		proc, transport, err = startProcess(ctx, srv, c.opts)
+		if err != nil {
+			return nil, err
+		}
+	case config.KindHTTP:
+		transport = httpTransport(srv)
+	default:
+		return nil, fmt.Errorf("unsupported server kind %q", srv.Kind)
+	}
+	hctx, cancel := context.WithTimeout(ctx, handshake)
+	defer cancel()
+	cs, err := client.Connect(hctx, transport, nil)
+	if err != nil {
+		if proc != nil {
+			proc.stop(ctx, c.opts.Grace)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if hctx.Err() != nil {
+			return nil, fmt.Errorf("handshake: %w", context.DeadlineExceeded)
+		}
+		return nil, fmt.Errorf("%w: handshake failed", ErrTransport)
+	}
+	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, proc: proc, done: make(chan struct{})}
+	// Ends when the session ends: on Close, on a broken connection or when
+	// the child exits.
+	go func() {
+		_ = cs.Wait() // the reason is irrelevant; Done reports the end
+		close(s.done)
+	}()
+	return s, nil
+}
+
+// Done is closed when the session has ended (closed, connection lost or
+// child exited).
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Stderr returns the last lines the child wrote to stderr (stdio only).
+func (s *Session) Stderr() string {
+	if s.proc == nil {
+		return ""
+	}
+	return s.proc.stderr.String()
+}
+
+// Tools lists all tools, following pagination.
+func (s *Session) Tools(ctx context.Context) ([]*mcp.Tool, error) {
+	var out []*mcp.Tool
+	for t, err := range s.cs.Tools(ctx, nil) {
+		if err != nil {
+			return nil, classify(ctx, err)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// Ping checks the connection with a round trip: "ping" on older protocol
+// versions, "server/discover" from 2026-07-28 on (which removed ping).
+func (s *Session) Ping(ctx context.Context) error {
+	err := s.cs.Ping(ctx, nil)
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Code == jsonrpc.CodeMethodNotFound {
+		_, err = s.cs.Discover(ctx, nil)
+	}
+	if err != nil {
+		return classify(ctx, err)
+	}
+	return nil
+}
+
+// Call calls a tool. The call is aborted with ErrCallTimeout when neither a
+// result nor a progress notification arrives within idle.
+func (s *Session) Call(ctx context.Context, name string, args any, idle time.Duration) (*mcp.CallToolResult, error) {
+	token := s.progress.newToken()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := s.clock.AfterFunc(idle, func() { cancel(ErrCallTimeout) })
+	defer timer.Stop()
+	s.progress.register(token, func() { timer.Reset(idle) })
+	defer s.progress.unregister(token)
+
+	params := &mcp.CallToolParams{Name: name, Arguments: args}
+	params.SetProgressToken(token)
+	res, err := s.cs.CallTool(ctx, params)
+	if err != nil {
+		if errors.Is(context.Cause(ctx), ErrCallTimeout) {
+			return nil, ErrCallTimeout
+		}
+		return nil, classify(ctx, err)
+	}
+	return res, nil
+}
+
+// Close ends the session. A stdio child gets its stdin closed, then SIGTERM
+// to its process group, then SIGKILL, each after the grace period. Close
+// returns early when ctx is done, after killing the process group.
+func (s *Session) Close(ctx context.Context) error {
+	s.closing.Do(func() {
+		s.closeErr = s.cs.Close()
+		if s.proc != nil {
+			s.proc.stop(ctx, s.proc.grace)
+		}
+	})
+	return s.closeErr
+}
+
+// classify maps SDK errors to ErrProtocol or ErrTransport. Context errors of
+// the caller are returned unchanged.
+func classify(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// -32005 is the SDK's "rejected by transport": the request never
+	// reached the server.
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Code != codeRejectedByTransport {
+		return fmt.Errorf("%w: %w", ErrProtocol, err)
+	}
+	return fmt.Errorf("%w: %w", ErrTransport, err)
+}
+
+// progressRouter maps progress tokens of running calls to their timeout
+// reset functions.
+type progressRouter struct {
+	mu       sync.Mutex
+	handlers map[string]func()
+	next     atomic.Uint64
+}
+
+func (p *progressRouter) newToken() string {
+	return "mcportal-" + strconv.FormatUint(p.next.Add(1), 10)
+}
+
+func (p *progressRouter) register(token string, f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.handlers[token] = f
+}
+
+func (p *progressRouter) unregister(token string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.handlers, token)
+}
+
+func (p *progressRouter) touch(token any) {
+	key, ok := token.(string)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	f := p.handlers[key]
+	p.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}

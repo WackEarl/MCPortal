@@ -1,0 +1,441 @@
+// Package supervisor manages the lifecycle of the upstream servers: one
+// actor goroutine per server serialises all state transitions (wake, sleep,
+// idle, ping, backoff, reload, shutdown) while calls run in parallel on the
+// held session.
+package supervisor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/upstream"
+)
+
+// Status is the public state of a server. The words are part of the
+// public behaviour.
+type Status string
+
+// Server states.
+const (
+	StatusStarting    Status = "starting"
+	StatusUp          Status = "up"
+	StatusDown        Status = "down"
+	StatusSleeping    Status = "sleeping"
+	StatusStopped     Status = "stopped"
+	StatusConfigError Status = "config_error"
+)
+
+// Errors returned by the supervisor.
+var (
+	ErrUnknownServer = errors.New("unknown server")
+	ErrServerDown    = errors.New("server is down")
+	ErrWakeTimeout   = errors.New("server did not start in time")
+	ErrConfig        = errors.New("server has a config error")
+	ErrAlwaysRunning = errors.New("server is always running")
+	ErrStopped       = errors.New("supervisor stopped")
+	// ErrCallInterrupted: the connection failed after the call was sent and
+	// the tool is not read-only, so it was not retried.
+	ErrCallInterrupted = errors.New("connection failed during the call")
+)
+
+// Conn is an upstream session. Close must be idempotent; Done is closed
+// when the session ended for any reason.
+type Conn interface {
+	Tools(ctx context.Context) ([]*mcp.Tool, error)
+	Call(ctx context.Context, name string, args any, idle time.Duration) (*mcp.CallToolResult, error)
+	Ping(ctx context.Context) error
+	Done() <-chan struct{}
+	Close(ctx context.Context) error
+}
+
+// Connector opens sessions. For stdio servers ctx is the lifetime of the
+// child process.
+type Connector interface {
+	Connect(ctx context.Context, srv *config.Server, handshake time.Duration) (Conn, error)
+}
+
+// ConnectFunc adapts a function to Connector.
+type ConnectFunc func(ctx context.Context, srv *config.Server, handshake time.Duration) (Conn, error)
+
+// Connect calls f.
+func (f ConnectFunc) Connect(ctx context.Context, srv *config.Server, handshake time.Duration) (Conn, error) {
+	return f(ctx, srv, handshake)
+}
+
+// Upstream adapts an *upstream.Connector.
+func Upstream(c *upstream.Connector) Connector {
+	return ConnectFunc(func(ctx context.Context, srv *config.Server, handshake time.Duration) (Conn, error) {
+		s, err := c.Connect(ctx, srv, handshake)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	})
+}
+
+// SnapshotStore persists tool snapshots.
+type SnapshotStore interface {
+	SaveSnapshot(ctx context.Context, snap store.Snapshot) error
+	LoadSnapshot(ctx context.Context, server, startHash string) (store.Snapshot, error)
+}
+
+// Options configure the supervisor. Zero durations use the defaults from
+// the specification.
+type Options struct {
+	Connector Connector
+	Store     SnapshotStore
+	Clock     clock.Clock
+	Logger    *slog.Logger
+
+	DefaultIdle      time.Duration // 60 min
+	WakeTimeout      time.Duration // 120 s, stdio start budget
+	ReconnectTimeout time.Duration // 10 s, HTTP connect budget
+	PingInterval     time.Duration // 60 s, HTTP only
+	CallTimeout      time.Duration // 5 min, reset by progress
+	DrainTimeout     time.Duration // 30 s for running calls on sleep
+	CloseTimeout     time.Duration // 20 s for closing a session
+	BackoffMin       time.Duration // 1 s
+	BackoffMax       time.Duration // 30 s
+	StableAfter      time.Duration // 60 s up resets the backoff
+	// Jitter scales a backoff delay. Default: a random factor in [0.8, 1.2).
+	Jitter func(time.Duration) time.Duration
+}
+
+func (o *Options) defaults() {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.DefaultIdle, 60*time.Minute)
+	def(&o.WakeTimeout, 120*time.Second)
+	def(&o.ReconnectTimeout, 10*time.Second)
+	def(&o.PingInterval, 60*time.Second)
+	def(&o.CallTimeout, 5*time.Minute)
+	def(&o.DrainTimeout, 30*time.Second)
+	def(&o.CloseTimeout, 20*time.Second)
+	def(&o.BackoffMin, time.Second)
+	def(&o.BackoffMax, 30*time.Second)
+	def(&o.StableAfter, 60*time.Second)
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Jitter == nil {
+		o.Jitter = func(d time.Duration) time.Duration {
+			return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // jitter, not security
+		}
+	}
+}
+
+// Supervisor owns all server actors. Create it with New and run it with
+// Run; the query and call methods are safe for concurrent use.
+type Supervisor struct {
+	opts Options
+
+	mu      sync.RWMutex
+	servers map[string]*server
+
+	reloads chan reloadRequest
+	ready   chan struct{} // closed once Run has created the actors
+	readyMu sync.Once
+}
+
+// New returns a supervisor.
+func New(opts Options) *Supervisor {
+	opts.defaults()
+	return &Supervisor{
+		opts:    opts,
+		servers: map[string]*server{},
+		reloads: make(chan reloadRequest),
+		ready:   make(chan struct{}),
+	}
+}
+
+type reloadRequest struct {
+	cfg  *config.Config
+	done chan []config.Change
+}
+
+// Run starts one actor per server of cfg and serves reloads until ctx is
+// done. Then it stops all servers (children get SIGTERM, then SIGKILL) and
+// returns once every actor has ended. ctx is the supervisor context: every
+// server runtime context derives from it.
+func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
+	var wg sync.WaitGroup
+	for _, name := range cfg.Names() {
+		sv.add(ctx, &wg, cfg.Servers[name])
+	}
+	sv.readyMu.Do(func() { close(sv.ready) })
+	current := cfg
+	for {
+		select {
+		case <-ctx.Done():
+			sv.mu.RLock()
+			for _, s := range sv.servers {
+				s.cancel()
+			}
+			sv.mu.RUnlock()
+			wg.Wait()
+			return nil
+		case req := <-sv.reloads:
+			changes := config.Diff(current, req.cfg)
+			sv.apply(ctx, &wg, req.cfg, changes)
+			current = req.cfg
+			req.done <- changes
+		}
+	}
+}
+
+// Reload applies a new config: removed servers stop, new ones start,
+// changed start parameters restart a server, other changes apply in place.
+// It returns the applied changes.
+func (sv *Supervisor) Reload(ctx context.Context, cfg *config.Config) ([]config.Change, error) {
+	req := reloadRequest{cfg: cfg, done: make(chan []config.Change, 1)}
+	select {
+	case sv.reloads <- req:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case changes := <-req.done:
+		return changes, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// WaitReady blocks until Run has created the actors.
+func (sv *Supervisor) WaitReady(ctx context.Context) error {
+	select {
+	case <-sv.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, changes []config.Change) {
+	log := sv.opts.Logger
+	for _, ch := range changes {
+		log.Info("config change", "server", ch.Name, "change", string(ch.Kind), "fields", ch.Fields)
+		switch ch.Kind {
+		case config.Added:
+			sv.add(ctx, wg, cfg.Servers[ch.Name])
+		case config.Removed:
+			sv.mu.Lock()
+			s := sv.servers[ch.Name]
+			delete(sv.servers, ch.Name)
+			sv.mu.Unlock()
+			if s != nil {
+				s.cancel()
+				<-s.done
+			}
+		case config.Restart, config.Update:
+			sv.mu.RLock()
+			s := sv.servers[ch.Name]
+			sv.mu.RUnlock()
+			if s != nil {
+				if err := s.send(ctx, reloadCmd{cfg: cfg.Servers[ch.Name], restart: ch.Kind == config.Restart}); err != nil {
+					log.Warn("config change not applied", "server", ch.Name, "error", err.Error())
+				}
+			}
+		}
+	}
+}
+
+func (sv *Supervisor) add(ctx context.Context, wg *sync.WaitGroup, cfg *config.Server) {
+	rctx, cancel := context.WithCancel(ctx)
+	s := &server{
+		name:   cfg.Name,
+		cmds:   make(chan any),
+		done:   make(chan struct{}),
+		cancel: cancel,
+		cfg:    cfg,
+		status: StatusSleeping,
+	}
+	if cfg.Error != "" {
+		s.status = StatusConfigError
+	}
+	sv.mu.Lock()
+	sv.servers[cfg.Name] = s
+	sv.mu.Unlock()
+	a := newActor(sv, s)
+	// Loaded before the actor runs, so that list_servers knows the tools
+	// of sleeping servers right after start.
+	a.loadSnapshot(rctx)
+	// The actor ends when its runtime context is cancelled (removal or
+	// supervisor shutdown); Run waits for it.
+	wg.Go(func() { a.run(rctx) })
+}
+
+func (sv *Supervisor) lookup(name string) (*server, error) {
+	sv.mu.RLock()
+	defer sv.mu.RUnlock()
+	s, ok := sv.servers[name]
+	if !ok {
+		return nil, ErrUnknownServer
+	}
+	return s, nil
+}
+
+// Info describes a server.
+type Info struct {
+	Name   string
+	Config *config.Server
+	Status Status
+	// Tools is the last known tool list (live or from the snapshot);
+	// ToolsKnown is false if there is none yet.
+	Tools      []*mcp.Tool
+	ToolsKnown bool
+}
+
+// List returns all servers sorted by name.
+func (sv *Supervisor) List() []Info {
+	sv.mu.RLock()
+	servers := make([]*server, 0, len(sv.servers))
+	for _, s := range sv.servers {
+		servers = append(servers, s)
+	}
+	sv.mu.RUnlock()
+	out := make([]Info, 0, len(servers))
+	for _, s := range servers {
+		out = append(out, s.info())
+	}
+	slices.SortFunc(out, func(a, b Info) int {
+		switch {
+		case a.Name < b.Name:
+			return -1
+		case a.Name > b.Name:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// Info returns one server.
+func (sv *Supervisor) Info(name string) (Info, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return Info{}, err
+	}
+	return s.info(), nil
+}
+
+// Tools returns the tool list of a server. Known lists (live or snapshot)
+// are returned without waking; otherwise the server is woken and the call
+// blocks until it is up.
+func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	if info := s.info(); info.ToolsKnown {
+		return info.Tools, nil
+	}
+	r, err := s.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.release(r.lease, false)
+	return r.tools, nil
+}
+
+// Prewarm starts a sleeping stdio server in the background without
+// waiting. It is a no-op for running servers.
+func (sv *Supervisor) Prewarm(ctx context.Context, name string) error {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return err
+	}
+	return s.send(ctx, prewarmCmd{})
+}
+
+// Wake starts an on-demand server and blocks until it is up.
+// Always-connected HTTP servers return ErrAlwaysRunning.
+func (sv *Supervisor) Wake(ctx context.Context, name string) error {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return err
+	}
+	if s.info().Config.Kind == config.KindHTTP {
+		return ErrAlwaysRunning
+	}
+	r, err := s.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	s.release(r.lease, false)
+	return nil
+}
+
+// Sleep stops a server now. Running calls get DrainTimeout to finish. The
+// next call starts (or reconnects) it again.
+func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return err
+	}
+	reply := make(chan error, 1)
+	if err := s.send(ctx, sleepCmd{reply: reply}); err != nil {
+		return err
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return ErrStopped
+	}
+}
+
+// Call calls a tool, waking or reconnecting the server first. If the
+// connection fails after the call was sent, the call is repeated once only
+// for tools with readOnlyHint; otherwise ErrCallInterrupted is returned and
+// the server reconnects in the background.
+func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 0; ; attempt++ {
+		r, err := s.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.conn.Call(ctx, tool, args, sv.opts.CallTimeout)
+		failed := errors.Is(err, upstream.ErrTransport)
+		s.release(r.lease, failed)
+		if !failed {
+			return res, err
+		}
+		if attempt == 0 && readOnly(r.tools, tool) {
+			continue
+		}
+		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
+	}
+}
+
+func readOnly(tools []*mcp.Tool, name string) bool {
+	for _, t := range tools {
+		if t.Name == name {
+			return t.Annotations != nil && t.Annotations.ReadOnlyHint
+		}
+	}
+	return false
+}
