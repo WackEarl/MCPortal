@@ -147,6 +147,18 @@ func (a *Authenticator) trusted(addr netip.Addr) bool {
 	return false
 }
 
+// throttleKey is the address failures are counted for: IPv6 clients count
+// per /64, because one host usually owns a whole /64 and could otherwise
+// use a fresh address for every attempt.
+func throttleKey(addr netip.Addr) netip.Addr {
+	if addr.Is6() && !addr.Is4In6() {
+		if p, err := addr.Prefix(64); err == nil {
+			return p.Addr()
+		}
+	}
+	return addr
+}
+
 // blocked reports whether addr has too many recent failures.
 func (a *Authenticator) blocked(addr netip.Addr) bool {
 	a.mu.Lock()
@@ -174,7 +186,7 @@ func (a *Authenticator) recentFailures(addr netip.Addr) []time.Time {
 // maxTrackedAddrs bounds the failure table against address floods.
 const maxTrackedAddrs = 10000
 
-func (a *Authenticator) fail(addr netip.Addr) {
+func (a *Authenticator) fail(addr, ip netip.Addr) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.failures) >= maxTrackedAddrs {
@@ -187,20 +199,21 @@ func (a *Authenticator) fail(addr netip.Addr) {
 	}
 	// The fixed message format is for fail2ban; addr is a parsed netip.Addr,
 	// so it cannot carry control characters.
-	a.log.Warn("authentication failure from "+addr.String(), "ip", addr.String()) //nolint:gosec // G706: parsed IP address, see above
+	a.log.Warn("authentication failure from "+ip.String(), "ip", ip.String()) //nolint:gosec // G706: parsed IP address, see above
 }
 
 // Authenticate checks the Bearer token of r and returns the bot name.
 // Failed attempts count against the client address.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (string, error) {
-	addr := a.ClientIP(r)
+	ip := a.ClientIP(r)
+	addr := throttleKey(ip)
 	if a.blocked(addr) {
 		return "", errTooManyFailures
 	}
 	bot, err := a.check(ctx, r.Header.Get("Authorization"))
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
-			a.fail(addr)
+			a.fail(addr, ip)
 		}
 		return "", err
 	}

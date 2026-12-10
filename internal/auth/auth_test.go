@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -321,5 +322,23 @@ func TestStoreFailureIs503AndNoFailedAttempt(t *testing.T) {
 		if rec := e.do(t, h, "Bearer "+e.token, "192.0.2.1:1"); rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("status with a failing store = %d, want 503", rec.Code)
 		}
+	}
+}
+
+func TestIPv6FailuresAreThrottledPerNetwork(t *testing.T) {
+	e := newEnv(t, Options{})
+	h := e.a.Middleware(echoBot)
+	// One host with a /64 can use any address in it: all count together.
+	for i := range 10 {
+		remote := fmt.Sprintf("[2001:db8:1:2::%x]:1234", i+1)
+		if rec := e.do(t, h, "Bearer nope", remote); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, rec.Code)
+		}
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:2:ffff::99]:1234"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("fresh address in the same /64: %d, want 429", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:3::1]:1234"); rec.Code != http.StatusOK {
+		t.Errorf("other /64: %d, want 200", rec.Code)
 	}
 }

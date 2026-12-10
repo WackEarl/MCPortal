@@ -74,10 +74,38 @@ func (s *Store) RotateClient(ctx context.Context, name, tokenHash, prefix, actor
 }
 
 // RevokeClient disables a bot; its token stops working at once. The
-// record stays for the audit.
+// record stays for the audit. The bot's unlock grants end and its pending
+// unlock requests expire with it, so that a bot created later under the
+// same name inherits nothing.
 func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
-	return s.updateClient(ctx, name, actor, "token_revoked", "",
-		`UPDATE clients SET disabled = 1 WHERE name = ? AND disabled = 0`, name)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("token_revoked: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE clients SET disabled = 1 WHERE name = ? AND disabled = 0`, name)
+	if err != nil {
+		return fmt.Errorf("token_revoked: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrNotFound
+	}
+	now := ms(s.clock.Now())
+	grants, err := tx.ExecContext(ctx, `DELETE FROM grants WHERE bot = ?`, name)
+	if err != nil {
+		return fmt.Errorf("token_revoked: end grants: %w", err)
+	}
+	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, now, name)
+	if err != nil {
+		return fmt.Errorf("token_revoked: end requests: %w", err)
+	}
+	g, _ := grants.RowsAffected()
+	r, _ := requests.RowsAffected()
+	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "token_revoked", Bot: name,
+		Detail: fmt.Sprintf("grants=%d requests=%d", g, r)}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) updateClient(ctx context.Context, name, actor, event, detail, q string, args ...any) error {
