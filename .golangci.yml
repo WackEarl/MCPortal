@@ -1,0 +1,85 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - errcheck
+    - errorlint
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - intrange
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - revive
+    - sloglint
+    - staticcheck
+    - thelper
+    - unused
+    - usestdlibvars
+    - usetesting
+  settings:
+    errcheck:
+      exclude-functions:
+        # Cleanup that cannot be handled in a useful way: a failed Rollback
+        # after an error or after Commit, a failed Close of a reader.
+        - (*database/sql.Tx).Rollback
+        - (*database/sql.Rows).Close
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: increment-decrement
+        - name: var-naming
+        - name: var-declaration
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: redefines-builtin-id
+    gosec:
+      excludes:
+        # Paths come from the operator's configuration, never from request
+        # data.
+        - G304
+        # Duplicate of errcheck, which is configured separately above.
+        - G104
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests spawn helper processes, write fixtures and use plain HTTP
+      # test servers; none of that is a security boundary.
+      - path: _test\.go
+        linters: [gosec, noctx]
+      # Setup calls in tests may ignore errors: a broken fixture makes the
+      # assertions fail anyway.
+      - path: _test\.go
+        linters: [errcheck, bodyclose]

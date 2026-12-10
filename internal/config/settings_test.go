@@ -1,0 +1,56 @@
+package config
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func getenv(m map[string]string) GetenvFunc { return func(k string) string { return m[k] } }
+
+func TestLoadSettingsDefaults(t *testing.T) {
+	s, err := LoadSettings(getenv(nil))
+	if err != nil {
+		t.Fatalf("LoadSettings() error = %v", err)
+	}
+	if s.ConfigPath != "/config/mcp.json" || s.Listen != ":8080" || s.IdleMinutes != 60 || s.MaxBodyMB != 64 || s.LogLevel != slog.LevelInfo {
+		t.Errorf("LoadSettings() = %+v, want defaults", s)
+	}
+	if s.ChildUID != nil || s.InsecureNoAuth {
+		t.Errorf("LoadSettings() = %+v, want no child uid and auth required", s)
+	}
+}
+
+func TestLoadSettingsValuesAndFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "listen")
+	if err := os.WriteFile(f, []byte(":9090\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(getenv(map[string]string{
+		"MCPORTAL_LISTEN_FILE": f, "MCPORTAL_IDLE_MINUTES": "5",
+		"MCPORTAL_CHILD_UID": "1000", "MCPORTAL_CHILD_GID": "100", "MCPORTAL_LOG_LEVEL": "debug",
+		"MCPORTAL_INSECURE_NO_AUTH": "1",
+	}))
+	if err != nil {
+		t.Fatalf("LoadSettings() error = %v", err)
+	}
+	if s.Listen != ":9090" || s.IdleMinutes != 5 || *s.ChildUID != 1000 || *s.ChildGID != 100 || s.LogLevel != slog.LevelDebug || !s.InsecureNoAuth {
+		t.Errorf("LoadSettings() = %+v, want values from env and file", s)
+	}
+}
+
+func TestLoadSettingsErrors(t *testing.T) {
+	for _, m := range []map[string]string{
+		{"MCPORTAL_IDLE_MINUTES": "0"},
+		{"MCPORTAL_MAX_BODY_MB": "x"},
+		{"MCPORTAL_CHILD_UID": "1000"},
+		{"MCPORTAL_CHILD_UID": "-1", "MCPORTAL_CHILD_GID": "1"},
+		{"MCPORTAL_LOG_LEVEL": "loud"},
+		{"MCPORTAL_LISTEN_FILE": "/nonexistent/file"},
+	} {
+		if _, err := LoadSettings(getenv(m)); err == nil {
+			t.Errorf("LoadSettings(%v) error = nil, want error", m)
+		}
+	}
+}

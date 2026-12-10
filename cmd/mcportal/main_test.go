@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestMain lets the test binary act as the mcportal binary, so that serve
+// can be tested as a real process with real signals.
+func TestMain(m *testing.M) {
+	if os.Getenv("MCPORTAL_TEST_AS_MAIN") == "1" {
+		os.Args = append([]string{"mcportal"}, strings.Fields(os.Getenv("MCPORTAL_TEST_ARGS"))...)
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestVersionAndUsage(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run(t.Context(), []string{"version"}, &out, &errOut, os.Getenv); code != 0 || !strings.HasPrefix(out.String(), "mcportal ") {
+		t.Errorf("run(version) = %d, %q", code, out.String())
+	}
+	if code := run(t.Context(), nil, &out, &errOut, os.Getenv); code != 2 {
+		t.Errorf("run() = %d, want 2", code)
+	}
+	if code := run(t.Context(), []string{"bogus"}, &out, &errOut, os.Getenv); code != 2 {
+		t.Errorf("run(bogus) = %d, want 2", code)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	t.Setenv("MCPORTAL_TEST_SECRET", "very-secret-value")
+	path := writeConfig(t, `{"mcpServers": {
+		"good": {"command": "npx", "args": ["-y", "pkg@latest"], "env": {"K": "${MCPORTAL_TEST_SECRET}"}},
+		"bad": {"command": "x", "unlock": {"tool": "*"}}
+	}}`)
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"validate", "--config", path}, &out, &errOut, os.Getenv)
+	if code != 1 {
+		t.Errorf("run(validate) = %d, want 1 (one server has a config error)", code)
+	}
+	got := out.String()
+	for _, want := range []string{"error   bad: unlock:", "ok      good (stdio)", `warning server "good": package is not pinned`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("validate output %q does not contain %q", got, want)
+		}
+	}
+	if strings.Contains(got, "very-secret-value") {
+		t.Error("validate output contains a resolved secret")
+	}
+	if code := run(t.Context(), []string{"validate", "--config", filepath.Join(t.TempDir(), "none.json")}, &out, &errOut, os.Getenv); code != 1 {
+		t.Errorf("run(validate missing file) = %d, want 1", code)
+	}
+	good := writeConfig(t, `{"mcpServers": {"a": {"command": "x"}}}`)
+	t.Setenv("MCPORTAL_CONFIG", good)
+	if code := run(t.Context(), []string{"validate"}, &out, &errOut, os.Getenv); code != 0 {
+		t.Errorf("run(validate) with MCPORTAL_CONFIG = %d, want 0", code)
+	}
+}
+
+// startServe starts the test binary as "mcportal serve" and returns the
+// process, its base URL and a scanner over its JSON log.
+func startServe(t *testing.T, cfgPath string, extraEnv ...string) (*exec.Cmd, string, *bufio.Scanner) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(),
+		"MCPORTAL_TEST_AS_MAIN=1", "MCPORTAL_TEST_ARGS=serve",
+		"MCPORTAL_CONFIG="+cfgPath, "MCPORTAL_DATA="+filepath.Join(t.TempDir(), "data"),
+		"MCPORTAL_LISTEN=127.0.0.1:0", "MCPORTAL_INSECURE_NO_AUTH=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	sc := bufio.NewScanner(stderr)
+	addr := ""
+	for addr == "" && sc.Scan() {
+		var rec map[string]any
+		if json.Unmarshal(sc.Bytes(), &rec) == nil && rec["msg"] == "listening" {
+			addr, _ = rec["addr"].(string)
+		}
+	}
+	if addr == "" {
+		t.Fatal("serve did not log its address")
+	}
+	go func() { _, _ = io.Copy(io.Discard, stderrRest(sc)) }()
+	return cmd, "http://" + addr, sc
+}
+
+// stderrRest drains the remaining log lines so that the child never blocks
+// on a full pipe.
+func stderrRest(sc *bufio.Scanner) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		for sc.Scan() {
+			fmt.Fprintln(pw, sc.Text())
+		}
+		pw.Close()
+	}()
+	return pr
+}
+
+func TestServeLivezAndShutdownExitZero(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {"a": {"command": "x"}}}`)
+	cmd, base, _ := startServe(t, cfg)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/livez", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /livez error = %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
+		t.Errorf("GET /livez = %d %q, want 200 ok", resp.StatusCode, body)
+	}
+	start := time.Now()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitExit(t, cmd, start)
+}
+
+func waitExit(t *testing.T, cmd *exec.Cmd, start time.Time) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("serve exited with %v, want exit code 0", err)
+		}
+		if d := time.Since(start); d > 15*time.Second {
+			t.Errorf("shutdown took %v, want < 15s", d)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("serve did not exit within 20s after SIGTERM")
+	}
+}
+
+func TestServeRejectsInvalidConfig(t *testing.T) {
+	cfg := writeConfig(t, `{`)
+	var errOut bytes.Buffer
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": t.TempDir(), "MCPORTAL_LISTEN": "127.0.0.1:0", "MCPORTAL_INSECURE_NO_AUTH": "1"}[k]
+	}
+	if code := run(ctx, []string{"serve"}, io.Discard, &errOut, getenv); code != 1 {
+		t.Errorf("run(serve) with invalid config = %d, want 1; log: %s", code, errOut.String())
+	}
+}

@@ -6,7 +6,17 @@ Sister project of [approk](https://github.com/WackEarl/approk): the two compleme
 
 ## Status
 
-**Design phase, not usable yet.** No code has been written so far. The design is described in [docs/SPEC.md](docs/SPEC.md).
+**Work in progress, not usable yet.** The design is described in [docs/SPEC.md](docs/SPEC.md); the work packages are implemented one by one.
+
+## Development
+
+Requires the Go version from `go.mod`.
+
+```sh
+go test -race -count=1 ./...
+golangci-lint run ./...
+go run ./cmd/mcportal validate --config mcp.json
+```
 
 ## License
 

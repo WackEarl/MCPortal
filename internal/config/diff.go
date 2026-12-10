@@ -1,0 +1,87 @@
+package config
+
+import (
+	"maps"
+	"slices"
+)
+
+// ChangeKind describes what a reload does with one server.
+type ChangeKind string
+
+// Change kinds.
+const (
+	Added   ChangeKind = "added"
+	Removed ChangeKind = "removed"
+	// Restart: start parameters changed; the server is restarted.
+	Restart ChangeKind = "restart"
+	// Update: only settings that take effect without a restart changed.
+	Update ChangeKind = "update"
+)
+
+// Change is the reload decision for one server. Fields lists the changed
+// field names (never values).
+type Change struct {
+	Name   string
+	Kind   ChangeKind
+	Fields []string
+}
+
+// Diff compares two configs per server. Unchanged servers are omitted. The
+// result is sorted by name.
+func Diff(oldCfg, newCfg *Config) []Change {
+	var out []Change
+	names := map[string]bool{}
+	for n := range oldCfg.Servers {
+		names[n] = true
+	}
+	for n := range newCfg.Servers {
+		names[n] = true
+	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		o, okOld := oldCfg.Servers[n]
+		c, okNew := newCfg.Servers[n]
+		switch {
+		case !okOld:
+			out = append(out, Change{Name: n, Kind: Added})
+		case !okNew:
+			out = append(out, Change{Name: n, Kind: Removed})
+		default:
+			if ch, changed := diffServer(o, c); changed {
+				out = append(out, ch)
+			}
+		}
+	}
+	return out
+}
+
+func diffServer(o, c *Server) (Change, bool) {
+	ch := Change{Name: c.Name, Kind: Update}
+	add := func(field string, changed bool) {
+		if changed {
+			ch.Fields = append(ch.Fields, field)
+		}
+	}
+	add("type", o.Kind != c.Kind)
+	add("command", o.Command != c.Command)
+	add("args", !slices.Equal(o.Args, c.Args))
+	add("env", !maps.Equal(o.Env, c.Env))
+	add("url", o.URL != c.URL)
+	add("headers", !maps.Equal(o.Headers, c.Headers))
+	add("error", o.Error != c.Error)
+	if len(ch.Fields) > 0 {
+		ch.Kind = Restart
+	}
+	add("allowTools", !slices.Equal(o.AllowTools, c.AllowTools))
+	add("denyTools", !slices.Equal(o.DenyTools, c.DenyTools))
+	add("unlock", !unlockEqual(o.Unlock, c.Unlock))
+	add("idleMinutes", o.IdleMinutes != c.IdleMinutes)
+	add("description", o.Description != c.Description)
+	return ch, len(ch.Fields) > 0
+}
+
+func unlockEqual(a, b *Unlock) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.MaxMinutes == b.MaxMinutes && slices.Equal(a.Tools, b.Tools)
+}
