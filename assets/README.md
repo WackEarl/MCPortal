@@ -30,7 +30,7 @@ Contrast against the GitHub backgrounds `#ffffff` (light) and `#0d1117` (dark):
 
 All text in these files is converted to vector paths; no font files are embedded or distributed.
 
-- **Poppins Medium** for "MCP": Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins), [SIL Open Font License 1.1](https://openfontlicense.org).
+- **Poppins SemiBold** for "MCP": Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins), [SIL Open Font License 1.1](https://openfontlicense.org).
 - **Inter Medium** for the tagline: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter), [SIL Open Font License 1.1](https://openfontlicense.org).
 - "ortal" is a custom geometric lettering derived from the approk "appr" letterforms.
 
