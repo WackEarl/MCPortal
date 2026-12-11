@@ -132,8 +132,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		log.Info("signed events enabled", "receivers", receiverNames(cfg.Events))
 	}
 	db.SetGrantObserver(pe.onGrant)
-	if settings.ChildUID == nil && os.Geteuid() == 0 {
-		log.Warn("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants")
+	if w := childSeparationWarning(settings.ChildUID == nil, os.Geteuid()); w != "" {
+		log.Warn(w)
 	}
 	// A nil *dockerctl.Client must not become a non-nil interface.
 	var containers supervisor.Containers
@@ -471,4 +471,18 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 	for _, w := range cfg.Warnings {
 		log.Warn("config warning", "warning", w)
 	}
+}
+
+// childSeparationWarning is the warning logged at startup when stdio servers
+// are not separated from MCPortal by their own UID, or "" when they are.
+// Without MCPORTAL_CHILD_UID they run as MCPortal's own user and can read and
+// change its data and grants, whether MCPortal runs as root or not.
+func childSeparationWarning(noChildUID bool, euid int) string {
+	if !noChildUID {
+		return ""
+	}
+	if euid == 0 {
+		return "MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants"
+	}
+	return fmt.Sprintf("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as MCPortal's own UID %d and can read and change its data and grants", euid)
 }

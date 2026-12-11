@@ -110,6 +110,12 @@ type Canceler interface {
 // client. It is permanent; MCPortal stops trying and says so once.
 var ErrCancelForbidden = errors.New("approval client may not cancel runs")
 
+// ErrCancelUnauthorized means the approval service did not accept the
+// client's credentials (HTTP 401: wrong, revoked or expired token). Unlike a
+// missing right it is not permanent, so MCPortal keeps trying within the
+// retry window.
+var ErrCancelUnauthorized = errors.New("approval service rejected the client credentials")
+
 // Limits returns the current unlock settings of a server: whether it is
 // locked and its maxMinutes.
 type Limits func(server string) (maxMinutes int, locked bool)
@@ -174,6 +180,8 @@ type Service struct {
 	log  *slog.Logger
 	// cancelWarned limits the "no right to cancel" warning to one.
 	cancelWarned atomic.Bool
+	// authWarned limits the "credentials rejected" warning to one.
+	authWarned atomic.Bool
 }
 
 // New returns a Service.
@@ -552,6 +560,11 @@ func (s *Service) cancelEnded(ctx context.Context) {
 			}
 		case ctx.Err() != nil:
 			return
+		case errors.Is(err, ErrCancelUnauthorized) && s.opts.Clock.Now().Sub(r.DecidedAt) <= s.opts.CancelRetry:
+			if !s.authWarned.Swap(true) {
+				s.log.Warn("the approval service rejected MCPortal's credentials (401) when cancelling a run; check the approk token; will retry", "request", r.ID, "error", err.Error())
+			}
+			continue
 		case s.opts.Clock.Now().Sub(r.DecidedAt) > s.opts.CancelRetry:
 			s.log.Warn("giving up cancelling the approval run", "request", r.ID, "error", err.Error())
 		default:

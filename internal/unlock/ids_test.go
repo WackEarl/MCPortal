@@ -61,11 +61,15 @@ func TestArgHashCanonical(t *testing.T) {
 
 func TestArgHashRefusesAmbiguousArguments(t *testing.T) {
 	for name, raw := range map[string]string{
-		"repeated key":        `{"a":1,"a":2}`,
-		"repeated nested key": `{"x":{"a":1,"a":1}}`,
-		"invalid UTF-8":       "{\"a\":\"\xc3\x28\"}",
-		"lone surrogate":      `{"a":"\ud83d"}`,
-		"lone low surrogate":  `{"a":"\ude00"}`,
+		"repeated key":                 `{"a":1,"a":2}`,
+		"repeated nested key":          `{"x":{"a":1,"a":1}}`,
+		"invalid UTF-8":                "{\"a\":\"\xc3\x28\"}",
+		"lone surrogate":               `{"a":"\ud83d"}`,
+		"lone low surrogate":           `{"a":"\ude00"}`,
+		"keys differ in case":          `{"path":"/a","Path":"/b"}`,
+		"keys differ in case, nested":  `{"x":{"k":1,"K":2}}`,
+		"keys differ in case, list":    `{"a":[{"id":1,"ID":2}]}`,
+		"keys differ in case, unicode": `{"ä":1,"Ä":2}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ArgHash(json.RawMessage(raw))
@@ -110,4 +114,13 @@ func FuzzCanonical(f *testing.F) {
 			t.Errorf("Canonical(%q) = %q, then %q, %v", in, c1, c2, err)
 		}
 	})
+}
+
+// Keys that only look alike but are different letters stay accepted.
+func TestCanonicalKeepsDistinctKeys(t *testing.T) {
+	for _, raw := range []string{`{"a":1,"b":2}`, `{"path":1,"paths":2}`, `{"a":{"k":1},"b":{"K":2}}`, `{"a":[{"k":1},{"K":2}]}`} {
+		if _, err := Canonical(json.RawMessage(raw)); err != nil {
+			t.Errorf("Canonical(%s) = %v", raw, err)
+		}
+	}
 }

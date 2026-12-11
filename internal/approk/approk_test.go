@@ -772,3 +772,24 @@ func fieldValues(header, key string) []string {
 	}
 	return out
 }
+
+// A 401 means approk did not accept the token. It must not be reported as a
+// missing cancel right, which is a 403.
+func TestCancelWithRejectedTokenIsNotForbidden(t *testing.T) {
+	e := newEnv(t)
+	bad, err := approk.New(approk.Options{BaseURL: e.fake.URL, Token: "wrong-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := e.request(t)
+	err = bad.Cancel(t.Context(), unlock.RunRef{ID: r.RunID})
+	if !errors.Is(err, approk.ErrCancelUnauthorized) {
+		t.Errorf("Cancel(rejected token) = %v, want ErrCancelUnauthorized", err)
+	}
+	if errors.Is(err, approk.ErrCancelForbidden) {
+		t.Errorf("Cancel(rejected token) = %v, must not be ErrCancelForbidden", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("Cancel(rejected token) = %v, want the status in the message", err)
+	}
+}

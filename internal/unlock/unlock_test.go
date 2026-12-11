@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -696,4 +697,34 @@ func TestEndedRequestsWithoutCancelSupport(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.tickOnce(t)
+}
+
+// Rejected credentials (401) are not a missing right: the log must say so,
+// and the cancel is retried, so that it goes through once the token is fixed.
+func TestCancelWithRejectedCredentialsIsRetried(t *testing.T) {
+	var buf bytes.Buffer
+	e := newEnv(t, true)
+	e.svc.log = slog.New(slog.NewTextHandler(&buf, nil))
+	e.appr.setCancelErr(fmt.Errorf("%w: HTTP 401", ErrCancelUnauthorized))
+	r := e.pendingRun(t, "alpha")
+	if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 2 {
+		t.Errorf("cancel attempts = %d, want a retry on the next tick", len(got))
+	}
+	if strings.Contains(buf.String(), "no right to cancel") {
+		t.Errorf("a rejected token was reported as a missing right:\n%s", buf.String())
+	}
+	if n := strings.Count(buf.String(), "rejected MCPortal's credentials"); n != 1 {
+		t.Errorf("credential warnings = %d, want 1:\n%s", n, buf.String())
+	}
+	e.appr.setCancelErr(nil)
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 3 {
+		t.Errorf("cancel attempts = %d, want 3: done after the first success", len(got))
+	}
 }

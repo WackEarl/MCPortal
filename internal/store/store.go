@@ -71,6 +71,9 @@ func Open(ctx context.Context, dir string, clk clock.Clock) (*Store, error) {
 	return s, nil
 }
 
+// ErrNewerSchema means the database was written by a newer MCPortal.
+var ErrNewerSchema = errors.New("database schema is newer than this MCPortal")
+
 // Ping checks that the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
@@ -120,6 +123,19 @@ func (s *Store) migrate(ctx context.Context) error {
 	migs, err := loadMigrations()
 	if err != nil {
 		return fmt.Errorf("load migrations: %w", err)
+	}
+	// A database written by a newer MCPortal may have a schema this version
+	// does not understand. Refuse it instead of running on it.
+	newest := 0
+	if len(migs) > 0 {
+		newest = migs[len(migs)-1].version
+	}
+	var found sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&found); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if int(found.Int64) > newest {
+		return fmt.Errorf("%w: the database has schema version %d, this MCPortal knows up to %d; use a newer MCPortal", ErrNewerSchema, found.Int64, newest)
 	}
 	for _, m := range migs {
 		if err := s.apply(ctx, m); err != nil {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -172,4 +173,64 @@ func TestUpgradeKeepsOpenRequestsCancelable(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != "r-pending" || got[0].RunID != "run-pending" {
 		t.Errorf("ListCancelable() after the open request expired = %+v, %v, want only r-pending with its run", got, err)
 	}
+}
+
+// A database written by a newer MCPortal (a schema version this build does
+// not know) is refused, and nothing in it is changed.
+func TestNewerSchemaIsRefused(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	dir := filepath.Join(t.TempDir(), "data")
+	migs, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := migs[len(migs)-1].version
+	oldDatabase(t, dir, latest, now)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, latest+1, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(t.Context(), dir, clock.NewFake(now))
+	if err == nil {
+		s.Close()
+		t.Fatal("Open(database with a newer schema) = nil error, want a refusal")
+	}
+	if !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("Open(database with a newer schema) error = %v, want ErrNewerSchema", err)
+	}
+	if !strings.Contains(err.Error(), strconv.Itoa(latest+1)) {
+		t.Errorf("error %q does not name the schema version found", err)
+	}
+
+	db, err = sql.Open("sqlite", "file:"+filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != latest+1 {
+		t.Errorf("schema_migrations has %d rows, want %d: the refused database was changed", n, latest+1)
+	}
+}
+
+// The current schema itself still opens.
+func TestCurrentSchemaOpens(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	s, err := Open(t.Context(), dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(t.Context(), dir, nil); err != nil {
+		t.Fatalf("reopening the current schema: %v", err)
+	}
+	s.Close()
 }

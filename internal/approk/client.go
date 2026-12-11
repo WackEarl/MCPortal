@@ -37,6 +37,8 @@ var (
 	// with `approk client add ... --cancel`; MCPortal works without it, but
 	// an operator can then approve a request that MCPortal has already ended.
 	ErrCancelForbidden = unlock.ErrCancelForbidden
+	// ErrCancelUnauthorized: approk rejected the client token (HTTP 401).
+	ErrCancelUnauthorized = unlock.ErrCancelUnauthorized
 )
 
 // The parameter patterns of the unlock action (see docs/approk.md).
@@ -155,15 +157,20 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 // Cancel asks approk to cancel the run (POST /api/v1/runs/{id}/cancel,
 // permission "cancel" for own runs). A run that is already over or gone is
 // not an error: the goal, no open run, is reached. A client without the
-// right gets ErrCancelForbidden, and an approk that does not know the route
+// right gets ErrCancelForbidden, a rejected token (401) gets
+// ErrCancelUnauthorized, and an approk that does not know the route
 // answers 404 and counts as "nothing to cancel".
 func (c *Client) Cancel(ctx context.Context, run unlock.RunRef) error {
 	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(run.ID)+"/cancel", nil, &struct{}{})
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, errStatus(http.StatusForbidden)), errors.Is(err, errStatus(http.StatusUnauthorized)):
+	case errors.Is(err, errStatus(http.StatusForbidden)):
 		return ErrCancelForbidden
+	case errors.Is(err, errStatus(http.StatusUnauthorized)):
+		// approk did not accept the token at all (wrong, revoked or expired).
+		// That is not a missing right and may be fixed, so it is retried.
+		return fmt.Errorf("%w: approk rejected the client token (HTTP 401)", ErrCancelUnauthorized)
 	case errors.Is(err, errStatus(http.StatusNotFound)), errors.Is(err, errStatus(http.StatusConflict)):
 		return nil
 	}

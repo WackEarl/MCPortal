@@ -818,15 +818,17 @@ func TestCallToolForwardsCanonicalArguments(t *testing.T) {
 
 func TestCallToolRefusesAmbiguousArguments(t *testing.T) {
 	for name, raw := range map[string]string{
-		"repeated key":           `{"path":"/etc/shadow","path":"/tmp/x"}`,
-		"repeated nested key":    `{"a":{"k":1,"k":2}}`,
-		"repeated key in list":   `{"a":[{"k":1,"k":2}]}`,
-		"invalid UTF-8":          "{\"a\":\"\xff\"}",
-		"lone high surrogate":    `{"a":"\ud800"}`,
-		"lone low surrogate":     `{"a":"\udc00x"}`,
-		"high then non-low":      `{"a":"\ud800\u0041"}`,
-		"surrogate in a key":     `{"\ud800":1}`,
-		"repeated key by escape": `{"a":1,"\u0061":2}`,
+		"repeated key":                `{"path":"/etc/shadow","path":"/tmp/x"}`,
+		"repeated nested key":         `{"a":{"k":1,"k":2}}`,
+		"repeated key in list":        `{"a":[{"k":1,"k":2}]}`,
+		"invalid UTF-8":               "{\"a\":\"\xff\"}",
+		"lone high surrogate":         `{"a":"\ud800"}`,
+		"lone low surrogate":          `{"a":"\udc00x"}`,
+		"high then non-low":           `{"a":"\ud800\u0041"}`,
+		"surrogate in a key":          `{"\ud800":1}`,
+		"repeated key by escape":      `{"a":1,"\u0061":2}`,
+		"keys differ in case":         `{"path":"/a","Path":"/b"}`,
+		"keys differ in case, nested": `{"a":{"k":1,"K":2}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, nil)

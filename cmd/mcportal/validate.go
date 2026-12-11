@@ -19,12 +19,12 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	settings, err := config.LoadSettings(getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, "settings:", err)
+		return 2
+	}
 	if *path == "" {
-		settings, err := config.LoadSettings(getenv)
-		if err != nil {
-			fmt.Fprintln(stderr, "settings:", err)
-			return 2
-		}
 		*path = settings.ConfigPath
 	}
 	cfg, err := config.Load(ctx, *path, os.LookupEnv)
@@ -33,10 +33,16 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		return 1
 	}
 	code := 0
+	missing := missingProxies(cfg, settings)
 	for _, name := range cfg.Names() {
 		s := cfg.Servers[name]
 		if s.Error != "" {
 			fmt.Fprintf(stdout, "error   %s: %s\n", name, s.Error)
+			code = 1
+			continue
+		}
+		if why, ok := missing[name]; ok {
+			fmt.Fprintf(stdout, "error   %s (%s): %s\n", name, s.Kind, why)
 			code = 1
 			continue
 		}
@@ -47,4 +53,22 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	}
 	fmt.Fprintf(stdout, "%d servers, %d warnings\n", len(cfg.Servers), len(cfg.Warnings))
 	return code
+}
+
+// missingProxies names the servers that cannot work because the Docker
+// socket proxy they need is not configured: a server of type docker needs
+// MCPORTAL_DOCKER_SANDBOX_URL, a server with "wake" needs
+// MCPORTAL_DOCKER_URL. Calls to them fail with config_error.
+func missingProxies(cfg *config.Config, settings *config.Settings) map[string]string {
+	out := map[string]string{}
+	for name, s := range cfg.Servers {
+		switch {
+		case s.Error != "":
+		case s.Kind == config.KindDocker && settings.DockerSandboxURL == "":
+			out[name] = "MCPORTAL_DOCKER_SANDBOX_URL is not set; calls to it fail with config_error"
+		case s.Wake != nil && settings.DockerURL == "":
+			out[name] = "server has \"wake\" but MCPORTAL_DOCKER_URL is not set; calls to it fail with config_error"
+		}
+	}
+	return out
 }
