@@ -1,0 +1,7 @@
+# Coverage badge for the README. CI writes it to the orphan branch `badges`,
+# so main gets no bot commits.
+coverage:
+  paths:
+    - coverage.out
+  badge:
+    path: coverage.svg
