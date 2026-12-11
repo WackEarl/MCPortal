@@ -516,3 +516,33 @@ func TestCancelAnswers(t *testing.T) {
 		t.Errorf("Cancel(approk down) = %v, want ErrUnavailable", err)
 	}
 }
+
+// ValidServerName must agree with the pattern of approk's unlock action.
+func TestValidServerName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"a", true},
+		{"a-b_1", true},
+		{"0server", true},
+		{strings.Repeat("a", 64), true},
+		{"", false},
+		{"Mail", false},
+		{"-a", false},
+		{"_a", false},
+		{strings.Repeat("a", 65), false},
+		{"mail server", false},
+		{"mail.server", false},
+		{"mail/../x", false},
+		{"mäil", false},
+		{"日本", false},
+		{"a\n", false}, // $ must not match before a trailing newline
+		{"a\x00", false},
+	}
+	for _, tt := range tests {
+		if got := approk.ValidServerName(tt.name); got != tt.want {
+			t.Errorf("ValidServerName(%q) = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
