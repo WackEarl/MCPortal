@@ -106,3 +106,52 @@ func TestLoadSettingsSandboxURL(t *testing.T) {
 		t.Errorf("default sandbox URL = %q, %v; want empty", s.DockerSandboxURL, err)
 	}
 }
+
+func TestLoadSettingsMetrics(t *testing.T) {
+	s, err := LoadSettings(getenv(nil))
+	if err != nil || s.MetricsEnabled() {
+		t.Fatalf("defaults: %+v, %v; metrics must be off", s, err)
+	}
+	valid := []map[string]string{
+		{"MCPORTAL_METRICS_TOKEN": "0123456789abcdef"},
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:9100"},
+		{"MCPORTAL_METRICS_LISTEN": ":9100", "MCPORTAL_METRICS_TOKEN": "0123456789abcdef"},
+		{"MCPORTAL_METRICS_LISTEN": "[::1]:9100"},
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:8080", "MCPORTAL_LISTEN": "10.0.0.5:8080"}, // another interface
+	}
+	for _, m := range valid {
+		s, err := LoadSettings(getenv(m))
+		if err != nil || !s.MetricsEnabled() {
+			t.Errorf("LoadSettings(%v) = %+v, %v; want metrics on", m, s, err)
+		}
+	}
+	invalid := []map[string]string{
+		{"MCPORTAL_METRICS_TOKEN": "short"},
+		{"MCPORTAL_METRICS_TOKEN": "0123456789abcde f"},
+		{"MCPORTAL_METRICS_TOKEN": "0123456789abcdé"},
+		{"MCPORTAL_METRICS_LISTEN": "9100"},
+		{"MCPORTAL_METRICS_LISTEN": "localhost"},
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:0"},
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:99999"},
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:http"},
+		{"MCPORTAL_METRICS_LISTEN": ":8080"},                                               // the default main address
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:8080"},                                      // inside the wildcard of :8080
+		{"MCPORTAL_METRICS_LISTEN": "127.0.0.1:9000", "MCPORTAL_LISTEN": "127.0.0.1:9000"}, // same
+	}
+	for _, m := range invalid {
+		if s, err := LoadSettings(getenv(m)); err == nil {
+			t.Errorf("LoadSettings(%v) = %+v, want an error", m, s)
+		}
+	}
+}
+
+func TestMetricsTokenFromFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(f, []byte("0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_METRICS_TOKEN_FILE": f}))
+	if err != nil || s.MetricsToken != "0123456789abcdef" {
+		t.Errorf("LoadSettings() = %+v, %v; want the token from the file", s, err)
+	}
+}

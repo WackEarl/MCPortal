@@ -142,12 +142,30 @@ A stdio server of `"type": "docker"` runs in a locked-down container instead of 
 - Docker access is its **own** socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix:///path`), never the one for container wake. It must be allowed to create, attach to, start, stop and delete containers and to pull images. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy): `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` and, if MCPortal should pull the image itself, `IMAGES=1`. Otherwise pull the digest on the host once.
 - **A proxy that can create containers is root on the host.** The stdio servers run next to MCPortal in the same network namespace, so they could reach a proxy on a TCP port as well. Prefer a `unix://` socket with mode `0600` owned by root (the servers run under another UID, see [Users and permissions](#users-and-permissions)); `mcportal doctor` checks the socket and warns about a proxy reached over the network. Do not run untrusted stdio servers on an instance whose sandbox proxy they can reach.
 
+## Metrics
+
+`/metrics` (Prometheus text format) is off until you set one of:
+
+- `MCPORTAL_METRICS_TOKEN` (at least 16 characters, for example `openssl rand -hex 32`): serves `/metrics` on the main address; scrapers must send `Authorization: Bearer <token>`.
+- `MCPORTAL_METRICS_LISTEN` (for example `127.0.0.1:9100` or `:9100`): serves `/metrics` only on that address and nothing else, and no longer on the main one. Use it to keep metrics off the address your reverse proxy publishes; add the token as well if the address is reachable by more than the scraper.
+
+```yaml
+scrape_configs:
+  - job_name: mcportal
+    authorization:
+      credentials_file: /etc/prometheus/mcportal-token
+    static_configs:
+      - targets: ["mcportal:8080"]
+```
+
+The metrics are `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`. They never contain tokens, bot names, arguments or results, and what a bot invents (server or tool names that do not exist) is counted as `unknown`.
+
 ## Checks
 
 - `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
-- `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`.
+- `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` are open, like approk's.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 
 ## Behind a reverse proxy
 
-Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez` and `/health` are for monitoring.
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.

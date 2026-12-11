@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -46,7 +48,20 @@ type Settings struct {
 	// separate instance from DockerURL. http://, https:// or
 	// unix:///absolute/path.
 	DockerSandboxURL string
+	// MetricsToken (MCPORTAL_METRICS_TOKEN) turns on GET /metrics and is the
+	// Bearer token that scrapers must send. MetricsListen
+	// (MCPORTAL_METRICS_LISTEN, host:port) serves /metrics on a separate
+	// address instead of the main one; the token is then optional. With
+	// neither there is no /metrics.
+	MetricsToken  string
+	MetricsListen string
 }
+
+// MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
+const MinMetricsTokenLength = 16
+
+// MetricsEnabled reports whether /metrics is served at all.
+func (s *Settings) MetricsEnabled() bool { return s.MetricsToken != "" || s.MetricsListen != "" }
 
 // GetenvFunc reads one environment variable.
 type GetenvFunc func(string) string
@@ -124,6 +139,8 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.DockerURL, "MCPORTAL_DOCKER_URL", "")
 	str(&s.DockerSandboxURL, "MCPORTAL_DOCKER_SANDBOX_URL", "")
 	str(&s.SecretKey, "MCPORTAL_SECRET_KEY", "")
+	str(&s.MetricsToken, "MCPORTAL_METRICS_TOKEN", "")
+	str(&s.MetricsListen, "MCPORTAL_METRICS_LISTEN", "")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
@@ -157,8 +174,48 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 			return nil, errors.New("MCPORTAL_DOCKER_SANDBOX_URL must not be the same proxy as MCPORTAL_DOCKER_URL: the sandbox proxy may create containers, the wake proxy must not")
 		}
 	}
+	if err := checkMetrics(s); err != nil {
+		return nil, err
+	}
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}
 	return s, nil
+}
+
+// checkMetrics validates the metrics settings.
+func checkMetrics(s *Settings) error {
+	if t := s.MetricsToken; t != "" {
+		if len(t) < MinMetricsTokenLength {
+			return fmt.Errorf("MCPORTAL_METRICS_TOKEN must have at least %d characters (for example openssl rand -hex 32)", MinMetricsTokenLength)
+		}
+		for i := range len(t) {
+			if t[i] <= ' ' || t[i] > '~' {
+				return errors.New("MCPORTAL_METRICS_TOKEN must only contain printable ASCII characters without spaces")
+			}
+		}
+	}
+	if s.MetricsListen == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(s.MetricsListen)
+	if err != nil {
+		return errors.New("MCPORTAL_METRICS_LISTEN must be host:port, for example 127.0.0.1:9100 or :9100")
+	}
+	if n, convErr := strconv.ParseUint(port, 10, 16); convErr != nil || n == 0 {
+		return errors.New("MCPORTAL_METRICS_LISTEN needs a port between 1 and 65535")
+	}
+	mainHost, mainPort, err := net.SplitHostPort(s.Listen)
+	if err == nil && mainPort == port && (mainHost == host || isWildcard(mainHost) || isWildcard(host)) {
+		return errors.New("MCPORTAL_METRICS_LISTEN must not use the address of MCPORTAL_LISTEN: the metrics are meant for a separate address")
+	}
+	return nil
+}
+
+func isWildcard(host string) bool {
+	if host == "" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsUnspecified()
 }

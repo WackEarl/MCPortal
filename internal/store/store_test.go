@@ -111,3 +111,21 @@ func TestMigrationsUseInjectedClock(t *testing.T) {
 		t.Errorf("applied_at = %v, want the injected clock's %v", time.Unix(applied, 0).UTC(), at)
 	}
 }
+
+func TestPing(t *testing.T) {
+	s, _ := openTest(t)
+	if err := s.Ping(t.Context()); err != nil {
+		t.Errorf("Ping() error = %v", err)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.Ping(cancelled); err == nil {
+		t.Error("Ping(cancelled ctx) error = nil, want error")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ping(t.Context()); err == nil {
+		t.Error("Ping() on a closed store error = nil, want error")
+	}
+}

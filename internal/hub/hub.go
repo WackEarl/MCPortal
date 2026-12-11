@@ -56,7 +56,29 @@ type Options struct {
 	// UnlockPage returns the link to a request on the password page, or
 	// "" if the page is off.
 	UnlockPage func(ctx context.Context, requestID string) string
+	// OnCall, if set, is told about every finished call_tool. It runs on the
+	// request's goroutine and must be fast and must not block.
+	OnCall func(CallEvent)
 }
+
+// CallEvent describes one finished call_tool for metrics. Its fields come
+// from small, known sets: Server is a configured server or "unknown", Tool
+// a tool of that server or "unknown", Outcome "ok", "tool_error" (the
+// upstream tool reported an error), "denied" (the server is not on the bot's
+// list) or one of the error codes. It never contains arguments, results,
+// tokens or bot names.
+type CallEvent struct {
+	Server, Tool, Outcome string
+	Duration              time.Duration
+}
+
+// Label values for things that are not a configured server or tool.
+const (
+	LabelUnknown     = "unknown"
+	OutcomeOK        = "ok"
+	OutcomeToolError = "tool_error"
+	OutcomeDenied    = "denied"
+)
 
 // Hub is the /hub MCP server.
 type Hub struct {
@@ -414,6 +436,49 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 // callTool follows the gate order: filter (unknown?) → unlock gate → wake →
 // call. Authentication happens before the request reaches the hub.
 func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if h.opts.OnCall == nil {
+		return h.forwardCall(ctx, req)
+	}
+	start := time.Now()
+	res, err := h.forwardCall(ctx, req)
+	h.opts.OnCall(h.callEvent(ctx, req, res, err, time.Since(start)))
+	return res, err
+}
+
+// callEvent labels a finished call_tool. Server and tool are only taken over
+// if they exist: what a bot sends must never become a label value.
+func (h *Hub) callEvent(ctx context.Context, req *mcp.CallToolRequest, res *mcp.CallToolResult, err error, d time.Duration) CallEvent {
+	ev := CallEvent{Server: LabelUnknown, Tool: LabelUnknown, Outcome: OutcomeOK, Duration: d}
+	a, te := parseArgs(req, true, true)
+	switch {
+	case err != nil:
+		ev.Outcome = string(CodeUpstreamError)
+	case res != nil && res.IsError:
+		if p, ok := res.StructuredContent.(errorPayload); ok {
+			ev.Outcome = string(p.Code)
+		} else {
+			ev.Outcome = OutcomeToolError
+		}
+	}
+	if te != nil {
+		return ev
+	}
+	info, infoErr := h.b.Info(a.Server)
+	if infoErr != nil {
+		return ev
+	}
+	ev.Server = info.Name
+	if !h.allowed(ctx, a.Server) {
+		ev.Outcome = OutcomeDenied
+		return ev
+	}
+	if hasTool(info.Tools, a.Tool) && info.Config.Filter().Allowed(a.Tool) {
+		ev.Tool = a.Tool
+	}
+	return ev
+}
+
+func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	a, te := parseArgs(req, true, true)
 	if te != nil {
 		return errorResult(te), nil

@@ -728,3 +728,72 @@ func TestBotAccessHotReload(t *testing.T) {
 		t.Errorf("with an empty bots object: %s", text(res))
 	}
 }
+
+// callEvents collects the events of OnCall.
+type callEvents struct {
+	mu  sync.Mutex
+	got []CallEvent
+}
+
+func (c *callEvents) add(ev CallEvent) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.got = append(c.got, ev)
+}
+
+func (c *callEvents) take() []CallEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.got
+	c.got = nil
+	return out
+}
+
+// Whatever a bot sends, the labels of an event come from small known sets:
+// configured servers, their tools, a fixed set of outcomes.
+func TestOnCallLabels(t *testing.T) {
+	e := newEnv(t, nil)
+	var ev callEvents
+	e.hub.opts.OnCall = ev.add
+	e.hub.SetAccess(accessOf(t, `{"beta": {"servers": ["remote"]}}`))
+	beta := e.clientFor("beta")
+
+	type want struct{ server, tool, outcome string }
+	tests := []struct {
+		name string
+		c    *env
+		args map[string]any
+		want want
+	}{
+		{"ok", e, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "SECRET-ARGUMENT"}}, want{"local", "echo", "ok"}},
+		{"upstream tool error", e, map[string]any{"server": "local", "tool": "fail"}, want{"local", "fail", "tool_error"}},
+		{"unknown tool is not a label", e, map[string]any{"server": "local", "tool": "bot-made-up-tool"}, want{"local", "unknown", "unknown_tool"}},
+		{"filtered tool is not a label", e, map[string]any{"server": "local", "tool": "get_secret"}, want{"local", "unknown", "unknown_tool"}},
+		{"unknown server is not a label", e, map[string]any{"server": "bot-made-up-server", "tool": "echo"}, want{"unknown", "unknown", "unknown_server"}},
+		{"config error", e, map[string]any{"server": "broken", "tool": "echo"}, want{"broken", "unknown", "config_error"}},
+		{"missing tool", e, map[string]any{"server": "local"}, want{"unknown", "unknown", "invalid_arguments"}},
+		{"locked", e, map[string]any{"server": "mail", "tool": "send_mail"}, want{"mail", "unknown", "locked"}},
+		{"off the bot's list", beta, map[string]any{"server": "local", "tool": "echo"}, want{"local", "unknown", "denied"}},
+		{"on the bot's list", beta, map[string]any{"server": "remote", "tool": "echo", "arguments": map[string]any{"text": "x"}}, want{"remote", "echo", "ok"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.c.call(ToolCallTool, tt.args)
+			got := ev.take()
+			if len(got) != 1 {
+				t.Fatalf("%d events, want 1: %+v", len(got), got)
+			}
+			if g := (want{got[0].Server, got[0].Tool, got[0].Outcome}); g != tt.want {
+				t.Errorf("event = %+v, want %+v", g, tt.want)
+			}
+			if got[0].Duration < 0 {
+				t.Errorf("Duration = %v", got[0].Duration)
+			}
+		})
+	}
+	// Other meta-tools are no calls.
+	e.call(ToolListServers, nil)
+	if got := ev.take(); len(got) != 0 {
+		t.Errorf("list_servers produced events: %+v", got)
+	}
+}

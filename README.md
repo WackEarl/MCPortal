@@ -173,6 +173,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
 | `MCPORTAL_DOCKER_SANDBOX_URL` | Separate Docker socket proxy for the [Docker sandbox](docs/deployment.md#docker-sandbox) (`type: "docker"`) |
+| `MCPORTAL_METRICS_TOKEN` / `MCPORTAL_METRICS_LISTEN` | Turn on Prometheus [metrics](docs/deployment.md#metrics) at `/metrics` (Bearer token) and/or on a separate address; off by default |
 | `MCPORTAL_APPROK_*` | [Approvals through approk](docs/approk.md) (optional) |
 | `MCPORTAL_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 
@@ -215,6 +216,7 @@ It works on phones and desktops, in a light and a dark theme, and has a full, pa
 - Start on demand, idle sleep, reconnects with backoff, clean process groups
 - Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
 - Container wake for HTTP servers behind a Docker socket proxy
+- Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
 - Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
 
 </td>
