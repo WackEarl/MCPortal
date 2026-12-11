@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/clock"
@@ -98,6 +99,17 @@ type Approver interface {
 	Reconcile(ctx context.Context, run RunRef) (Outcome, error)
 }
 
+// Canceler is implemented by approvers that can cancel a run. Cancel must
+// succeed (return nil) when the run is already over or gone, and return
+// ErrCancelForbidden when the approver's client lacks the right.
+type Canceler interface {
+	Cancel(ctx context.Context, run RunRef) error
+}
+
+// ErrCancelForbidden means the approval service refuses to cancel runs for this
+// client. It is permanent; MCPortal stops trying and says so once.
+var ErrCancelForbidden = errors.New("approval client may not cancel runs")
+
 // Limits returns the current unlock settings of a server: whether it is
 // locked and its maxMinutes.
 type Limits func(server string) (maxMinutes int, locked bool)
@@ -120,6 +132,9 @@ type Options struct {
 	SweepInterval   time.Duration // 5 s, sweeper and approval polling
 	DefaultMinutes  int           // 60, duration if the bot names none (capped)
 	ApproverTimeout time.Duration // 15 s per call to the approval service
+	// CancelRetry is how long MCPortal keeps trying to cancel the run of a
+	// request it ended when the approval service cannot be reached. Default 1 h.
+	CancelRetry time.Duration
 	// ClockSkew tolerates a clock difference to the approval service when
 	// checking that a run was created after its request. Default 1 min.
 	ClockSkew time.Duration
@@ -146,6 +161,7 @@ func (o *Options) defaults() {
 	def(&o.SweepInterval, 5*time.Second)
 	def(&o.ApproverTimeout, 15*time.Second)
 	def(&o.ClockSkew, time.Minute)
+	def(&o.CancelRetry, time.Hour)
 	if o.DefaultMinutes <= 0 {
 		o.DefaultMinutes = 60
 	}
@@ -156,6 +172,8 @@ func (o *Options) defaults() {
 type Service struct {
 	opts Options
 	log  *slog.Logger
+	// cancelWarned limits the "no right to cancel" warning to one.
+	cancelWarned atomic.Bool
 }
 
 // New returns a Service.
@@ -474,6 +492,7 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 	if s.opts.Approver == nil {
 		return
 	}
+	s.cancelEnded(ctx)
 	pending, err := s.opts.Store.ListRequests(ctx, true)
 	if err != nil {
 		s.log.Error("listing open unlock requests failed", "error", err.Error())
@@ -496,6 +515,52 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 			s.log.Warn("polling the approval failed", "request", r.ID, "error", err.Error())
 		}
 		cancel()
+	}
+}
+
+// cancelBatch bounds the cancels of one tick.
+const cancelBatch = 20
+
+// cancelEnded tells the approval service to cancel the runs of requests that
+// MCPortal ended itself (expired, denied or granted by the operator here,
+// bot revoked). Without it the run stays open there, and an approval some
+// time later looks like a success although nothing is unlocked. It is
+// best effort: failures are retried for CancelRetry, then dropped (the run
+// ends with the service's own expiry).
+func (s *Service) cancelEnded(ctx context.Context) {
+	c, ok := s.opts.Approver.(Canceler)
+	if !ok {
+		return
+	}
+	list, err := s.opts.Store.ListCancelable(ctx, cancelBatch)
+	if err != nil {
+		s.log.Error("listing ended unlock requests failed", "error", err.Error())
+		return
+	}
+	for _, r := range list {
+		if ctx.Err() != nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)
+		err := c.Cancel(cctx, RunRef{ID: r.RunID, ApprovalURL: r.ApprovalURL})
+		cancel()
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrCancelForbidden):
+			if !s.cancelWarned.Swap(true) {
+				s.log.Warn("the approval client has no right to cancel runs; ended requests stay open there until they expire (approk client add ... --cancel)")
+			}
+		case ctx.Err() != nil:
+			return
+		case s.opts.Clock.Now().Sub(r.DecidedAt) > s.opts.CancelRetry:
+			s.log.Warn("giving up cancelling the approval run", "request", r.ID, "error", err.Error())
+		default:
+			s.log.Debug("cancelling the approval run failed, will retry", "request", r.ID, "error", err.Error())
+			continue
+		}
+		if err := s.opts.Store.MarkCancelDone(ctx, r.ID); err != nil {
+			s.log.Error("recording the cancelled run failed", "request", r.ID, "error", err.Error())
+		}
 	}
 }
 

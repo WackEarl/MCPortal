@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/WackEarl/mcportal/internal/clock"
 )
@@ -265,5 +268,67 @@ func TestSetRunKeepsTheFirstRun(t *testing.T) {
 	r, err := s.GetRequest(ctx, "r1")
 	if err != nil || r.RunID != "run-1" || r.ApprovalURL != "https://approve.example/1" {
 		t.Errorf("request = run %q url %q, %v; want the first run kept", r.RunID, r.ApprovalURL, err)
+	}
+}
+
+// Requests that MCPortal ends itself are handed out for a cancel at the
+// approval service until it is recorded; the service's own decisions never.
+func TestListCancelable(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	for _, id := range []string{"expired", "denied", "granted", "approk-ended", "approk-denied", "swept", "no-run", "revoked"} {
+		bot := "bot-" + id
+		if _, _, err := s.CreateRequest(ctx, newReq("r-"+id, bot, "mail", 30, clk.Now())); err != nil {
+			t.Fatal(err)
+		}
+		if id != "no-run" {
+			if err := s.SetRun(ctx, "r-"+id, "run-"+id, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-denied", Via: "password", Actor: "op"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-granted", Grant: true, Duration: time.Hour, Via: "cli", Actor: "op"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-approk-denied", Via: "approk", Actor: "approk"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndRequest(ctx, "r-approk-ended", "approk", "run expired"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateClient(ctx, "bot-revoked", "h", "p", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeClient(ctx, "bot-revoked", "op"); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(11 * time.Minute)
+	if _, err := s.Sweep(ctx); err != nil { // expires the rest that is still pending
+		t.Fatal(err)
+	}
+
+	got, err := s.ListCancelable(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	slices.Sort(ids)
+	want := []string{"r-denied", "r-expired", "r-granted", "r-revoked", "r-swept"}
+	if diff := cmp.Diff(want, ids); diff != "" {
+		t.Errorf("ListCancelable() (-want +got):\n%s", diff)
+	}
+	for _, r := range got {
+		if err := s.MarkCancelDone(ctx, r.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.ListCancelable(ctx, 50); err != nil || len(got) != 0 {
+		t.Errorf("ListCancelable() after MarkCancelDone = %v, %v; want none", got, err)
 	}
 }

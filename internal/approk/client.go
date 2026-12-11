@@ -33,6 +33,10 @@ var (
 	ErrUnavailable = errors.New("approk unavailable")
 	// ErrRefused: approk refused the request (4xx).
 	ErrRefused = errors.New("approk refused the request")
+	// ErrCancelForbidden: the client has no right to cancel runs. Grant it
+	// with `approk client add ... --cancel`; MCPortal works without it, but
+	// an operator can then approve a request that MCPortal has already ended.
+	ErrCancelForbidden = unlock.ErrCancelForbidden
 )
 
 // The parameter patterns of the unlock action (see docs/approk.md).
@@ -148,6 +152,24 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 	return unlock.RunRef{ID: out.RunID, ApprovalURL: out.ApprovalURL}, nil
 }
 
+// Cancel asks approk to cancel the run (POST /api/v1/runs/{id}/cancel,
+// permission "cancel" for own runs). A run that is already over or gone is
+// not an error: the goal, no open run, is reached. A client without the
+// right gets ErrCancelForbidden, and an approk that does not know the route
+// answers 404 and counts as "nothing to cancel".
+func (c *Client) Cancel(ctx context.Context, run unlock.RunRef) error {
+	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(run.ID)+"/cancel", nil, &struct{}{})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errStatus(http.StatusForbidden)), errors.Is(err, errStatus(http.StatusUnauthorized)):
+		return ErrCancelForbidden
+	case errors.Is(err, errStatus(http.StatusNotFound)), errors.Is(err, errStatus(http.StatusConflict)):
+		return nil
+	}
+	return err
+}
+
 type runEnvelope struct {
 	Run struct {
 		ID        string            `json:"id"`
@@ -229,13 +251,33 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
 			kind = ErrRefused
 		}
-		return fmt.Errorf("%w: HTTP %d %s", kind, resp.StatusCode, sanitizeCode(ae.Code))
+		return &httpError{kind: kind, status: resp.StatusCode, code: sanitizeCode(ae.Code)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("%w: invalid answer", ErrUnavailable)
 	}
 	return nil
 }
+
+// httpError is a non-2xx answer; it unwraps to ErrRefused or ErrUnavailable
+// and matches errStatus(status).
+type httpError struct {
+	kind   error
+	status int
+	code   string
+}
+
+func (e *httpError) Error() string { return fmt.Sprintf("%s: HTTP %d %s", e.kind, e.status, e.code) }
+func (e *httpError) Unwrap() error { return e.kind }
+func (e *httpError) Is(target error) bool {
+	s, ok := target.(errStatus)
+	return ok && int(s) == e.status
+}
+
+// errStatus is an errors.Is target for an HTTP status.
+type errStatus int
+
+func (e errStatus) Error() string { return "HTTP " + strconv.Itoa(int(e)) }
 
 // sanitizeCode keeps an approk error code short and printable.
 func sanitizeCode(code string) string {

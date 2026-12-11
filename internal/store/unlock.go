@@ -367,6 +367,37 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	return r, nil
 }
 
+// ListCancelable returns up to limit requests that MCPortal ended itself
+// while their run at the approval service may still be open, oldest first.
+// Requests decided by the approval service are not in it.
+func (s *Store) ListCancelable(ctx context.Context, limit int) ([]UnlockRequest, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+requestCols+` FROM unlock_requests
+		WHERE approk_cancel_done = 0 AND state != 'pending' AND COALESCE(approk_run_id, '') != '' AND decided_via != 'approk'
+		ORDER BY decided_at LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list cancelable requests: %w", err)
+	}
+	defer rows.Close()
+	var out []UnlockRequest
+	for rows.Next() {
+		r, err := scanRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// MarkCancelDone records that the run of a request needs no more cancel
+// attempts.
+func (s *Store) MarkCancelDone(ctx context.Context, requestID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE unlock_requests SET approk_cancel_done = 1 WHERE id = ?`, requestID); err != nil {
+		return fmt.Errorf("mark cancel done: %w", err)
+	}
+	return nil
+}
+
 // EndRequest ends a pending request without a decision (expired at the
 // approval service, or its approval did not match).
 func (s *Store) EndRequest(ctx context.Context, requestID, actor, detail string) error {
@@ -376,7 +407,7 @@ func (s *Store) EndRequest(ctx context.Context, requestID, actor, detail string)
 	}
 	defer tx.Rollback()
 	now := ms(s.clock.Now())
-	res, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE id = ? AND state = 'pending'`, now, requestID)
+	res, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ?, decided_via = ? WHERE id = ? AND state = 'pending'`, now, actor, requestID)
 	if err != nil {
 		return fmt.Errorf("end request: %w", err)
 	}

@@ -442,3 +442,77 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		t.Errorf("the redirect target received %d requests, want 0", hits.Load())
 	}
 }
+
+// run drives the unlock service's sweeper for one tick.
+func (e *env) tick(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Run(ctx) }()
+	if !e.clk.WaitForTimers(1, 5*time.Second) {
+		t.Fatal("sweeper timer not armed")
+	}
+	e.clk.Advance(5 * time.Second)
+	if !e.clk.WaitForTimers(1, 5*time.Second) { // the tick is over when the timer is armed again
+		t.Fatal("sweeper did not finish its tick")
+	}
+	cancel()
+	<-done
+}
+
+func TestEndedRequestCancelsTheApproval(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	// The operator denies on the password page (or CLI): approk must not
+	// stay open for a late approval that would show "succeeded".
+	if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "password", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if got := e.fake.Cancelled(); len(got) != 1 || got[0] != r.RunID {
+		t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)
+	}
+	// A late approval at approk is not possible any more, and a late
+	// callback grants nothing.
+	if err := e.svc.ReconcileRun(t.Context(), r.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if granted(t, e) {
+		t.Error("a cancelled run granted the unlock")
+	}
+}
+
+func TestExpiredRequestCancelsTheApproval(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.clk.Advance(11 * time.Minute)
+	e.tick(t)
+	if got := e.fake.Cancelled(); len(got) != 1 || got[0] != r.RunID {
+		t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)
+	}
+}
+
+func TestCancelAnswers(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	r := e.request(t)
+	ref := unlock.RunRef{ID: r.RunID}
+	if err := e.client.Cancel(ctx, ref); err != nil {
+		t.Errorf("Cancel(open run) = %v", err)
+	}
+	if err := e.client.Cancel(ctx, ref); err != nil {
+		t.Errorf("Cancel(already cancelled, 409) = %v, want nil: nothing is open any more", err)
+	}
+	if err := e.client.Cancel(ctx, unlock.RunRef{ID: "does-not-exist"}); err != nil {
+		t.Errorf("Cancel(unknown run, 404) = %v, want nil", err)
+	}
+	e.fake.SetNoCancelRight(true)
+	if err := e.client.Cancel(ctx, ref); !errors.Is(err, approk.ErrCancelForbidden) {
+		t.Errorf("Cancel(no right) = %v, want ErrCancelForbidden", err)
+	}
+	e.fake.SetNoCancelRight(false)
+	e.fake.SetFail(true)
+	if err := e.client.Cancel(ctx, ref); !errors.Is(err, approk.ErrUnavailable) {
+		t.Errorf("Cancel(approk down) = %v, want ErrUnavailable", err)
+	}
+}

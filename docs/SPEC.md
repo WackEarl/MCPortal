@@ -179,7 +179,7 @@ Table `audit`: time, actor, event (`request_created`, `granted_via_approk|passwo
 MCPortal is an **ordinary API client** of approk; approk stays unchanged. Everything sits behind an `Approver` interface (`Request(ctx, Request) (RunRef, error)`, `Reconcile(ctx, RunRef) (Outcome, error)`), so approk is replaceable and tests use a fake.
 
 ### 8.1 Setup (config only on the approk side)
-- API client `mcportal` permitted **only** for the action `mcportal-unlock` and for reading its own runs.
+- API client `mcportal` permitted **only** for the action `mcportal-unlock`, for reading its own runs and (right `cancel`) for cancelling them. When MCPortal ends a request itself (expiry, a decision on the password page or CLI, bot token revoked), it cancels the approk run, so that a late approval cannot show `succeeded` without an unlock. This is best effort: a durable flag per request (`approk_cancel_done`, set when approk answered or MCPortal gave up after an hour) makes the sweeper retry; a missing right is logged once and not retried; `404`/`409` mean there is nothing left to cancel. Runs that approk decided are never cancelled.
 - Callback URL on the client: `https://<mcportal-host>/approk/callback` (or http on the LAN); approk generates the signing secret once → `MCPORTAL_APPROK_CALLBACK_SECRET`.
 - Fixed action (sketch; check the syntax against approk 1.0 before building):
 ```yaml

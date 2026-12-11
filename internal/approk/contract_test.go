@@ -303,7 +303,7 @@ func TestContractWithRealApprok(t *testing.T) {
 	defer target.Close()
 	ap := startApprok(t, bin, target.URL)
 
-	token := firstLine(ap.cli("", "client", "add", "mcportal", "--actions", "mcportal-unlock"))
+	token := firstLine(ap.cli("", "client", "add", "mcportal", "--actions", "mcportal-unlock", "--cancel"))
 	if token == "" {
 		t.Fatal("approk printed no client token")
 	}
@@ -418,6 +418,33 @@ func TestContractWithRealApprok(t *testing.T) {
 		}
 		if _, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail"}); !errors.Is(err, unlock.ErrDenied) {
 			t.Errorf("request after the denial = %v, want the cooldown", err)
+		}
+	})
+
+	t.Run("ended by MCPortal, the run is cancelled", func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- svc.Run(runCtx) }()
+		defer func() { cancel(); <-done }()
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot4", Server: "mail"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The operator decides on MCPortal's own page, not at approk.
+		if _, err := svc.Decide(ctx, status.Request.ID, false, nil, "password", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		var out unlock.Outcome
+		waitFor(t, "approk to cancel the run", func() bool {
+			out, err = client.Reconcile(ctx, unlock.RunRef{ID: status.Request.RunID})
+			return err == nil && out.Detail == "approk state cancelled"
+		})
+		if out.Decision != unlock.Ended {
+			t.Errorf("cancelled run decision = %v, want Ended", out.Decision)
+		}
+		// Cancelling again, or a run that is over, is not an error.
+		if err := client.Cancel(ctx, unlock.RunRef{ID: status.Request.RunID}); err != nil {
+			t.Errorf("Cancel(cancelled run) = %v", err)
 		}
 	})
 }

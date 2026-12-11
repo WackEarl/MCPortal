@@ -1,11 +1,14 @@
 package unlock
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +25,9 @@ type fakeApprover struct {
 	outcomes map[string]Outcome
 	fail     error
 	n        int
+
+	cancelCalls []string
+	cancelErr   error
 }
 
 func (f *fakeApprover) Request(_ context.Context, r ApprovalRequest) (RunRef, error) {
@@ -42,6 +48,26 @@ func (f *fakeApprover) Reconcile(_ context.Context, run RunRef) (Outcome, error)
 		return Outcome{}, f.fail
 	}
 	return f.outcomes[run.ID], nil
+}
+
+// Cancel records the run and fails with cancelErr (when set).
+func (f *fakeApprover) Cancel(_ context.Context, run RunRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelCalls = append(f.cancelCalls, run.ID)
+	return f.cancelErr
+}
+
+func (f *fakeApprover) cancels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cancelCalls...)
+}
+
+func (f *fakeApprover) setCancelErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelErr = err
 }
 
 func (f *fakeApprover) set(runID string, o Outcome) {
@@ -545,4 +571,129 @@ func TestSweeperResubmitsFailedSubmissions(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// tickOnce runs one sweep and poll.
+func (e *env) tickOnce(t *testing.T) {
+	t.Helper()
+	var wg sync.WaitGroup
+	e.svc.tick(t.Context(), &wg)
+	wg.Wait()
+}
+
+// pendingRun creates a single-call request and returns it with its run.
+func (e *env) pendingRun(t *testing.T, bot string) store.UnlockRequest {
+	t.Helper()
+	le := lockedErr(t, e.svc.Gate(t.Context(), call(bot, "send", `{"to":"`+bot+`"}`)))
+	if le.Request.RunID == "" {
+		t.Fatalf("request has no run: %+v", le.Request)
+	}
+	return le.Request
+}
+
+func TestCancelRunWhenTheOperatorDecidesElsewhere(t *testing.T) {
+	for name, grant := range map[string]bool{"denied": false, "granted": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, true)
+			r := e.pendingRun(t, "alpha")
+			if _, err := e.svc.Decide(t.Context(), r.ID, grant, nil, "password", "operator"); err != nil {
+				t.Fatal(err)
+			}
+			e.tickOnce(t)
+			if got := e.appr.cancels(); len(got) != 1 || got[0] != r.RunID {
+				t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)
+			}
+			e.tickOnce(t) // once only
+			if got := e.appr.cancels(); len(got) != 1 {
+				t.Errorf("cancelled runs after a second tick = %v, want one", got)
+			}
+		})
+	}
+}
+
+func TestCancelRunWhenTheRequestExpires(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.pendingRun(t, "alpha")
+	e.clk.Advance(11 * time.Minute)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 1 || got[0] != r.RunID {
+		t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)
+	}
+}
+
+func TestNoCancelWhenTheApprovalServiceDecided(t *testing.T) {
+	e := newEnv(t, true)
+	granted := e.pendingRun(t, "alpha")
+	e.appr.set(granted.RunID, Outcome{Decision: Rejected, Detail: "approk state denied"})
+	ended := e.pendingRun(t, "beta")
+	e.appr.set(ended.RunID, Outcome{Decision: Ended, Detail: "approk state expired"})
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 0 {
+		t.Errorf("cancelled runs = %v, want none: the service already ended them", got)
+	}
+}
+
+func TestCancelIsRetriedAndThenGivenUp(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.pendingRun(t, "alpha")
+	e.appr.setCancelErr(errors.New("connection refused"))
+	if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 2 {
+		t.Fatalf("cancel attempts = %d, want a retry on every tick", len(got))
+	}
+	e.appr.setCancelErr(nil)
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 3 {
+		t.Errorf("cancel attempts = %d, want 3: done after the first success", len(got))
+	}
+	// Another run that never gets through is dropped after CancelRetry.
+	r2 := e.pendingRun(t, "beta")
+	e.appr.setCancelErr(errors.New("connection refused"))
+	if _, err := e.svc.Decide(t.Context(), r2.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(61 * time.Minute)
+	e.tickOnce(t)
+	n := len(e.appr.cancels())
+	e.tickOnce(t)
+	if got := len(e.appr.cancels()); got != n {
+		t.Errorf("cancel attempts grew from %d to %d after the retry window", n, got)
+	}
+}
+
+func TestCancelWithoutTheRightWarnsOnceAndStops(t *testing.T) {
+	var buf bytes.Buffer
+	e := newEnv(t, true)
+	e.svc.log = slog.New(slog.NewTextHandler(&buf, nil))
+	e.appr.setCancelErr(ErrCancelForbidden)
+	for _, bot := range []string{"alpha", "beta"} {
+		r := e.pendingRun(t, bot)
+		if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "cli", "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.tickOnce(t)
+	e.tickOnce(t)
+	if got := e.appr.cancels(); len(got) != 2 {
+		t.Errorf("cancel attempts = %d, want one per request and no retries", len(got))
+	}
+	if n := strings.Count(buf.String(), "no right to cancel"); n != 1 {
+		t.Errorf("warnings = %d, want 1:\n%s", n, buf.String())
+	}
+}
+
+// An approver without Cancel (and no approver at all) is fine.
+func TestEndedRequestsWithoutCancelSupport(t *testing.T) {
+	e := newEnv(t, false)
+	r := lockedErr(t, e.svc.Gate(t.Context(), call("alpha", "send", `{}`))).Request
+	if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce(t)
 }
