@@ -33,6 +33,7 @@ var assets embed.FS
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
 	"left":       leftText,
 	"stamp":      func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
+	"uptime":     func(now time.Time, s ServerStatus) string { return s.Uptime(now) },
 	"minutesFor": minutesFor,
 }).ParseFS(assets, "templates/*.html"))
 
@@ -68,8 +69,11 @@ type Options struct {
 	// LockedServers lists the servers with unlock settings (for the
 	// "unlock in advance" form).
 	LockedServers func() []string
-	Clock         clock.Clock
-	Logger        *slog.Logger
+	// Servers lists the configured servers for the status page; nil means
+	// none.
+	Servers func() []ServerStatus
+	Clock   clock.Clock
+	Logger  *slog.Logger
 	// SecretKey decrypts the operator's TOTP secret; nil if not set.
 	SecretKey *auth.SecretKey
 	// ClientIP returns the client address (honouring trusted proxies).
@@ -129,6 +133,8 @@ func (p *Pages) Register(mux *http.ServeMux) {
 	mux.Handle("GET /login", p.secure(p.operator(p.loginForm)))
 	mux.Handle("POST /login", p.secure(p.operator(p.login)))
 	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
+	mux.Handle("GET /servers", p.secure(p.operator(p.session(p.servers))))
+	mux.Handle("GET /servers/live", p.secure(p.operator(p.quietSession(p.serversLive))))
 	mux.Handle("GET /unlock", p.secure(p.operator(p.session(p.overview))))
 	mux.Handle("GET /unlock/live", p.secure(p.operator(p.quietSession(p.live))))
 	mux.Handle("GET /unlock/audit", p.secure(p.operator(p.session(p.auditLog))))

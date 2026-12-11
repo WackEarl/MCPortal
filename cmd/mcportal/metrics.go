@@ -64,6 +64,16 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 			}
 			return out
 		})
+	reg.NewGaugeFunc("mcportal_server_cpu_percent", "CPU use of the process tree of each running stdio server since the previous status request or scrape, in percent of one core; absent until there is a previous one, and as for mcportal_server_memory_bytes.",
+		[]string{"server"}, func() []metrics.Sample {
+			var out []metrics.Sample
+			for _, info := range sv.List() {
+				if info.CPUPercent != nil {
+					out = append(out, metrics.Sample{Values: []string{info.Name}, Value: *info.CPUPercent})
+				}
+			}
+			return out
+		})
 	return m
 }
 

@@ -188,12 +188,15 @@ type Supervisor struct {
 	reloads chan reloadRequest
 	ready   chan struct{} // closed once Run has created the actors
 	readyMu sync.Once
+
+	cpu *procmem.CPUMeter
 }
 
 // New returns a supervisor.
 func New(opts Options) *Supervisor {
 	opts.defaults()
 	return &Supervisor{
+		cpu:     procmem.NewCPUMeter(),
 		opts:    opts,
 		servers: map[string]*server{},
 		reloads: make(chan reloadRequest),
@@ -352,6 +355,15 @@ type Info struct {
 	// tree; nil when the server is not running, has no local process (HTTP,
 	// docker) or the memory cannot be read.
 	MemoryBytes *int64
+	// CPUPercent is the CPU use of a running stdio server's process tree
+	// since the previous status request, in percent of one core; nil when
+	// there is no previous request to compare with (or as for MemoryBytes).
+	CPUPercent *float64
+	// Since is when the current session came up; zero if none is up.
+	Since time.Time
+	// LastError is why the last start failed or the connection was lost;
+	// empty after a successful start.
+	LastError string
 }
 
 // List returns all servers sorted by name.
@@ -495,25 +507,38 @@ func readOnly(tools []*mcp.Tool, name string) bool {
 	return false
 }
 
-// addMemory fills MemoryBytes of the running stdio servers from one read of
-// /proc.
+// addMemory fills MemoryBytes and CPUPercent of the running stdio servers
+// from one read of /proc, and Since and LastError of every server.
 func (sv *Supervisor) addMemory(infos []Info) {
 	sv.mu.RLock()
 	groups := make([]int, 0, len(infos))
 	pgids := make(map[string]int, len(infos))
-	for _, info := range infos {
-		if s, ok := sv.servers[info.Name]; ok {
-			if pgid := s.processGroup(); pgid > 0 {
-				pgids[info.Name] = pgid
-				groups = append(groups, pgid)
-			}
+	for i, info := range infos {
+		s, ok := sv.servers[info.Name]
+		if !ok {
+			continue
+		}
+		pgid, since, lastErr := s.state()
+		infos[i].Since, infos[i].LastError = since, lastErr
+		if pgid > 0 {
+			pgids[info.Name] = pgid
+			groups = append(groups, pgid)
 		}
 	}
 	sv.mu.RUnlock()
-	rss := procmem.TreesRSS(groups)
+	usages := procmem.Trees(groups)
+	cpu := sv.cpu.Update(sv.opts.Clock.Now(), usages)
 	for i := range infos {
-		if v, ok := rss[pgids[infos[i].Name]]; ok {
-			infos[i].MemoryBytes = &v
+		pgid, ok := pgids[infos[i].Name]
+		if !ok {
+			continue
+		}
+		if u, ok := usages[pgid]; ok {
+			rss := u.RSS
+			infos[i].MemoryBytes = &rss
+		}
+		if c, ok := cpu[pgid]; ok {
+			infos[i].CPUPercent = &c
 		}
 	}
 }

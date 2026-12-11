@@ -1,0 +1,30 @@
+{{define "servers.html"}}{{template "head" .}}
+<h1>Servers</h1>
+<noscript><p class="muted">This page does not update itself without JavaScript. Reload it to see the current state.</p></noscript>
+<p id="live-status" class="notice warn" role="status" hidden></p>
+<p id="live-announce" class="sr-only" role="status" aria-live="polite"></p>
+<section class="block" aria-labelledby="servers-h">
+<div data-live="servers" data-count="{{len .Servers}}">{{template "live-servers" .}}</div>
+</section>
+<script src="/static/live.js" defer></script>
+{{template "foot" .}}{{end}}
+
+{{define "live-servers"}}<h2 id="servers-h">Configured servers <span class="count">{{len .Servers}}</span></h2>
+{{if .Servers}}<div class="table-wrap"><table class="stack servers">
+<tr class="head"><th scope="col">Server</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Uptime</th><th scope="col">Memory</th><th scope="col">CPU</th><th scope="col">Tools</th><th scope="col">Last error</th></tr>
+{{range .Servers}}<tr>
+<td data-label="Server"><strong>{{.Name}}</strong></td>
+<td data-label="Kind">{{.Kind}}</td>
+<td data-label="Status"><span class="status status-{{.Status}}">{{.StatusText}}</span></td>
+<td class="num" data-label="Uptime"{{if not .Since.IsZero}} title="Since {{stamp .Since}}"{{end}}>{{uptime $.Now .}}</td>
+<td class="num" data-label="Memory">{{.Memory}}</td>
+<td class="num" data-label="CPU">{{.CPU}}</td>
+<td class="num" data-label="Tools">{{.ToolCount}}</td>
+<td data-label="Last error"{{if .Error}} class="server-error"{{end}}>{{if .Error}}{{.Error}}{{else}}<span class="muted">-</span>{{end}}</td>
+</tr>
+{{end}}</table></div>
+<p class="muted">Memory is the resident memory of a running stdio server and its child processes. CPU is its use since the previous refresh, in percent of one core. Both are "-" for HTTP and docker servers, for servers that are not running and where they cannot be read.</p>
+{{else}}<p class="empty">No servers are configured. Servers from the configuration file show up here.</p>{{end}}{{end}}
+
+{{define "servers-live.html"}}<div data-live="servers" data-count="{{len .Servers}}">{{template "live-servers" .}}</div>
+{{end}}
