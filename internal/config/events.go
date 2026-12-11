@@ -32,7 +32,7 @@ const (
 // and logs.
 var eventNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "timeoutSeconds": true, "retries": true}
+var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "bots": true, "servers": true, "timeoutSeconds": true, "retries": true}
 
 // parseEvents reads the top-level "events" object: signed webhook receivers
 // keyed by name. The object itself must be an object (otherwise the whole
@@ -40,7 +40,7 @@ var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "
 // receiver switches that receiver off with a warning, so a typo can never
 // send events to a place the operator did not mean. Warnings never contain
 // URLs, secrets or other resolved values.
-func parseEvents(raw json.RawMessage, lookup LookupFunc) ([]events.Receiver, []string, error) {
+func parseEvents(raw json.RawMessage, lookup LookupFunc, servers map[string]*Server) ([]events.Receiver, []string, error) {
 	if s := string(bytes.TrimSpace(raw)); s == "null" {
 		return nil, nil, nil
 	}
@@ -59,6 +59,13 @@ func parseEvents(raw json.RawMessage, lookup LookupFunc) ([]events.Receiver, []s
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("events.%s: %v; it is off", name, err))
 			continue
+		}
+		// A server that does not exist (yet) is no reason to switch the
+		// receiver off, but a typo would silently match nothing.
+		for _, s := range r.Servers {
+			if _, ok := servers[s]; !ok {
+				warnings = append(warnings, fmt.Sprintf("events.%s: server %q does not exist", name, s))
+			}
 		}
 		out = append(out, r)
 	}
@@ -103,6 +110,19 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 		slices.Sort(types)
 		r.Types = slices.Compact(types)
 	}
+	if v, ok := fields["bots"]; ok {
+		if r.Bots, err = nameList(v, "bots", botNamePattern.MatchString); err != nil {
+			return r, err
+		}
+		if len(r.Types) > 0 && !slices.ContainsFunc(r.Types, events.CarriesBot) {
+			return r, errors.New("\"bots\" can never match: the listed event types name no bot (only the unlock events do)")
+		}
+	}
+	if v, ok := fields["servers"]; ok {
+		if r.Servers, err = nameList(v, "servers", validServerName); err != nil {
+			return r, err
+		}
+	}
 	if v, ok := fields["timeoutSeconds"]; ok {
 		var n int
 		if err := json.Unmarshal(v, &n); err != nil || n < 1 || n > MaxEventTimeoutSeconds {
@@ -118,6 +138,24 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 		r.Retries = n
 	}
 	return r, nil
+}
+
+// nameList reads a filter list: a non-empty list of valid names without
+// duplicates, returned sorted. The error names the field and the problem,
+// never a value.
+func nameList(raw json.RawMessage, field string, valid func(string) bool) ([]string, error) {
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil || len(names) == 0 {
+		return nil, fmt.Errorf("%q must be a non-empty list of names", field)
+	}
+	slices.Sort(names)
+	if len(slices.Compact(slices.Clone(names))) != len(names) {
+		return nil, fmt.Errorf("%q must not list a name twice", field)
+	}
+	if slices.ContainsFunc(names, func(n string) bool { return !valid(n) }) {
+		return nil, fmt.Errorf("%q has an empty or invalid name", field)
+	}
+	return names, nil
 }
 
 // stringField reads a required string field and substitutes ${VAR}. The

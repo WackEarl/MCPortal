@@ -237,7 +237,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	if rawEvents, ok := top["events"]; ok {
-		receivers, warnings, err := parseEvents(rawEvents, lookup)
+		receivers, warnings, err := parseEvents(rawEvents, lookup, cfg.Servers)
 		if err != nil {
 			return nil, err
 		}

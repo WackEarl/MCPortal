@@ -14,8 +14,10 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/approk"
 	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/events"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
 )
 
@@ -218,4 +220,71 @@ func TestGrantEvents(t *testing.T) {
 		}
 	}
 	sink.none(t)
+}
+
+// Each bot's receiver gets only its own unlocks, also after a reload that
+// swaps the filters; server events never reach a receiver that filters on a
+// bot. The receivers come from a real config file, so the wiring from
+// mcp.json to the filter is covered.
+func TestBotFilteredUnlockEvents(t *testing.T) {
+	alphaSink, betaSink := newEventSink(t), newEventSink(t)
+	receivers := func(alphaBot, betaBot string) []events.Receiver {
+		t.Helper()
+		js, err := json.Marshal(map[string]any{
+			"mcpServers": map[string]any{"srv": map[string]any{"command": "x"}},
+			"events": map[string]any{
+				"alpha": map[string]any{"url": alphaSink.srv.URL, "secret": eventsSecret, "bots": []string{alphaBot}, "retries": 0},
+				"beta":  map[string]any{"url": betaSink.srv.URL, "secret": eventsSecret, "bots": []string{betaBot}, "servers": []string{"srv"}, "retries": 0},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse(js, func(string) (string, bool) { return "", false })
+		if err != nil || len(cfg.Events) != 2 {
+			t.Fatalf("Parse() = %d receivers, %v (warnings %q), want 2", len(cfg.Events), err, cfg.Warnings)
+		}
+		return cfg.Events
+	}
+
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir(), clock.NewFake(time.Unix(1_700_000_000, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	pe := newPortalEvents(ctx, nil, "test")
+	t.Cleanup(func() { pe.close(ctx) })
+	pe.setReceivers(receivers("alpha", "beta"))
+	db.SetGrantObserver(pe.onGrant)
+
+	grant := func(id, bot string) {
+		t.Helper()
+		if _, err := db.GrantWindow(ctx, id, bot, "srv", 10*time.Minute, "approk", "op"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("g1", "alpha")
+	if d := alphaSink.next(t, events.UnlockGranted); d["bot"] != "alpha" || d["via"] != "approk" {
+		t.Errorf("alpha got %v, want its own unlock via approk", d)
+	}
+	betaSink.none(t)
+
+	grant("g2", "beta")
+	if d := betaSink.next(t, events.UnlockGranted); d["bot"] != "beta" {
+		t.Errorf("beta got %v, want its own unlock", d)
+	}
+	alphaSink.none(t)
+
+	pe.onStatus("srv", supervisor.StatusUp, supervisor.StatusDown) // a server event has no bot
+	alphaSink.none(t)
+	betaSink.none(t)
+
+	// Reload with swapped filters: the receivers follow without a restart.
+	pe.setReceivers(receivers("beta", "alpha"))
+	grant("g3", "alpha")
+	if d := betaSink.next(t, events.UnlockGranted); d["bot"] != "alpha" {
+		t.Errorf("after the reload the receiver beta got %v, want the unlock of alpha", d)
+	}
+	alphaSink.none(t)
 }
