@@ -9,6 +9,7 @@ import (
 // code 0 for "mcportal <command> --help" and "mcportal help <command>".
 // Commands that take flags list them here; the tests keep the lists and the
 // flag sets in step.
+//
 //nolint:gosec // G101: usage texts, not credentials
 var commandHelp = map[string]string{
 	"serve": `usage: mcportal serve
