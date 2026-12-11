@@ -82,16 +82,57 @@ executors:
         expect: { status: [200] }
 `
 
+// apConfig varies the approk of a contract test.
+type apConfig struct {
+	// TTL is approvals.ttl (default of approk: 24 h).
+	TTL string
+	// Script, if set, runs the unlock action on a script executor with this
+	// sandbox profile (workdir or readonly) instead of the HTTP one: the
+	// profile is part of what an approval is bound to, so changing it makes
+	// open approvals stale.
+	Script string
+	// Other adds a second action, "other-action", with the same parameters.
+	Other bool
+}
+
+func (c apConfig) config(addr, dir, target string) string {
+	out := fmt.Sprintf(contractConfig, addr, dir, target)
+	if c.TTL != "" {
+		out += "approvals:\n  ttl: " + c.TTL + "\n"
+	}
+	if c.Script != "" {
+		out += "sandbox:\n  allow_unconfined: true\n  run_as: none\n"
+		out += "  # the script executor of the stale test\n"
+		out = strings.Replace(out, "executors:\n", "executors:\n  scr:\n    type: script\n    work_dir: "+dir+"/work\n    sandbox: "+c.Script+"\n", 1)
+	}
+	return out
+}
+
+func (c apConfig) action(id string) string {
+	a := strings.Replace(contractAction, "id: mcportal-unlock", "id: "+id, 1)
+	if c.Script != "" {
+		a = strings.Replace(a, "executor: mcportal\n    language: http\n    code: \"call health\"", "executor: scr\n    language: sh\n    code: \"true\"", 1)
+	}
+	return a
+}
+
 const contractPassword = "contract test password"
 
-// approkProcess is a running approk.
+// approkProcess is an approk with its own data directory; stop and launch
+// make it restartable on the same address and data.
 type approkProcess struct {
 	t      *testing.T
 	bin    string
+	dir    string
+	addr   string
+	target string
 	config string
 	base   string
 	env    []string
 	log    *bytes.Buffer
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	done   chan struct{}
 }
 
 func freeAddr(t *testing.T) string {
@@ -105,10 +146,14 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-func startApprok(t *testing.T, bin, targetURL string) *approkProcess {
+func startApprok(t *testing.T, bin, targetURL string, opts ...apConfig) *approkProcess {
 	t.Helper()
+	var c apConfig
+	if len(opts) > 0 {
+		c = opts[0]
+	}
 	dir := t.TempDir()
-	for _, d := range []string{"data", "actions", "archive"} {
+	for _, d := range []string{"data", "actions", "archive", "work"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -116,51 +161,100 @@ func startApprok(t *testing.T, bin, targetURL string) *approkProcess {
 	addr := freeAddr(t)
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	p := &approkProcess{t: t, bin: bin, config: filepath.Join(dir, "config.yaml"), base: "http://" + addr, log: &bytes.Buffer{},
+	p := &approkProcess{t: t, bin: bin, dir: dir, addr: addr, target: targetURL, config: filepath.Join(dir, "config.yaml"), base: "http://" + addr, log: &bytes.Buffer{},
 		env: append(os.Environ(), "APPROK_SECRET_KEY="+base64.StdEncoding.EncodeToString(key))}
-	if err := os.WriteFile(p.config, fmt.Appendf(nil, contractConfig, addr, dir, targetURL), 0o600); err != nil {
+	p.configure(c)
+	if err := os.WriteFile(filepath.Join(dir, "actions", "mcportal-unlock.yaml"), []byte(c.action("mcportal-unlock")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "actions", "mcportal-unlock.yaml"), []byte(contractAction), 0o600); err != nil {
-		t.Fatal(err)
+	if c.Other {
+		if err := os.WriteFile(filepath.Join(dir, "actions", "other-action.yaml"), []byte(c.action("other-action")), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if out := p.cli("", "validate"); !strings.Contains(out, "mcportal-unlock") {
 		t.Fatalf("approk validate: %s", out)
 	}
-	cmd := exec.Command(bin, "-config", p.config, "serve")
-	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD="+contractPassword)
-	cmd.Stdout, cmd.Stderr = p.log, p.log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
-		}
+		p.stop()
 		if t.Failed() {
+			p.mu.Lock()
 			t.Logf("approk log:\n%s", p.log.String())
+			p.mu.Unlock()
 		}
 	})
+	p.launch()
+	return p
+}
+
+// configure writes the config file for c.
+func (p *approkProcess) configure(c apConfig) {
+	p.t.Helper()
+	if err := os.WriteFile(p.config, []byte(c.config(p.addr, p.dir, p.target)), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// launch starts approk and waits until it is ready.
+func (p *approkProcess) launch() {
+	p.t.Helper()
+	cmd := exec.Command(p.bin, "-config", p.config, "serve")
+	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD="+contractPassword)
+	lw := &lockedWriter{mu: &p.mu, b: p.log}
+	cmd.Stdout, cmd.Stderr = lw, lw
+	if err := cmd.Start(); err != nil {
+		p.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	p.mu.Lock()
+	p.cmd, p.done = cmd, done
+	p.mu.Unlock()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		resp, err := http.Get(p.base + "/readyz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return p
+				return
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// stop ends approk (SIGINT, then SIGKILL after 10 s). It is safe to call twice.
+func (p *approkProcess) stop() {
+	p.mu.Lock()
+	cmd, done := p.cmd, p.done
+	p.cmd = nil
+	p.mu.Unlock()
+	if cmd == nil {
+		return
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
 }
 
 // cli runs an approk command and returns its stdout.
