@@ -494,6 +494,16 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool)), nil
 	}
+	// What the operator sees, what is hashed and what the server receives
+	// are the same bytes: the canonical form. Arguments that parsers read
+	// differently (repeated keys, invalid UTF-8) are refused.
+	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
+		canon, err := unlock.Canonical(a.Arguments)
+		if err != nil {
+			return errorResult(errorf(CodeInvalidArguments, "the arguments of the call are refused: %s", argsProblem(err))), nil
+		}
+		a.Arguments = canon
+	}
 	// Gate before every forward to a locked tool (fail closed).
 	if info.Config.Locked(a.Tool) {
 		if te := h.gate(ctx, a); te != nil {
@@ -509,6 +519,15 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 		return h.fail(ctx, ToolCallTool, a.Server, err)
 	}
 	return res, nil
+}
+
+// argsProblem is the part of an argument error that is safe to show a bot: it
+// names the problem, never the content.
+func argsProblem(err error) string {
+	if errors.Is(err, unlock.ErrAmbiguousArgs) {
+		return strings.TrimPrefix(err.Error(), unlock.ErrAmbiguousArgs.Error()+": ")
+	}
+	return "not valid JSON"
 }
 
 func hasTool(tools []*mcp.Tool, name string) bool {

@@ -2,6 +2,7 @@ package unlock
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"testing"
 )
@@ -48,7 +49,65 @@ func TestArgHashCanonical(t *testing.T) {
 	if _, err := ArgHash(json.RawMessage(`{`)); err == nil {
 		t.Error("ArgHash(invalid) error = nil")
 	}
+	for _, raw := range []string{`{} }`, `null ]`, `{}]`, `{"a":1}}`} {
+		if _, err := ArgHash(json.RawMessage(raw)); err == nil {
+			t.Errorf("ArgHash(%s) error = nil, want trailing data refused", raw)
+		}
+	}
 	if _, err := ArgHash(json.RawMessage(`{} {}`)); err == nil {
 		t.Error("ArgHash(two values) error = nil")
 	}
+}
+
+func TestArgHashRefusesAmbiguousArguments(t *testing.T) {
+	for name, raw := range map[string]string{
+		"repeated key":        `{"a":1,"a":2}`,
+		"repeated nested key": `{"x":{"a":1,"a":1}}`,
+		"invalid UTF-8":       "{\"a\":\"\xc3\x28\"}",
+		"lone surrogate":      `{"a":"\ud83d"}`,
+		"lone low surrogate":  `{"a":"\ude00"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ArgHash(json.RawMessage(raw))
+			if !errors.Is(err, ErrAmbiguousArgs) {
+				t.Errorf("ArgHash() error = %v, want ErrAmbiguousArgs", err)
+			}
+			if _, err := Canonical(json.RawMessage(raw)); !errors.Is(err, ErrAmbiguousArgs) {
+				t.Errorf("Canonical() error = %v, want ErrAmbiguousArgs", err)
+			}
+		})
+	}
+}
+
+func TestCanonicalIsStable(t *testing.T) {
+	in := json.RawMessage(`{"b":[1,{"y":2,"x":1}],"a":"\ud83d\ude00"}`)
+	c1, err := Canonical(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Canonical(c1)
+	if err != nil || string(c1) != string(c2) {
+		t.Errorf("Canonical(Canonical(x)) = %s, %v; want %s", c2, err, c1)
+	}
+	if got, err := Canonical(nil); err != nil || string(got) != "{}" {
+		t.Errorf("Canonical(nil) = %s, %v; want {}", got, err)
+	}
+}
+
+func FuzzCanonical(f *testing.F) {
+	for _, s := range []string{`{}`, `{"a":1}`, `{"a":"\ud83d\ude00"}`, `{"a":1,"a":2}`, "{\"a\":\"\xff\"}", `[1,{"b":null}]`} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		c1, err := Canonical(in)
+		if err != nil {
+			return
+		}
+		// Whatever is accepted must be a fixed point: the bytes that are
+		// forwarded hash and parse the same way again.
+		c2, err := Canonical(c1)
+		if err != nil || string(c1) != string(c2) {
+			t.Errorf("Canonical(%q) = %q, then %q, %v", in, c1, c2, err)
+		}
+	})
 }
