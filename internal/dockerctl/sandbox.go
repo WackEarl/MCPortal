@@ -3,6 +3,7 @@ package dockerctl
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -31,6 +32,12 @@ const (
 	PidsLimit = 256
 	// TmpSize is the size of the only writable place, a tmpfs at /tmp.
 	TmpSize = "64m"
+	// DefaultUser is the user:group of the process in the container unless
+	// the server says otherwise: nobody. It is never root.
+	DefaultUser = "65534:65534"
+	// DefaultNanoCPUs is the CPU limit unless the server says otherwise: one
+	// CPU, in units of 1e-9 CPUs.
+	DefaultNanoCPUs = 1_000_000_000
 	// LabelSandbox marks a container as a sandbox of MCPortal; its value is
 	// the server name. MCPortal only ever removes containers that have it.
 	LabelSandbox = "io.github.wackearl.mcportal.sandbox"
@@ -53,16 +60,23 @@ type SandboxSpec struct {
 	Network string
 	// MemoryBytes is the memory limit; swap is off.
 	MemoryBytes int64
+	// User is "uid[:gid]" (numbers, not root) of the container's process;
+	// empty means DefaultUser. The image's own user is never used: it is
+	// often root.
+	User string
+	// NanoCPUs is the CPU limit in 1e-9 CPUs; 0 means DefaultNanoCPUs.
+	NanoCPUs int64
 }
 
 // createBody is the body of POST /containers/create. The container has a
 // read-only root (and a small tmpfs at /tmp), no capabilities, no new
-// privileges, a process and a memory limit, no mounts, no published ports,
+// privileges, a non-root user, a process, a memory and a CPU limit, no mounts, no published ports,
 // no log driver (the MCP traffic would fill the disk) and speaks MCP over
 // its standard streams.
 func (s SandboxSpec) createBody() map[string]any {
 	body := map[string]any{
 		"Image":        s.Image,
+		"User":         cmp.Or(s.User, DefaultUser),
 		"Env":          s.Env,
 		"Tty":          false,
 		"OpenStdin":    true,
@@ -79,6 +93,7 @@ func (s SandboxSpec) createBody() map[string]any {
 			"NetworkMode":     s.Network,
 			"Memory":          s.MemoryBytes,
 			"MemorySwap":      s.MemoryBytes,
+			"NanoCpus":        cmp.Or(s.NanoCPUs, DefaultNanoCPUs),
 			"PidsLimit":       PidsLimit,
 			"Tmpfs":           map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=" + TmpSize},
 			"IpcMode":         "private",

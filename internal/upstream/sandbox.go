@@ -58,6 +58,8 @@ func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
 		Env:         env,
 		Network:     srv.Sandbox.Network,
 		MemoryBytes: srv.Sandbox.MemoryBytes,
+		User:        srv.Sandbox.User,
+		NanoCPUs:    srv.Sandbox.NanoCPUs,
 	}
 }
 

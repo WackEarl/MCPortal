@@ -243,3 +243,38 @@ func TestStderrLog(t *testing.T) {
 		t.Errorf("log has %d lines, want 4 (one, two, the truncated one, after):\n%s", strings.Count(logs, "child stderr"), logs)
 	}
 }
+
+// The configured user and CPU limit reach Docker; a server without them
+// runs as nobody with one CPU, never as the image's own (often root) user.
+func TestSandboxContainerUserAndCPUs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sb       *config.Sandbox
+		wantUser string
+		wantCPUs float64
+	}{
+		"configured": {&config.Sandbox{Image: sandboxImage, Network: "none", MemoryBytes: 256 << 20, User: "1000:2000", NanoCPUs: 5e8}, "1000:2000", 0.5},
+		"defaults":   {&config.Sandbox{Image: sandboxImage, Network: "none", MemoryBytes: 256 << 20}, "65534:65534", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := fakedocker.New(t)
+			d.AddImage(sandboxImage)
+			srv := sandboxServer()
+			srv.Sandbox = tc.sb
+			s := connect(t.Context(), t, srv, sandboxOpts(d))
+			if _, err := s.Tools(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			c, ok := d.Container("mcportal-sandbox-box")
+			if !ok {
+				t.Fatal("no container")
+			}
+			if got := c.Body["User"]; got != tc.wantUser {
+				t.Errorf("User = %v, want %s", got, tc.wantUser)
+			}
+			hc, _ := c.Body["HostConfig"].(map[string]any)
+			if got, _ := hc["NanoCpus"].(float64); got != tc.wantCPUs*1e9 {
+				t.Errorf("NanoCpus = %v, want %v", hc["NanoCpus"], tc.wantCPUs*1e9)
+			}
+		})
+	}
+}

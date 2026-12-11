@@ -45,6 +45,7 @@ func TestCreateBodyIsLockedDown(t *testing.T) {
 		"MemorySwap":     int64(256 << 20), // no swap
 		"PidsLimit":      PidsLimit,
 		"IpcMode":        "private",
+		"NanoCpus":       int64(DefaultNanoCPUs),
 	}
 	for k, v := range want {
 		if diff := cmp.Diff(v, hc[k]); diff != "" {
@@ -66,10 +67,13 @@ func TestCreateBodyIsLockedDown(t *testing.T) {
 			t.Errorf("HostConfig has %s", forbidden)
 		}
 	}
-	for _, forbidden := range []string{"Volumes", "ExposedPorts", "Entrypoint", "User", "WorkingDir", "Healthcheck"} {
+	for _, forbidden := range []string{"Volumes", "ExposedPorts", "Entrypoint", "WorkingDir", "Healthcheck"} {
 		if _, ok := body[forbidden]; ok {
 			t.Errorf("the body has %s", forbidden)
 		}
+	}
+	if body["User"] != DefaultUser {
+		t.Errorf("User = %v, want %s: the image's own user is often root", body["User"], DefaultUser)
 	}
 	if body["Image"] != testImage || body["Tty"] != false || body["OpenStdin"] != true {
 		t.Errorf("Image/Tty/OpenStdin = %v/%v/%v", body["Image"], body["Tty"], body["OpenStdin"])
@@ -305,5 +309,23 @@ func TestUnixSocket(t *testing.T) {
 	c := New("unix://"+path, nil)
 	if running, err := c.Running(t.Context(), "c"); err != nil || !running {
 		t.Errorf("Running() over a unix socket = %v, %v", running, err)
+	}
+}
+
+func TestCreateBodyUserAndCPUs(t *testing.T) {
+	spec := testSpec()
+	spec.User, spec.NanoCPUs = "1000:2000", 500_000_000
+	body := spec.createBody()
+	if body["User"] != "1000:2000" {
+		t.Errorf("User = %v, want 1000:2000", body["User"])
+	}
+	hc, _ := body["HostConfig"].(map[string]any)
+	if hc["NanoCpus"] != int64(500_000_000) {
+		t.Errorf("NanoCpus = %v, want 500000000", hc["NanoCpus"])
+	}
+	// Unset means the safe default, never "the image decides".
+	empty := SandboxSpec{Image: testImage, Network: "none"}.createBody()
+	if empty["User"] != DefaultUser {
+		t.Errorf("User of an empty spec = %v, want %s", empty["User"], DefaultUser)
 	}
 }
