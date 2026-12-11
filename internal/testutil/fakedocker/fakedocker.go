@@ -72,6 +72,9 @@ type Server struct {
 	DenyPull bool
 	// PullError makes a pull fail with this message in the stream.
 	PullError string
+	// AttachStatus, StartStatus and RemoveStatus make that call fail with the
+	// status (and a Docker style message) instead of doing its work.
+	AttachStatus, StartStatus, RemoveStatus int
 
 	t          testing.TB
 	mu         sync.Mutex
@@ -227,6 +230,10 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 // attach hijacks the connection and answers 101; what the container writes
 // follows as frames of the multiplexed stream.
 func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
+	if s.AttachStatus != 0 {
+		msg(w, s.AttachStatus, "attach failed on purpose")
+		return
+	}
 	s.mu.Lock()
 	c := s.lookup(w, r.PathValue("name"))
 	s.mu.Unlock()
@@ -253,6 +260,10 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
+	if s.StartStatus != 0 {
+		msg(w, s.StartStatus, "start failed on purpose")
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.lookup(w, r.PathValue("name"))
@@ -301,6 +312,10 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
+	if s.RemoveStatus != 0 {
+		msg(w, s.RemoveStatus, "remove failed on purpose")
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.containers[r.PathValue("name")]

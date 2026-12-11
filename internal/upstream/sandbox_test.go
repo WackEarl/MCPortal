@@ -202,6 +202,71 @@ func TestSandboxHandshakeFailureRemovesTheContainer(t *testing.T) {
 	waitFor(t, "the container to be removed", func() bool { return len(d.Names()) == 0 })
 }
 
+// An attach or start that fails removes the container that was just
+// created, so that failed starts do not pile up containers on the host.
+func TestSandboxFailedAttachOrStartRemovesTheContainer(t *testing.T) {
+	tests := map[string]func(*fakedocker.Server){
+		"attach": func(d *fakedocker.Server) { d.AttachStatus = 500 },
+		"start":  func(d *fakedocker.Server) { d.StartStatus = 500 },
+	}
+	for name, fail := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := fakedocker.New(t)
+			d.AddImage(sandboxImage)
+			fail(d)
+			_, err := NewConnector(sandboxOpts(d)).Connect(t.Context(), sandboxServer(), 5*time.Second)
+			if err == nil {
+				t.Fatalf("Connect() with a failing %s succeeded", name)
+			}
+			if names := d.Names(); len(names) != 0 {
+				t.Errorf("containers after the failed %s = %v, want none", name, names)
+			}
+			if got := d.Removed(); len(got) != 1 || got[0].Name != SandboxName("box") {
+				t.Errorf("removed containers = %+v, want exactly the sandbox of box", got)
+			}
+		})
+	}
+}
+
+// When even the removal fails, the caller still gets the original error, the
+// problem is logged without a panic, and nothing hangs.
+func TestSandboxFailedRemoveIsLoggedNotFatal(t *testing.T) {
+	d := fakedocker.New(t)
+	d.AddImage(sandboxImage)
+	d.AttachStatus, d.RemoveStatus = 500, 500
+	var logs lockedBuffer
+	opts := sandboxOpts(d)
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	_, err := NewConnector(opts).Connect(t.Context(), sandboxServer(), 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "attach failed on purpose") {
+		t.Fatalf("Connect() error = %v, want the attach error", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "removing the sandbox container failed") || !strings.Contains(out, SandboxName("box")) {
+		t.Errorf("log = %q, want a warning that removing the container failed", out)
+	}
+	if names := d.Names(); len(names) != 1 {
+		t.Errorf("containers = %v, want the one that could not be removed", names)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 // MCPortal's own environment must not leak into the container:
 // only the server's own env goes in.
 func TestSandboxSpecTakesNothingFromMCPortal(t *testing.T) {
