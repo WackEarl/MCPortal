@@ -169,6 +169,9 @@ func startApprok(t *testing.T, bin, targetURL string, opts ...apConfig) *approkP
 	_, _ = rand.Read(key)
 	p := &approkProcess{t: t, bin: bin, dir: dir, addr: addr, target: targetURL, config: filepath.Join(dir, "config.yaml"), base: "http://" + addr, log: &bytes.Buffer{},
 		env: append(os.Environ(), "APPROK_SECRET_KEY="+base64.StdEncoding.EncodeToString(key))}
+	if err := os.WriteFile(p.passwordFile(), []byte(contractPassword), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	p.configure(c)
 	if err := os.WriteFile(filepath.Join(dir, "actions", "mcportal-unlock.yaml"), []byte(c.action("mcportal-unlock")), 0o600); err != nil {
 		t.Fatal(err)
@@ -192,6 +195,10 @@ func startApprok(t *testing.T, bin, targetURL string, opts ...apConfig) *approkP
 	p.launchOnFreeAddr(c)
 	return p
 }
+
+// passwordFile is where the password of the first admin is kept: approk only
+// reads it from a file.
+func (p *approkProcess) passwordFile() string { return filepath.Join(p.dir, "bootstrap.password") }
 
 // configure writes the config file for c.
 func (p *approkProcess) configure(c apConfig) {
@@ -249,7 +256,7 @@ const startupGrace = 400 * time.Millisecond
 
 func (p *approkProcess) tryLaunch() error {
 	cmd := exec.Command(p.bin, "-config", p.config, "serve")
-	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD="+contractPassword)
+	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD_FILE="+p.passwordFile())
 	lw := &lockedWriter{mu: &p.mu, b: p.log}
 	cmd.Stdout, cmd.Stderr = lw, lw
 	if err := cmd.Start(); err != nil {
