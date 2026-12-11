@@ -37,13 +37,16 @@ type Fake struct {
 	*httptest.Server
 	Action string
 
-	mu       sync.Mutex
-	runs     map[string]*Run
-	bodies   [][]byte // raw run requests, for leak checks
-	Now      func() time.Time
-	Fail     bool // answer 503 to everything
-	Callback string
-	Secret   string
+	mu     sync.Mutex
+	runs   map[string]*Run
+	bodies [][]byte // raw run requests, for leak checks
+	Now    func() time.Time
+	Fail   bool // answer 503 to everything
+	// NoCancelRight answers 403 to cancel, like a client without the right.
+	NoCancelRight bool
+	cancels       []string
+	Callback      string
+	Secret        string
 }
 
 var (
@@ -58,6 +61,7 @@ func New(action string) *Fake {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/actions/{id}/runs", f.requestRun)
 	mux.HandleFunc("GET /api/v1/runs/{id}", f.getRun)
+	mux.HandleFunc("POST /api/v1/runs/{id}/cancel", f.cancelRun)
 	f.Server = httptest.NewServer(f.auth(mux))
 	return f
 }
@@ -169,6 +173,51 @@ func (f *Fake) getRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// cancelRun is approk's cancel: open runs become cancelled (202), runs that
+// are over answer 409, unknown ones 404, a client without the right 403.
+func (f *Fake) cancelRun(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	run, ok := f.runs[r.PathValue("id")]
+	forbidden := f.NoCancelRight
+	status := http.StatusAccepted
+	switch {
+	case forbidden:
+		status = http.StatusForbidden
+	case !ok:
+		status = http.StatusNotFound
+	case run.State != "pending_approval" && run.State != "dry_run" && run.State != "queued" && run.State != "running":
+		status = http.StatusConflict
+	default:
+		run.State = "cancelled"
+		f.cancels = append(f.cancels, run.ID)
+	}
+	f.mu.Unlock()
+	switch status {
+	case http.StatusAccepted:
+		writeJSON(w, status, map[string]string{"status": "cancel requested"})
+	case http.StatusForbidden:
+		writeJSON(w, status, map[string]string{"error": "forbidden", "code": "forbidden"})
+	case http.StatusNotFound:
+		writeJSON(w, status, map[string]string{"error": "not found", "code": "not_found"})
+	default:
+		writeJSON(w, status, map[string]string{"error": "run is final", "code": "conflict"})
+	}
+}
+
+// Cancelled returns the IDs of the runs that were cancelled.
+func (f *Fake) Cancelled() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cancels...)
+}
+
+// SetNoCancelRight makes cancel answer 403.
+func (f *Fake) SetNoCancelRight(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.NoCancelRight = v
 }
 
 // SetFail makes every API call fail with 503.

@@ -58,12 +58,14 @@ executors:
         expect: { status: [200] }
 ```
 
-The API client, allowed to request only this action (clients read only their own runs):
+The API client, allowed to request only this action and to cancel its own runs (clients read only their own runs):
 
 ```sh
-approk client add mcportal --actions mcportal-unlock            # prints the token once
+approk client add mcportal --actions mcportal-unlock --cancel   # prints the token once
 approk client callback mcportal https://mcportal.example.com/approk/callback   # optional; prints the signing secret once
 ```
+
+The `--cancel` right lets MCPortal cancel the run when it ends a request itself: the request expires after 10 minutes, the operator decides on MCPortal's password page or with the CLI, or the bot's token is revoked. Without it, the run stays open in approk until approk's own approval expiry, and an approval given then shows `succeeded` in approk although MCPortal unlocked nothing. MCPortal works without the right: it logs one warning and stops trying. Failed cancels are retried for an hour. Runs that approk decided itself (approved, denied, expired) are never cancelled.
 
 `server` is a pattern, not a list: new locked servers need no change in approk. Locked servers whose names do not match the pattern (for example with upper-case letters or dots) cannot be unlocked through approk; MCPortal logs a warning at start, and the CLI still works.
 

@@ -377,9 +377,8 @@ func TestReload(t *testing.T) {
 		t.Errorf("Reload() changes = %+v, want 5", changes)
 	}
 	eventually(t, "restarted server closed", connA.closed.Load)
-	if got := h.status("a"); got != StatusSleeping {
-		t.Errorf("status of restarted stdio server = %q, want sleeping", got)
-	}
+	// The connection is closed before the status changes: wait for it.
+	eventually(t, "restarted stdio server to sleep", func() bool { return h.status("a") == StatusSleeping })
 	if connB.closed.Load() || h.status("b") != StatusUp {
 		t.Error("an in-place update restarted the server")
 	}
