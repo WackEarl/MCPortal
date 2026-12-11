@@ -34,6 +34,14 @@
 
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/demo-dark.gif">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/demo.gif">
+    <img src="docs/assets/demo.gif" alt="Animated demo: a bot calls a tool of the open server notes, which wakes; its call of send_mail on the locked server mail is refused with an unlock request and a code; the request appears on the Unlock page, the operator compares the code and approves it; the bot repeats the same call, the mail is sent and the Servers page shows mail running. The panel on the left shows the bot's calls and answers." width="900">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-overview-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/unlock-overview.png">
     <img src="docs/assets/unlock-overview.png" alt="MCPortal unlock page: open unlock requests with their code, bot, tool and time left and a Decide button each; below them the active unlocks with a Lock now button, a collapsed section to unlock in advance and the five most recent audit entries; the theme switch is in the header" width="900">
