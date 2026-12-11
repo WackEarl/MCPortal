@@ -60,8 +60,8 @@ jobs:
     # GET /runs/{id}, denial and a single-call unlock.
     runs-on: ubuntu-latest
     env:
-      APPROK_VERSION: v1.0.0-rc6
-      APPROK_SHA256: 2c902f320bc85a13dcb9bbc9fba6f472a077f43e90428d009c5b08a4f2559a68
+      APPROK_VERSION: v1.0.0-rc7
+      APPROK_SHA256: ec3fee39d67dc91c6d2167b2f9519421d4aee822147ffd9ad238049a4e673319
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -82,8 +82,8 @@ jobs:
   test-arm64:
     runs-on: ubuntu-24.04-arm
     env:
-      APPROK_VERSION: v1.0.0-rc6
-      APPROK_SHA256: 00aa721b91c1c5a68f0fe68990616fac19250f12face48bf6a000c712ff17882
+      APPROK_VERSION: v1.0.0-rc7
+      APPROK_SHA256: cb7439248449e1b46f8c0ddcfb4f1de508a32c7ac088c2553b6fda8b8949f9c5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
