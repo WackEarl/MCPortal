@@ -15,7 +15,7 @@ MCPortal runs as a container. The image `ghcr.io/wackearl/mcportal` contains the
 ```yaml
 services:
   mcportal:
-    image: ghcr.io/wackearl/mcportal:1.0.0-rc2   # a release tag or a digest, see docs/releasing.md
+    image: ghcr.io/wackearl/mcportal:<VERSION>   # a release tag from the releases page or a digest, see docs/releasing.md
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -53,7 +53,7 @@ docker compose exec mcportal mcportal doctor
 
 ## Users and permissions
 
-MCPortal itself runs as root inside the container, but only with `SETUID`, `SETGID` and `KILL`: it needs them to start the stdio servers as the unprivileged user `mcportal-run` (UID/GID 10001, set by `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the image) and to stop them again. The servers are third-party code; under their own UID they cannot read the database in `/data` (mode 0700), MCPortal's environment (`/proc/<pid>/environ`) or its keys. Without that separation a server could grant itself unlocks.
+MCPortal itself runs as root inside the container, but only with `SETUID`, `SETGID` and `KILL`: it needs them to start the stdio servers as the unprivileged user `mcportal-run` (UID/GID 10001, set by `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the image) and to stop them again. If you run the image with other settings and leave the two variables out, `serve` logs a warning at start (`MCPORTAL_CHILD_UID/GID are not set: stdio servers run as ...`) and `mcportal doctor` reports it as a failed check when MCPortal runs as root, because the servers could then read and change MCPortal's data and grants. The servers are third-party code; under their own UID they cannot read the database in `/data` (mode 0700), MCPortal's environment (`/proc/<pid>/environ`) or its keys. Without that separation a server could grant itself unlocks.
 
 | Path | Owner | Purpose |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ MCPortal itself runs as root inside the container, but only with `SETUID`, `SETG
 | `/data` | root, 0700 | SQLite database: tokens, grants, requests, audit, password hash |
 | `/cache` | 10001 | `HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR` and `XDG_CACHE_HOME` of the servers, so that restarts and on-demand starts do not download everything again |
 
-Without `DAC_OVERRIDE` even root can only read files that its mode allows: `mcp.json` must be readable for others (0644) or owned by root. It holds no secrets itself; the values behind `${VAR}` come from MCPortal's environment.
+Without `DAC_OVERRIDE` even root can only read files that its mode allows: `mcp.json` must be owned by root (then 0600 is enough) or readable for others. Prefer the first. The values behind `${VAR}` come from MCPortal's environment, but the file still lists every server, its unlock rules and whatever you wrote into it directly, and MCPortal reloads it when it changes. The stdio servers are third-party code, so keep them away from it: **mode 0600, owned by root** (`chown root:root mcp.json && chmod 600 mcp.json` on the host, before you mount it). `serve` logs a warning at start, and `mcportal validate` and `mcportal doctor` report the same, when the file is readable by every user (for example mode 0444 or 0644), readable by the servers' UID or GID (`MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID`), or writable by them. The warning does not stop anything: MCPortal still starts.
 
 A named volume takes the owner and mode from the image. A bind mount does not: create the directories with `chown 10001:10001` for `/cache` and `chmod 700` for `/data` first. Data of file-system servers and other files the servers write must be writable for UID 10001.
 
@@ -138,6 +138,7 @@ A stdio server of `"type": "docker"` runs in a locked-down container instead of 
 ```
 
 - `image` must be pinned by digest; a tag is rejected, because a tag can move. `network` is `none` (default) or `bridge`; `memory` is `16m` to `16g` (default `512m`). `user` is a numeric `uid` or `uid:gid`, never root (default `65534:65534`; the image must work as that user, or name one that owns its files). `cpus` is `0.1` to `64` (default `1`). `env` is the only environment the container gets.
+- **The image must run as a non-root user.** MCPortal always starts the container as the numeric non-root `user` (`65534:65534` unless you set another one), whatever `USER` the image declares. An image that was built as root and keeps its files private to root, for example a Python virtual environment with mode `0700` or a `/app` that only root can read, fails at the first call with `permission denied`. Build the image so that its files are readable and executable for others (or owned by the numeric user you set in `user`), and check it before you rely on it: run the probe image `ghcr.io/wackearl/mcportal-probe` as a docker server first (pinned by digest like any image) and call its `probe` tool; it reports what a sandboxed server can and cannot do (read data and config, reach the network, write outside `/tmp`).
 - MCPortal fixes the rest: read-only root with a small `noexec` tmpfs at `/tmp`, a non-root user, a CPU limit, no capabilities, `no-new-privileges`, no swap, 256 processes, no mounts, no ports, no log driver. The container is named `mcportal-sandbox-<server>`, is created on the first call and removed when the server sleeps. A container of that name that MCPortal did not create is never touched.
 - Docker access is its **own** socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix:///path`), never the one for container wake. It must be allowed to create, attach to, start, stop and delete containers and to pull images. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy): `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` and, if MCPortal should pull the image itself, `IMAGES=1`. Otherwise pull the digest on the host once.
 - **A proxy that can create containers is root on the host.** The stdio servers run next to MCPortal in the same network namespace, so they could reach a proxy on a TCP port as well. Prefer a `unix://` socket with mode `0600` owned by root (the servers run under another UID, see [Users and permissions](#users-and-permissions)); `mcportal doctor` checks the socket and warns about a proxy reached over the network. Do not run untrusted stdio servers on an instance whose sandbox proxy they can reach.
@@ -210,9 +211,23 @@ A bot that asked for an unlock has to learn that the operator approved it, wheth
 - The body is `{"id":"evt_…","type":"unlock_granted","created_at":"…","data":{"bot":"alpha","server":"mail","kind":"window","via":"approk","expires_at":"…"}}`. The bot reads `data.server` to know what it may use now.
 - Delivery is at least once and a restart loses what is queued, so the bot should also look at its unlock when it wakes up for another reason.
 
+## Upgrade and backup
+
+MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the image, mode `0700`): the SQLite database `mcportal.db` with its `-wal` and `-shm` files holds the bot tokens (hashed), unlock requests and grants, the audit log, the operator password and sessions. Not in it, and part of any backup: `mcp.json` and `MCPORTAL_SECRET_KEY` (without the key, a stored TOTP secret cannot be decrypted; turn TOTP off and on again with `mcportal totp disable` and `enable`).
+
+**Backup:** stop the container and copy the whole data directory, or take a snapshot of the volume. Copying the files of a running MCPortal can miss data that is still in the write-ahead log.
+
+**Upgrade:**
+
+1. Make a backup as above.
+2. Pull the new image (`ghcr.io/wackearl/mcportal:<VERSION>`) and recreate the container. The database is migrated automatically on the first start; the start log shows `starting` with the new version.
+3. Run `mcportal doctor` and `mcportal validate` in the container.
+
+**Newer database:** migrations only go forward. When the database has a schema that is newer than the running MCPortal knows (for example after starting an older image on a database that a newer one has migrated), `serve` and the CLI commands refuse to open it and say `database schema is newer than this MCPortal ... use a newer MCPortal`. The data in the database is not touched in that case. To go back to an older version, restore the backup from before the upgrade into the data directory.
+
 ## Checks
 
-- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
+- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` are open, like approk's.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 

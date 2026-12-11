@@ -64,7 +64,13 @@ func shutdownServer(ctx context.Context, log *slog.Logger, srv *http.Server, can
 	}
 }
 
-func serve(ctx context.Context, stderr io.Writer, getenv func(string) string) int {
+// serve runs the server. It takes no arguments: an argument is a usage
+// error, so that a typo cannot start the server by accident.
+func serve(ctx context.Context, args []string, stderr io.Writer, getenv func(string) string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, `usage: mcportal serve   (see "mcportal serve --help")`)
+		return 2
+	}
 	settings, err := config.LoadSettings(getenv)
 	if err != nil {
 		fmt.Fprintln(stderr, "settings:", err)
@@ -93,6 +99,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	docker := dockerProxies{wake: settings.DockerURL != "", sandbox: settings.DockerSandboxURL != ""}
 	logConfig(log, cfg, docker)
+	if w := config.FilePermissionWarning(settings.ConfigPath, settings.ChildUID, settings.ChildGID); w != "" {
+		log.Warn(w)
+	}
 
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {

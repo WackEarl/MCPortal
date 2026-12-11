@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mcportal <command> --help` (and `mcportal help <command>`) prints the flags, exit codes and usage of each command to stdout and exits with 0. Before, `serve --help` started the server and `doctor --help` printed a bare usage with exit code 2.
+- A warning at start of `mcportal serve`, in `mcportal validate` and in `mcportal doctor` when the config file can be read by every user (for example mode 0444 or 0644), read or changed by the stdio servers' UID or GID: the servers could read the secrets of all other servers or change the configuration. It is only a warning; the hint is mode 0600, owned by root.
+- Documentation: the Docker sandbox needs an image that works as a non-root user. An image built as root with private files (for example a virtual environment with mode 0700) fails with "permission denied"; check images with the probe image first.
+- Documentation: upgrade and backup (what to copy, in which order, and that a database written by a newer MCPortal is refused), the exit codes of `mcportal validate`, `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the settings table with the startup warning when they are missing.
+
+### Changed
+
+- `mcportal serve` and `mcportal healthcheck` refuse arguments with exit code 2 instead of ignoring them.
+- Documentation: examples and guides no longer name an old release candidate, internal work package numbers are gone from the specification, and "MCP hub" as a general term became "MCP gateway".
+- CI: a new push to a pull request cancels the runs of the older commit (CI and CodeQL).
+
+### Tests
+
+- More tests for the store (bots, tokens, audit log, requests, sweeping, and errors of a closed database), the command line (`--help`, settings, `/health`, the start log, metrics) and the process hardening (its error paths).
+
 ## [1.0.0-rc4] - 2026-12-11
 
 Fourth release candidate: event receivers can be filtered by bot and server, so a bot can be woken by its own unlocks. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).

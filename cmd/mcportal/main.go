@@ -1,4 +1,4 @@
-// Command mcportal is an MCP hub: it bundles many MCP servers behind one
+// Command mcportal is an MCP gateway: it bundles many MCP servers behind one
 // endpoint.
 package main
 
@@ -24,7 +24,7 @@ func main() {
 const usage = `usage: mcportal <command>
 
 commands:
-  serve                     run the hub
+  serve                     run the server
   validate [--config FILE]  check the config and list warnings
   doctor                    check the installation (separation, permissions, runtimes, Docker, kernel)
   healthcheck               ask the running server for /livez (the image's health check)
@@ -35,6 +35,8 @@ commands:
   passwd                    set the operator password of the password page
   totp enable|disable       turn TOTP for the password page on or off
   version                   print the version
+
+"mcportal <command> --help" shows the flags and exit codes of a command.
 `
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -42,15 +44,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+	if helpRequested(args[1:]) && printCommandHelp(stdout, args[0]) {
+		return 0
+	}
 	switch args[0] {
 	case "serve":
-		return serve(ctx, stderr, getenv)
+		return serve(ctx, args[1:], stderr, getenv)
 	case "validate":
 		return validate(ctx, args[1:], stdout, stderr, getenv)
 	case "doctor":
 		return doctorCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "healthcheck":
-		return healthcheckCmd(ctx, stderr, getenv)
+		return healthcheckCmd(ctx, args[1:], stderr, getenv)
 	case "parity":
 		return parityCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "unlock":
@@ -67,6 +72,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintln(stdout, "mcportal", version)
 		return 0
 	case "help", "-h", "--help":
+		if len(args) > 1 && args[0] == "help" {
+			if !printCommandHelp(stdout, args[1]) {
+				fmt.Fprintf(stderr, "unknown command %q\n%s", args[1], usage)
+				return 2
+			}
+			return 0
+		}
 		fmt.Fprint(stdout, usage)
 		return 0
 	default:

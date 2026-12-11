@@ -17,7 +17,7 @@ import (
 // are possible); 1: at least one check failed; 2: unusable settings.
 func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) != 0 {
-		fmt.Fprintln(stderr, "usage: mcportal doctor")
+		fmt.Fprintln(stderr, `usage: mcportal doctor   (see "mcportal doctor --help")`)
 		return 2
 	}
 	settings, err := config.LoadSettings(getenv)
@@ -42,7 +42,11 @@ const healthTimeout = 3 * time.Second
 
 // healthcheckCmd asks the running server on MCPORTAL_LISTEN for /livez. It
 // is the image's HEALTHCHECK, so it needs no shell or curl in the image.
-func healthcheckCmd(ctx context.Context, stderr io.Writer, getenv func(string) string) int {
+func healthcheckCmd(ctx context.Context, args []string, stderr io.Writer, getenv func(string) string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, `usage: mcportal healthcheck   (see "mcportal healthcheck --help")`)
+		return 2
+	}
 	settings, err := config.LoadSettings(getenv)
 	if err != nil {
 		fmt.Fprintln(stderr, "settings:", err)

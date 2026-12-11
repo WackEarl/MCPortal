@@ -1,7 +1,7 @@
 # Quick start: see "Container" in README.md. Setup and permissions: docs/deployment.md.
 services:
   mcportal:
-    image: ghcr.io/wackearl/mcportal:${MCPORTAL_VERSION:?set MCPORTAL_VERSION to a release tag, for example 1.0.0-rc1}
+    image: ghcr.io/wackearl/mcportal:${MCPORTAL_VERSION:?set MCPORTAL_VERSION to a release tag from https://github.com/WackEarl/MCPortal/releases}
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"   # a reverse proxy with HTTPS goes in front

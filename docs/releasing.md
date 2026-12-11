@@ -1,6 +1,6 @@
 # Releases and how to verify them
 
-Every version tag (`v1.0.0`, `v1.0.0-rc1`) runs `.github/workflows/release.yml`. It first runs the full CI workflow and only continues when it is green. It then publishes:
+Every version tag (`v1.2.3`, `v1.2.3-rc1`) runs `.github/workflows/release.yml`. It first runs the full CI workflow and only continues when it is green. It then publishes:
 
 | What | Where | Proof |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Every version tag (`v1.0.0`, `v1.0.0-rc1`) runs `.github/workflows/release.yml`.
 
 No key or secret is involved. The signatures use the OIDC identity of the release workflow (keyless signing with Sigstore), and the signing event is recorded in the public transparency log.
 
-Image tags: `1.2.3`, `1.2` and `1` (and `latest`) for a final release; a pre-release such as `1.0.0-rc1` only gets its own tag. Pin an exact version in production, or `1` if you want every compatible update.
+Image tags: `1.2.3`, `1.2` and `1` (and `latest`) for a final release; a pre-release such as `1.2.3-rc1` only gets its own tag. Pin an exact version in production, or `1` if you want every compatible update.
 
 The release notes are the matching section of [CHANGELOG.md](../CHANGELOG.md) (`contrib/release-notes.sh`). The release is refused when that section is missing or empty. A release that already exists keeps its notes; only its assets are replaced.
 
@@ -21,7 +21,7 @@ The release notes are the matching section of [CHANGELOG.md](../CHANGELOG.md) (`
 Download the binary, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the release, then:
 
 ```sh
-TAG=v1.0.0
+TAG=v1.2.3   # the release you want to verify
 # 1. The checksums were signed by the release workflow of this repository.
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \

@@ -7,7 +7,7 @@ This is the English repo version of the specification. It is written neutrally a
 
 ## 1. Goal and scope
 
-**What MCPortal is:** An MCP hub written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It works together with **approk**, which then handles unlock approvals, but MCPortal also works **standalone** (its own password page, admin CLI).
+**What MCPortal is:** An MCP gateway written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It works together with **approk**, which then handles unlock approvals, but MCPortal also works **standalone** (its own password page, admin CLI).
 
 **Design principles:**
 - The meaning of the meta-tools is stable; wording and format are chosen for clarity. The design follows Go idioms.
@@ -31,7 +31,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/config` | read, validate and reload `mcp.json`, `${VAR}` substitution; settings from env |
 | `internal/store` | SQLite (WAL), embedded migrations, repositories |
 | `internal/supervisor` | per-server lifecycle (actor), states, ping, backoff, on-demand, tool snapshot |
-| `internal/upstream` | transports: stdio (`os/exec`, process group), Streamable HTTP with fixed headers; Docker transport (package 10) |
+| `internal/upstream` | transports: stdio (`os/exec`, process group), Streamable HTTP with fixed headers; Docker transport (12.2) |
 | `internal/toolfilter` | `allowTools`/`denyTools` (exact or `prefix*`) |
 | `internal/hub` | `/hub` MCP server, the 8 meta-tools, error mapping |
 | `internal/auth` | Bearer clients, operator password (Argon2id), TOTP, sessions, rate limits |
@@ -75,7 +75,7 @@ In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `
 
 ### 3.3 Settings (env, with `_FILE` variant for secrets)
 
-`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy, only packages 9/10), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
+`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy for container wake, 12.1) and `MCPORTAL_DOCKER_SANDBOX_URL` (separate socket proxy for the sandbox, 12.2), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
 
 ### 3.4 Hot reload
 
@@ -301,14 +301,14 @@ Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.
 
 ## 12. v1 extensions
 
-Required in v1: stdio+HTTP, `env`, `headers` with fixed `Authorization`, `${VAR}`, `allowTools`/`denyTools`, `unlock` with `tools`/`maxMinutes`, on-demand with `idleMinutes`, `wake_server`/`sleep_server`, `description` in `list_servers`, hot reload – all covered in sections 3–5. The optional ideas below are also v1 scope, as separate packages **at the end of the order**:
+Required in v1: stdio+HTTP, `env`, `headers` with fixed `Authorization`, `${VAR}`, `allowTools`/`denyTools`, `unlock` with `tools`/`maxMinutes`, on-demand with `idleMinutes`, `wake_server`/`sleep_server`, `description` in `list_servers`, hot reload – all covered in sections 3–5. The optional ideas below are also v1 scope, as separate parts **at the end of the order**:
 
-### 12.1 Container wake (package 9)
+### 12.1 Container wake
 For **HTTP** servers whose container is normally stopped (example: a browser automation server). Config: `"wake": {"containers": ["<name>", …], "readyTimeoutSeconds": 120, "idleMinutes": N}`. The first call (or `wake_server`) starts the containers **in the given order**, waits for a successful upstream connection; after idle the connection is closed and the containers are stopped. Access **only via a Docker socket proxy with an allowlist** (`MCPORTAL_DOCKER_URL`); MCPortal never holds the socket; it only uses start, stop and inspect for the names listed in the config. **MCPortal stops only containers it started itself** (if a container is already running, e.g. started manually, it is adopted and not stopped). It does not replace the container itself and does not apply to permanently running wrappers. **Not in v1:** multi-container chains (e.g. emulator + device bridge: ordering, about 80 s until ready, occupancy lock, saving logs before stop) – pre-stop hooks are missing for that; such chains stay with the existing test-container server (15.5).
 
 **Details decided during implementation:** a server with `wake` behaves like a stdio server (no connect at start, no background reconnect after a loss or a failed wake; the next call wakes it). `wake.idleMinutes` wins over the server's `idleMinutes`. The connect is retried every second until `readyTimeoutSeconds`; each attempt gets at most the HTTP connect budget. Containers are stopped in reverse order with a Docker stop timeout of 10 s (on MCPortal's shutdown half of the shutdown budget), after the session was closed; a new wake waits for a running stop so that it never adopts a stopping container. A changed `wake.containers` restarts the server, `readyTimeoutSeconds` and `idleMinutes` apply in place. The start hash covers the container list only when `wake` is set, so tool snapshots of other servers stay valid. Docker socket proxies cannot restrict container names; the deployment guide asks for an internal network instead.
 
-### 12.2 Docker sandbox for stdio (package 10, in v1)
+### 12.2 Docker sandbox for stdio (in v1)
 A third-party stdio server can run in a locked-down container instead of a process on the MCPortal host.
 
 **Config:** `"type": "docker"` with `image` (required, **digest only**: `repository[:port]/path@sha256:<64 hex>`; a tag can move, so a tag is `config_error`), `args` (the container command; the image's entrypoint is kept), `env` (the only environment of the container; MCPortal's own environment never goes in), `network` (`none`, the default, or `bridge`; no other values, so a server can never join the networks of other containers) `memory` (`16m`–`16g`, default `512m`), `user` (numeric `uid` or `uid:gid`, never 0; default `65534:65534`, because an image's own user is often root) and `cpus` (a number, `0.1`–`64`, default `1`). `command`, `url`, `headers` and `wake` are not allowed with `type: "docker"`; `image`, `network`, `memory`, `user` and `cpus` are not allowed for other types. Everything else about the container is fixed by MCPortal.
@@ -419,14 +419,14 @@ Metric: `mcportal_event_deliveries_total{receiver,outcome}` (`delivered`, `faile
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3), probes and metrics (12.4) and signed events (12.5).
+**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) and signed events (12.5).
 **v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
 
-## 14. Work packages (rough size, Go without tests)
+## 14. Components by size (rough, Go without tests)
 
-| # | Package | Content | LOC |
+| # | Component | Content | LOC |
 |---|---|---|---|
 | 1 | Core | Config, `${VAR}`, reload, filter, store+migrations, slog, `/livez`, `validate` | 900–1,100 |
 | 2 | Supervisor + upstream | stdio/HTTP, actor, ping, backoff, on-demand, snapshot, process hygiene, UID separation | 1,800–2,200 |
@@ -453,7 +453,7 @@ Approved on 2026-12-10 (all points accepted, following the recommendations):
 3. **UID separation:** ops clarifies which UID/GID the stdio children get without failing on write permissions of the data volumes; to be agreed during implementation.
 4. **Does the approk run expose `params`?** Yes (spike against approk 1.0.0-rc4, `api/openapi.yaml`): `GET /api/v1/runs/{id}` returns `run.params` as a map of strings (integers formatted in decimal, secret values masked), plus `run.action_id`, `run.kind`, `run.state` and `run.created_at`. The parameter comparison is kept (details in [approk.md](approk.md)).
 5. **Container wake for the emulator chain** (emulator + device bridge): not in v1, stays with the existing test-container server; v1 covers single containers only (12.1).
-6. **Docker sandbox:** in v1, as package 10 (design in 12.2).
+6. **Docker sandbox:** in v1 (design in 12.2).
 7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
 8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
 9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration.

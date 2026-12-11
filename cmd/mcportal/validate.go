@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/WackEarl/mcportal/internal/config"
 )
@@ -48,10 +49,14 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 		fmt.Fprintf(stdout, "ok      %s (%s)\n", name, s.Kind)
 	}
-	for _, w := range cfg.Warnings {
+	warnings := slices.Clone(cfg.Warnings)
+	if w := config.FilePermissionWarning(*path, settings.ChildUID, settings.ChildGID); w != "" {
+		warnings = append(warnings, w)
+	}
+	for _, w := range warnings {
 		fmt.Fprintf(stdout, "warning %s\n", w)
 	}
-	fmt.Fprintf(stdout, "%d servers, %d warnings\n", len(cfg.Servers), len(cfg.Warnings))
+	fmt.Fprintf(stdout, "%d servers, %d warnings\n", len(cfg.Servers), len(warnings))
 	return code
 }
 
