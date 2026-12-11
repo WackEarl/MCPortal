@@ -185,3 +185,18 @@ pre.args { font-size: .84rem; line-height: 1.55; margin: .5rem 0; padding: .7rem
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Header navigation between the signed-in pages. */
+.nav { display: inline-flex; gap: .25rem; margin-right: .25rem; }
+.nav a { padding: .35rem .7rem; border-radius: var(--radius-sm); color: var(--muted); text-decoration: none; font-weight: 600; }
+.nav a:hover { color: inherit; }
+.nav a[aria-current="page"] { background: var(--neutral-soft); color: inherit; }
+
+/* Server status page. */
+.status { display: inline-flex; align-items: center; gap: .4rem; font-weight: 600; white-space: nowrap; }
+.status::before { content: ""; width: .6rem; height: .6rem; border-radius: 50%; background: var(--muted); }
+.status-up::before { background: var(--ok); }
+.status-starting::before { background: var(--warn); }
+.status-down::before, .status-config_error::before { background: var(--danger); }
+.server-error { color: var(--danger); overflow-wrap: anywhere; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }

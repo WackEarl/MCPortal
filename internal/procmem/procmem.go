@@ -10,13 +10,17 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const procRoot = "/proc"
 
 type proc struct {
 	ppid, pgid int
-	rss        int64 // bytes
+	rss        int64  // bytes
+	ticks      uint64 // utime + stime + cutime + cstime, in clock ticks
+	start      uint64 // start time, to tell a reused PID apart
 }
 
 // TreeRSS returns the resident memory of the process root and of all its
@@ -136,7 +140,20 @@ func parseStat(s string) (proc, bool) {
 	if err1 != nil || err2 != nil {
 		return proc{}, false
 	}
-	return proc{ppid: ppid, pgid: pgid}, true
+	p := proc{ppid: ppid, pgid: pgid}
+	// Fields 14-17 are utime, stime, cutime, cstime; field 22 is starttime.
+	// f[0] is field 3, so field n is f[n-3].
+	if len(f) > 19 {
+		for _, i := range []int{11, 12, 13, 14} {
+			v, err := strconv.ParseUint(f[i], 10, 64)
+			if err != nil {
+				return proc{}, false
+			}
+			p.ticks += v
+		}
+		p.start, _ = strconv.ParseUint(f[19], 10, 64)
+	}
+	return p, true
 }
 
 // readRSS returns VmRSS of /proc/<pid>/status in bytes; 0 for a kernel thread
@@ -164,4 +181,115 @@ func readRSS(path string) int64 {
 		return kb * 1024
 	}
 	return 0
+}
+
+// clockTicks is the number of clock ticks per second of the CPU times in
+// /proc (USER_HZ, 100 on Linux).
+const clockTicks = 100
+
+// Usage is what a process tree uses at one moment.
+type Usage struct {
+	RSS   int64  // resident memory in bytes
+	Ticks uint64 // CPU time of the tree in clock ticks, including children that ended
+	Start uint64 // start time of the root, to tell a restarted server apart
+}
+
+// Trees returns the usage of several process trees from one read of /proc.
+// Roots that do not exist are missing from the result.
+func Trees(roots []int) map[int]Usage {
+	out := map[int]Usage{}
+	if runtime.GOOS != "linux" || len(roots) == 0 {
+		return out
+	}
+	procs, err := readProcs(procRoot)
+	if err != nil {
+		return out
+	}
+	for _, root := range roots {
+		if u, ok := treeUsage(procs, root); ok && root > 0 {
+			out[root] = u
+		}
+	}
+	return out
+}
+
+// treeUsage sums RSS and CPU ticks of the tree. The CPU time of children
+// that already ended is part of cutime/cstime of their parent, so it is
+// included as long as the parent lives.
+func treeUsage(procs map[int]proc, root int) (Usage, bool) {
+	if _, ok := procs[root]; !ok {
+		return Usage{}, false
+	}
+	children := map[int][]int{}
+	for pid, p := range procs {
+		children[p.ppid] = append(children[p.ppid], pid)
+	}
+	seen := map[int]bool{root: true}
+	queue := []int{root}
+	for pid, p := range procs {
+		if p.pgid == root && !seen[pid] {
+			seen[pid] = true
+			queue = append(queue, pid)
+		}
+	}
+	u := Usage{Start: procs[root].start}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		u.RSS += procs[pid].rss
+		u.Ticks += procs[pid].ticks
+		for _, c := range children[pid] {
+			if !seen[c] {
+				seen[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+	return u, true
+}
+
+// CPUMeter turns successive usages of process trees into CPU percentages.
+// It keeps the previous usage of each root and is safe for concurrent use.
+// Percent is relative to one CPU core, like top: 100 means one core busy.
+type CPUMeter struct {
+	mu   sync.Mutex
+	prev map[int]cpuSample
+}
+
+type cpuSample struct {
+	at    time.Time
+	ticks uint64
+	start uint64
+}
+
+// NewCPUMeter returns an empty meter.
+func NewCPUMeter() *CPUMeter { return &CPUMeter{prev: map[int]cpuSample{}} }
+
+// Update records the usages read at now and returns the CPU percentage of
+// each root since its previous sample. A root without a previous sample, or
+// whose root process changed (restarted server, reused PID), or with a
+// sample younger than half a second, has no percentage yet. Roots that are
+// not in usages any more are forgotten.
+func (m *CPUMeter) Update(now time.Time, usages map[int]Usage) map[int]float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[int]float64{}
+	next := make(map[int]cpuSample, len(usages))
+	for root, u := range usages {
+		cur := cpuSample{at: now, ticks: u.Ticks, start: u.Start}
+		if p, ok := m.prev[root]; ok && p.start == u.Start {
+			elapsed := now.Sub(p.at).Seconds()
+			if elapsed < 0.5 {
+				// Too short an interval is noisy: keep the older sample.
+				next[root] = p
+				continue
+			}
+			if u.Ticks >= p.ticks {
+				out[root] = float64(u.Ticks-p.ticks) / clockTicks / elapsed * 100
+			}
+		}
+		next[root] = cur
+	}
+	m.prev = next
+	return out
 }

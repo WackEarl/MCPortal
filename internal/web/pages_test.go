@@ -53,6 +53,15 @@ type env struct {
 	key  *auth.SecretKey
 	logs *syncBuffer
 	ip   string // the client address the pages see
+
+	mu      sync.Mutex
+	servers []ServerStatus // what the status page lists
+}
+
+func (e *env) setServers(s []ServerStatus) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.servers = s
 }
 
 func newEnv(t *testing.T, withPassword bool) *env {
@@ -80,6 +89,11 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	pages := New(Options{
 		Store: st, Unlock: svc, Clock: clk, Logger: slog.New(slog.NewJSONHandler(e.logs, nil)), SecretKey: key,
 		LockedServers: func() []string { return []string{"mail"} }, InsecureCookies: true,
+		Servers: func() []ServerStatus {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.servers
+		},
 		ClientIP: func(*http.Request) netip.Addr { return netip.MustParseAddr(e.ip) },
 	})
 	mux := http.NewServeMux()

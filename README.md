@@ -40,6 +40,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/servers-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/servers.png">
+    <img src="docs/assets/servers.png" alt="MCPortal servers page: a table with one row per configured server showing its kind, status, uptime, memory, CPU use, number of tools and last error; the header links to the Servers and Unlock pages" width="900">
+  </picture>
+</p>
+
 > **Status:** release candidates for test setups. The design is in [docs/SPEC.md](docs/SPEC.md); see the [changelog](CHANGELOG.md) for what changed.
 
 ## 💡 Why MCPortal?
@@ -214,7 +222,7 @@ mcportal passwd        # reads the password twice from stdin (no echo on a termi
 mcportal totp enable   # optional; needs MCPORTAL_SECRET_KEY
 ```
 
-Or let MCPortal set it at start from a file, see below. It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
+Or let MCPortal set it at start from a file, see below. It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The servers page `/servers`, behind the same login, lists every configured server with its kind, status, uptime, memory, CPU use, number of tools and last error, and refreshes itself the same way. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
 
 <p align="center">
   <picture>
@@ -260,7 +268,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 - Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
 - Fixed packages: servers start from `npm:` and `pypi:` packages that are installed once at an exact version from a lock file (hash-checked), without `npx` or `uvx`
 - Container wake for HTTP servers behind a Docker socket proxy
-- Memory per server: `list_servers`, `wake_server`, `/health` (with a bot token) and `/metrics` show the resident memory of each running stdio server
+- Memory and CPU per server: `list_servers`, `wake_server`, `/health` (with a bot token), `/metrics` and the servers page `/servers` show the resident memory and the CPU use of each running stdio server
 - Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
 - Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
 - [Signed events](docs/deployment.md#signed-events) (server down/up, unlock granted/expired/revoked) to your own receivers, HMAC-signed, filterable by event type, bot and server (for example to wake a bot when its unlock is approved), with retries and a queue that never blocks MCPortal

@@ -223,7 +223,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	mux.Handle("GET /health", healthHandler(authn, sv, version))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
 	web.New(web.Options{
-		Store: db, Unlock: us, LockedServers: lockedServers(sv), Logger: log, SecretKey: secretKey,
+		Store: db, Unlock: us, LockedServers: lockedServers(sv), Servers: statusPageServers(sv), Logger: log, SecretKey: secretKey,
 		ClientIP: authn.ClientIP, InsecureCookies: strings.HasPrefix(settings.PublicURL, "http://"),
 	}).Register(mux)
 	if pm != nil && settings.MetricsListen == "" {
@@ -368,10 +368,13 @@ func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version
 			Error  string `json:"error,omitempty"`
 			// MemoryBytes is the resident memory of a running stdio server.
 			MemoryBytes *int64 `json:"memoryBytes,omitempty"`
+			// CPUPercent is the CPU use of a running stdio server since the
+			// previous status request, in percent of one core.
+			CPUPercent *float64 `json:"cpuPercent,omitempty"`
 		}
 		servers := []server{}
 		for _, info := range sv.List() {
-			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error, MemoryBytes: info.MemoryBytes})
+			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error, MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": version, "servers": servers})
@@ -529,4 +532,24 @@ func provisionOptions(settings *config.Settings, cfg *config.Config) provision.O
 		opts.Bots = cfg.Provision
 	}
 	return opts
+}
+
+// serverStatuses lists the configured servers for the status page.
+func statusPageServers(sv *supervisor.Supervisor) func() []web.ServerStatus {
+	return func() []web.ServerStatus {
+		infos := sv.List()
+		out := make([]web.ServerStatus, 0, len(infos))
+		for _, info := range infos {
+			st := web.ServerStatus{
+				Name: info.Name, Kind: string(info.Config.Kind), Status: string(info.Status),
+				Since: info.Since, MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent,
+				Tools: len(info.Tools), ToolsKnown: info.ToolsKnown, Error: info.LastError,
+			}
+			if info.Config.Error != "" {
+				st.Error = info.Config.Error
+			}
+			out = append(out, st)
+		}
+		return out
+	}
 }

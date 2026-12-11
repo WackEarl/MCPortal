@@ -11,6 +11,10 @@
 
   const regions = Array.from(document.querySelectorAll("[data-live]"));
   if (regions.length === 0 || !window.fetch || !window.DOMParser || !window.AbortController) return;
+  // The page names its refresh address and where to sign in again; the
+  // overview uses the defaults.
+  const LIVE_URL = document.body.dataset.liveUrl || "/unlock/live";
+  const LOGIN_URL = document.body.dataset.loginUrl || "/login?next=/unlock";
   const status = document.getElementById("live-status");
   const announce = document.getElementById("live-announce");
   const baseTitle = document.title;
@@ -96,7 +100,7 @@
     pending = new AbortController();
     const abort = window.setTimeout(() => pending.abort(), TIMEOUT);
     try {
-      const resp = await fetch("/unlock/live", {
+      const resp = await fetch(LIVE_URL, {
         credentials: "same-origin",
         cache: "no-store",
         headers: { Accept: "text/html" },
@@ -104,7 +108,7 @@
       });
       if (resp.status === 401) {
         stopped = true;
-        setStatus("Your session ended, so this page stopped updating.", { href: "/login?next=/unlock", text: "Sign in again" });
+        setStatus("Your session ended, so this page stopped updating.", { href: LOGIN_URL, text: "Sign in again" });
         return;
       }
       if (!resp.ok) throw new Error("status " + resp.status);

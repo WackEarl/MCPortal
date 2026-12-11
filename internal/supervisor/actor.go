@@ -138,6 +138,7 @@ func (a *actor) run(ctx context.Context) {
 			}
 		case <-connDone:
 			a.log.Warn("connection lost")
+			a.s.setLastError("connection lost")
 			a.lost(ctx)
 		case <-timerC(a.idle):
 			a.idleFired(ctx)
@@ -426,6 +427,7 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 			werr = ErrWakeTimeout
 		}
 		a.log.Warn("connect failed", "error", r.err.Error())
+		a.s.setLastError(r.err.Error())
 		a.failWaiters(werr)
 		a.setStatus(StatusDown)
 		a.scheduleBackoff()
@@ -437,6 +439,8 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 	}
 	a.s.setTools(r.tools, true)
 	a.upSince = a.opts().Clock.Now()
+	a.s.setSince(a.upSince)
+	a.s.setLastError("")
 	a.pingFailures = 0
 	a.setStatus(StatusUp)
 	for _, w := range a.waiters {
@@ -489,6 +493,7 @@ func (a *actor) detach(ctx context.Context) {
 	l := a.current
 	a.current = nil
 	a.s.setProcessGroup(0)
+	a.s.setSince(time.Time{})
 	if l == nil {
 		return
 	}
@@ -669,6 +674,7 @@ func (a *actor) shutdown(ctx context.Context) {
 		a.draining[a.current] = true
 		a.current = nil
 		a.s.setProcessGroup(0)
+		a.s.setSince(time.Time{})
 	}
 	for l := range a.draining {
 		if l.drain != nil {

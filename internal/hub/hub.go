@@ -288,6 +288,7 @@ type serverEntry struct {
 	Description   string     `json:"description"`
 	Status        string     `json:"status"`
 	MemoryBytes   *int64     `json:"memoryBytes,omitempty"`
+	CPUPercent    *float64   `json:"cpuPercent,omitempty"`
 	ToolCount     *int       `json:"toolCount,omitempty"`
 	Error         string     `json:"error,omitempty"`
 	Locked        bool       `json:"locked,omitempty"`
@@ -303,7 +304,7 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 			continue
 		}
 		cfg := info.Config
-		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status), MemoryBytes: info.MemoryBytes}
+		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status), MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent}
 		if e.Description == "" {
 			e.Description = info.Name
 		}
@@ -581,6 +582,9 @@ func statusResult(name string, info supervisor.Info) map[string]any {
 	out := map[string]any{"server": name, "status": string(info.Status)}
 	if info.MemoryBytes != nil {
 		out["memoryBytes"] = *info.MemoryBytes
+	}
+	if info.CPUPercent != nil {
+		out["cpuPercent"] = *info.CPUPercent
 	}
 	return out
 }

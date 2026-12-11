@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"sync"
+	"time"
 
 	"context"
 
@@ -23,7 +24,9 @@ type server struct {
 	status     Status
 	tools      []*mcp.Tool
 	toolsKnown bool
-	pgid       int // process group of the running stdio child, 0 if none
+	pgid       int       // process group of the running stdio child, 0 if none
+	since      time.Time // when the current session came up
+	lastError  string    // why the last start failed or the connection was lost
 }
 
 func (s *server) info() Info {
@@ -32,11 +35,26 @@ func (s *server) info() Info {
 	return Info{Name: s.name, Config: s.cfg, Status: s.status, Tools: s.tools, ToolsKnown: s.toolsKnown}
 }
 
-// processGroup returns the process group of the running stdio child, 0 if none.
-func (s *server) processGroup() int {
+// setSince records when the current session came up (zero: none).
+func (s *server) setSince(t time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pgid
+	s.since = t
+}
+
+// setLastError records why the last start failed or the connection was lost.
+func (s *server) setLastError(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastError = msg
+}
+
+// state returns the process group, the time the session came up and the last
+// error.
+func (s *server) state() (int, time.Time, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pgid, s.since, s.lastError
 }
 
 // setProcessGroup records the process group of the running child (0: none).
