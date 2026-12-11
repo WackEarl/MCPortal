@@ -117,7 +117,7 @@ go build -o mcportal ./cmd/mcportal
 MCPORTAL_CONFIG=examples/mcp.json MCPORTAL_DATA=./data ./mcportal serve
 ```
 
-Without the container, the stdio servers run as the same user as MCPortal; the separation of the servers (`MCPORTAL_CHILD_UID`) needs root and is meant for the image.
+Without the container, the stdio servers run as the same user as MCPortal; the separation of the servers (`MCPORTAL_CHILD_UID`) needs root and is meant for the image. Even then, MCPortal's own environment (`/proc/<pid>/environ`) is closed to them.
 
 ### Connect a bot
 

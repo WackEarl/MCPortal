@@ -583,3 +583,17 @@ func TestCancelledHandshakeKillsHungChildImmediately(t *testing.T) {
 		t.Errorf("Connect(cancelled) took %v, want a prompt return (grace is %v)", d, grace)
 	}
 }
+
+func TestStdioChildCannotReadParentEnviron(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read it regardless")
+	}
+	s := connect(t.Context(), t, stdioServer(nil), Options{})
+	res, err := s.Call(t.Context(), "read_parent_environ", nil, time.Minute)
+	if err != nil {
+		t.Fatalf("Call(read_parent_environ) error = %v", err)
+	}
+	if got := resultText(t, res); !strings.HasPrefix(got, "BLOCKED") {
+		t.Errorf("child under MCPortal's UID reads the parent's environment: %s", got)
+	}
+}

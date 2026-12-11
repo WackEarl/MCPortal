@@ -242,12 +242,14 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 		s.t.Errorf("fakedocker: hijack: %v", err)
 		return
 	}
-	_, _ = io.WriteString(brw, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-	_ = brw.Flush()
+	// Register the stream before the client can see the 101, so that a
+	// start right after the attach always finds it.
 	s.mu.Lock()
 	c.conn = conn
 	c.stdin = brw
 	s.mu.Unlock()
+	_, _ = io.WriteString(brw, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	_ = brw.Flush()
 }
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {

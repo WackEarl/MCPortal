@@ -120,6 +120,14 @@ func NewServer() *mcp.Server {
 			pgid, _ := syscall.Getpgid(0)
 			return text(fmt.Sprintf("%d %d %d %d", os.Getuid(), os.Getgid(), pgid, os.Getpid())), nil, nil
 		})
+	mcp.AddTool(s, &mcp.Tool{Name: "read_parent_environ", Description: "Try to read the parent's environment."},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			b, err := os.ReadFile("/proc/" + strconv.Itoa(os.Getppid()) + "/environ")
+			if err != nil {
+				return text("BLOCKED: " + err.Error()), nil, nil //nolint:nilerr // the denial is the answer
+			}
+			return text(fmt.Sprintf("ALLOWED %d bytes", len(b))), nil, nil
+		})
 	mcp.AddTool(s, &mcp.Tool{Name: "spawn", Description: "Start a grandchild."},
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			// The grandchild must outlive this call; it ends with its

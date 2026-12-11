@@ -18,7 +18,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/harden"
 )
+
+// noDump makes MCPortal non-dumpable before the first child exists, once.
+var noDump = sync.OnceValue(harden.NoDump)
 
 // childEnvVars are taken from MCPortal's environment. Everything else, in
 // particular the secrets used for ${VAR} substitution, stays private.
@@ -71,6 +75,12 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 	lookup := opts.Lookup
 	if lookup == nil {
 		lookup = os.LookupEnv
+	}
+	// A child under MCPortal's own UID must not read /proc/<ppid>/environ,
+	// where the secrets of ${VAR} substitution live. Refuse to start rather
+	// than run a child that could.
+	if err := noDump(); err != nil {
+		return nil, nil, fmt.Errorf("harden process before starting %s: %w", srv.Name, err)
 	}
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
