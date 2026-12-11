@@ -104,6 +104,8 @@ func TestHelpListsEveryFlag(t *testing.T) {
 		"validate": {"validate", "--no-such-flag"},
 		"parity":   {"parity", "--no-such-flag"},
 		"audit":    {"audit", "--no-such-flag"},
+		"update":   {"update", "--no-such-flag"},
+		"packages": {"packages", "prune", "--no-such-flag"},
 		"unlock":   {"unlock", "grant", "--no-such-flag"},
 	}
 	for name, args := range cases {

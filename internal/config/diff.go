@@ -3,6 +3,8 @@ package config
 import (
 	"maps"
 	"slices"
+
+	"github.com/WackEarl/mcportal/internal/packages"
 )
 
 // ChangeKind describes what a reload does with one server.
@@ -63,6 +65,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	}
 	add("type", o.Kind != c.Kind)
 	add("command", o.Command != c.Command)
+	add("package", !packageEqual(o.Package, c.Package))
 	add("args", !slices.Equal(o.Args, c.Args))
 	add("env", !maps.Equal(o.Env, c.Env))
 	add("url", o.URL != c.URL)
@@ -99,6 +102,13 @@ func wakeSettingsEqual(a, b *Wake) bool {
 }
 
 func sandboxEqual(a, b *Sandbox) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func packageEqual(a, b *packages.Ref) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
