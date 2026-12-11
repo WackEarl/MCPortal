@@ -197,7 +197,7 @@ mcportal passwd        # reads the password twice from stdin (no echo on a termi
 mcportal totp enable   # optional; needs MCPORTAL_SECRET_KEY
 ```
 
-It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`.
+It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
 
 <p align="center">
   <picture>
