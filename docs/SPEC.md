@@ -53,7 +53,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 
 ### 3.1 Claude-style `mcp.json` (`mcpServers`)
 
-File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level only `mcpServers`. Supported fields per server:
+File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and the optional `bots` (see 12.3). Supported fields per server:
 
 | Field | Meaning |
 |---|---|
@@ -323,12 +323,32 @@ A third-party stdio server can run in a locked-down container instead of a proce
 
 **Tests:** The transport and the lifecycle run against a fake Docker API (`internal/testutil/fakedocker`), which keeps the tests independent of a Docker daemon.
 
+### 12.3 Per-bot server lists (in v1)
+By default every bot reaches every server. The optional top-level object `bots` limits that per bot:
+
+```json
+"bots": {
+  "researcher": { "servers": ["fetch", "search"] },
+  "guest":      { "servers": [] }
+}
+```
+
+**Semantics:**
+- A bot **without** an entry is not restricted (existing setups keep working).
+- A bot **with** an entry reaches exactly the listed servers and nothing else: unknown names, servers added to `mcpServers` later and servers with a config error are closed to it until they are listed (deny by default). An empty list closes everything.
+- `list_servers` omits the other servers. `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock` and `lock_server` for a server off the list answer exactly like for a server that does not exist (`unknown_server`, same text), so the list cannot be used to find out which servers exist. The check runs **before** anything else: a denied request never wakes a server, never opens an unlock request and is only logged (`server is not on the bot's list`, with bot and server).
+- The lists are not a replacement for `unlock`: a listed server keeps its locked tools and filters.
+
+**Strictness (fail closed):** a problem inside one entry (unknown field such as the typo `server`, missing or malformed `servers`, an empty name) puts **that bot** out of service: it gets no servers, and the config gets a warning `bots.<bot>: …; the bot gets no servers`. A `bots` value that is not an object, or a bot name that is not a valid bot name (`a-z`, `0-9`, `_`, `-`, at most 64 characters, so `Alpha` is rejected), makes the whole config invalid: at start MCPortal does not run, on reload the previous config stays active. A listed server that does not exist is a warning (it may be added later; it stays on the list). `mcportal serve` additionally logs a warning for every bot in `bots` that has no active token (usually a typo in the name).
+
+**Hot reload:** the lists are part of `mcp.json` and follow the file's reload; they take effect for the next request, also on sessions that are already open, and before the servers of the new config are started or stopped.
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, i.e. packages 1–10.
-**v2 (assess individually):** `unlock.via` per server (approk/password/both); server allowlist per bot; OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; metrics endpoint; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
+**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3).
+**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; metrics endpoint; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
 

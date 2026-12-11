@@ -98,6 +98,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		return err
 	}
 	defer db.Close()
+	warnUnknownBots(ctx, log, db, cfg.Access)
 
 	if n, err := db.CountActiveClients(ctx); err != nil {
 		return err
@@ -168,6 +169,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		UnlockPage: unlockPage(db, settings.PublicURL),
 	})
 	hb.SetUnlockVisible(cfg.HasUnlock())
+	hb.SetAccess(cfg.Access)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
@@ -203,7 +205,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
+			// Access lists first: a tightened list must not wait for servers
+			// that are being stopped.
+			hb.SetAccess(c.Access)
 			logConfig(log, c, docker)
+			warnUnknownBots(ctx, log, db, c.Access)
 			if _, err := sv.Reload(ctx, c); err != nil {
 				log.Warn("config reload interrupted", "error", err.Error())
 			}
@@ -352,6 +358,30 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 }
 
 // dockerProxies tells which Docker socket proxies are configured.
+// warnUnknownBots logs the bots of the access lists that have no active
+// token: usually a typo in the bot name, which would leave the real bot
+// without its list.
+func warnUnknownBots(ctx context.Context, log *slog.Logger, db *store.Store, access *config.Access) {
+	bots := access.Bots()
+	if len(bots) == 0 {
+		return
+	}
+	clients, err := db.ListClients(ctx)
+	if err != nil {
+		log.Warn("checking the bots of the access lists failed", "error", err.Error())
+		return
+	}
+	active := map[string]bool{}
+	for _, c := range clients {
+		active[c.Name] = !c.Disabled
+	}
+	for _, bot := range bots {
+		if !active[bot] {
+			log.Warn("an access list names a bot without an active token", "bot", bot)
+		}
+	}
+}
+
 type dockerProxies struct{ wake, sandbox bool }
 
 // logConfig logs the servers that need attention. docker tells which Docker

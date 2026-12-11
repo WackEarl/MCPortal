@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -63,6 +64,8 @@ type Hub struct {
 	log    *slog.Logger
 	server *mcp.Server
 	opts   Options
+
+	access atomic.Pointer[config.Access]
 
 	mu            sync.Mutex
 	unlockVisible bool
@@ -222,8 +225,32 @@ func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.Ca
 	return errorResult(te), nil
 }
 
-// serverInfo looks a server up and rejects servers with a config error.
-func (h *Hub) serverInfo(name string) (supervisor.Info, error) {
+// SetAccess replaces the per-bot access lists (the "bots" part of the
+// config). It takes effect for the next request; a nil value allows
+// everything.
+func (h *Hub) SetAccess(a *config.Access) { h.access.Store(a) }
+
+// allowed reports whether the bot of ctx may use server. A request without a
+// bot (which the authentication in front of the hub never lets through) is
+// not restricted.
+func (h *Hub) allowed(ctx context.Context, server string) bool {
+	bot, ok := auth.Bot(ctx)
+	if !ok {
+		return true
+	}
+	return h.access.Load().Allows(bot, server)
+}
+
+// serverInfo looks a server up and rejects servers with a config error and
+// servers the bot may not use. A server that is not on the bot's list is
+// reported exactly like one that does not exist, so that the list cannot be
+// used to find out which servers exist.
+func (h *Hub) serverInfo(ctx context.Context, name string) (supervisor.Info, error) {
+	if !h.allowed(ctx, name) {
+		bot, _ := auth.Bot(ctx)
+		h.log.Info("server is not on the bot's list", "bot", bot, "server", name)
+		return supervisor.Info{}, supervisor.ErrUnknownServer
+	}
 	info, err := h.b.Info(name)
 	if err != nil {
 		return info, err
@@ -249,6 +276,9 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 	bot, _ := auth.Bot(ctx)
 	servers := []serverEntry{}
 	for _, info := range h.b.List() {
+		if !h.allowed(ctx, info.Name) {
+			continue
+		}
 		cfg := info.Config
 		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status)}
 		if e.Description == "" {
@@ -316,7 +346,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	if te != nil {
 		return errorResult(te), nil
 	}
-	info, err := h.serverInfo(a.Server)
+	info, err := h.serverInfo(ctx, a.Server)
 	if err != nil {
 		return h.fail(ctx, ToolListTools, a.Server, err)
 	}
@@ -342,7 +372,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 }
 
 func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Info, *mcp.Tool, error) {
-	info, err := h.serverInfo(server)
+	info, err := h.serverInfo(ctx, server)
 	if err != nil {
 		return info, nil, err
 	}
@@ -388,7 +418,7 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 	if te != nil {
 		return errorResult(te), nil
 	}
-	info, err := h.serverInfo(a.Server)
+	info, err := h.serverInfo(ctx, a.Server)
 	if err != nil {
 		return h.fail(ctx, ToolCallTool, a.Server, err)
 	}
@@ -430,7 +460,7 @@ func (h *Hub) wakeServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(a.Server); err != nil {
+	if _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolWakeServer, a.Server, err)
 	}
 	err := h.b.Wake(ctx, a.Server)
@@ -450,7 +480,7 @@ func (h *Hub) sleepServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(a.Server); err != nil {
+	if _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolSleepServer, a.Server, err)
 	}
 	if err := h.b.Sleep(ctx, a.Server); err != nil {
@@ -465,7 +495,7 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if te != nil {
 		return errorResult(te), nil
 	}
-	info, err := h.serverInfo(a.Server)
+	info, err := h.serverInfo(ctx, a.Server)
 	if err != nil {
 		return h.fail(ctx, ToolRequestUnlock, a.Server, err)
 	}
@@ -510,7 +540,7 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(a.Server); err != nil {
+	if _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolLockServer, a.Server, err)
 	}
 	n := 0
