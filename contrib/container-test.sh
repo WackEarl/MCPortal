@@ -11,6 +11,11 @@ name="mcportal-container-test-$$"
 work="$(mktemp -d)"
 
 cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "== container log (the test failed)"
+    docker logs "$name" 2>&1 | tail -n 80 || true
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
