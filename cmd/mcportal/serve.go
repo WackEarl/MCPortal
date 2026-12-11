@@ -366,10 +366,12 @@ func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version
 			Name   string `json:"name"`
 			Status string `json:"status"`
 			Error  string `json:"error,omitempty"`
+			// MemoryBytes is the resident memory of a running stdio server.
+			MemoryBytes *int64 `json:"memoryBytes,omitempty"`
 		}
 		servers := []server{}
 		for _, info := range sv.List() {
-			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error})
+			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error, MemoryBytes: info.MemoryBytes})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": version, "servers": servers})

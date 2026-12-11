@@ -334,7 +334,7 @@ func TestFilterAndLockActBeforeWake(t *testing.T) {
 
 func TestWakeAndSleep(t *testing.T) {
 	e := newEnv(t, nil)
-	var out map[string]string
+	var out map[string]any
 	e.ok(ToolWakeServer, map[string]any{"server": "local"}, &out)
 	if out["status"] != "up" {
 		t.Errorf("wake_server status = %q, want up", out["status"])

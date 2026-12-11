@@ -432,6 +432,9 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 		return
 	}
 	a.current = &lease{conn: r.conn, tools: r.tools, cancel: r.cancel, containers: r.started}
+	if g, ok := r.conn.(processGroup); ok {
+		a.s.setProcessGroup(g.ProcessGroup())
+	}
 	a.s.setTools(r.tools, true)
 	a.upSince = a.opts().Clock.Now()
 	a.pingFailures = 0
@@ -485,6 +488,7 @@ func (a *actor) detach(ctx context.Context) {
 	stopTimer(&a.ping)
 	l := a.current
 	a.current = nil
+	a.s.setProcessGroup(0)
 	if l == nil {
 		return
 	}
@@ -664,6 +668,7 @@ func (a *actor) shutdown(ctx context.Context) {
 	if a.current != nil {
 		a.draining[a.current] = true
 		a.current = nil
+		a.s.setProcessGroup(0)
 	}
 	for l := range a.draining {
 		if l.drain != nil {

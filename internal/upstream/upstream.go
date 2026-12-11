@@ -221,6 +221,19 @@ func (c *Connector) fromPackage(ctx context.Context, srv *config.Server, budget 
 // child exited).
 func (s *Session) Done() <-chan struct{} { return s.done }
 
+// ProcessGroup returns the process group of a stdio server's child, which is
+// the PID of the child itself; 0 for HTTP and docker servers, which have no
+// local process tree.
+func (s *Session) ProcessGroup() int {
+	p, ok := s.kid.(*process)
+	if !ok {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pgid
+}
+
 // Stderr returns the last lines the child wrote to stderr (stdio and docker).
 func (s *Session) Stderr() string {
 	if s.kid == nil {

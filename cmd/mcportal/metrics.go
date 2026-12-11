@@ -54,6 +54,16 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 			}
 			return out
 		})
+	reg.NewGaugeFunc("mcportal_server_memory_bytes", "Resident memory of the process tree of each running stdio server; absent for servers that are not running, for HTTP and docker servers and where it cannot be read.",
+		[]string{"server"}, func() []metrics.Sample {
+			var out []metrics.Sample
+			for _, info := range sv.List() {
+				if info.MemoryBytes != nil {
+					out = append(out, metrics.Sample{Values: []string{info.Name}, Value: float64(*info.MemoryBytes)})
+				}
+			}
+			return out
+		})
 	return m
 }
 

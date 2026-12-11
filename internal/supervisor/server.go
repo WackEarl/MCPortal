@@ -23,12 +23,27 @@ type server struct {
 	status     Status
 	tools      []*mcp.Tool
 	toolsKnown bool
+	pgid       int // process group of the running stdio child, 0 if none
 }
 
 func (s *server) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Info{Name: s.name, Config: s.cfg, Status: s.status, Tools: s.tools, ToolsKnown: s.toolsKnown}
+}
+
+// processGroup returns the process group of the running stdio child, 0 if none.
+func (s *server) processGroup() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pgid
+}
+
+// setProcessGroup records the process group of the running child (0: none).
+func (s *server) setProcessGroup(pgid int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pgid = pgid
 }
 
 func (s *server) setStatus(st Status) {

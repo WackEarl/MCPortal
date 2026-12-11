@@ -18,6 +18,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/procmem"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/upstream"
 )
@@ -64,6 +65,12 @@ type Conn interface {
 	Ping(ctx context.Context) error
 	Done() <-chan struct{}
 	Close(ctx context.Context) error
+}
+
+// processGroup is implemented by connections that can name the process group
+// of their stdio child, for the memory shown in the status.
+type processGroup interface {
+	ProcessGroup() int
 }
 
 // Connector opens sessions. For stdio servers ctx is the lifetime of the
@@ -341,6 +348,10 @@ type Info struct {
 	// ToolsKnown is false if there is none yet.
 	Tools      []*mcp.Tool
 	ToolsKnown bool
+	// MemoryBytes is the resident memory of a running stdio server's process
+	// tree; nil when the server is not running, has no local process (HTTP,
+	// docker) or the memory cannot be read.
+	MemoryBytes *int64
 }
 
 // List returns all servers sorted by name.
@@ -355,6 +366,7 @@ func (sv *Supervisor) List() []Info {
 	for _, s := range servers {
 		out = append(out, s.info())
 	}
+	sv.addMemory(out)
 	slices.SortFunc(out, func(a, b Info) int {
 		switch {
 		case a.Name < b.Name:
@@ -373,7 +385,10 @@ func (sv *Supervisor) Info(name string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return s.info(), nil
+	info := s.info()
+	one := []Info{info}
+	sv.addMemory(one)
+	return one[0], nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -478,4 +493,27 @@ func readOnly(tools []*mcp.Tool, name string) bool {
 		}
 	}
 	return false
+}
+
+// addMemory fills MemoryBytes of the running stdio servers from one read of
+// /proc.
+func (sv *Supervisor) addMemory(infos []Info) {
+	sv.mu.RLock()
+	groups := make([]int, 0, len(infos))
+	pgids := make(map[string]int, len(infos))
+	for _, info := range infos {
+		if s, ok := sv.servers[info.Name]; ok {
+			if pgid := s.processGroup(); pgid > 0 {
+				pgids[info.Name] = pgid
+				groups = append(groups, pgid)
+			}
+		}
+	}
+	sv.mu.RUnlock()
+	rss := procmem.TreesRSS(groups)
+	for i := range infos {
+		if v, ok := rss[pgids[infos[i].Name]]; ok {
+			infos[i].MemoryBytes = &v
+		}
+	}
 }

@@ -287,6 +287,7 @@ type serverEntry struct {
 	Name          string     `json:"name"`
 	Description   string     `json:"description"`
 	Status        string     `json:"status"`
+	MemoryBytes   *int64     `json:"memoryBytes,omitempty"`
 	ToolCount     *int       `json:"toolCount,omitempty"`
 	Error         string     `json:"error,omitempty"`
 	Locked        bool       `json:"locked,omitempty"`
@@ -302,7 +303,7 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 			continue
 		}
 		cfg := info.Config
-		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status)}
+		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status), MemoryBytes: info.MemoryBytes}
 		if e.Description == "" {
 			e.Description = info.Name
 		}
@@ -556,7 +557,7 @@ func (h *Hub) wakeServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 		return h.fail(ctx, ToolWakeServer, a.Server, err)
 	}
 	info, _ := h.b.Info(a.Server) // existence was checked above
-	return result(map[string]any{"server": a.Server, "status": string(info.Status)})
+	return result(statusResult(a.Server, info))
 }
 
 func (h *Hub) sleepServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -571,7 +572,17 @@ func (h *Hub) sleepServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 		return h.fail(ctx, ToolSleepServer, a.Server, err)
 	}
 	info, _ := h.b.Info(a.Server) // existence was checked above
-	return result(map[string]any{"server": a.Server, "status": string(info.Status)})
+	return result(statusResult(a.Server, info))
+}
+
+// statusResult is the answer of wake_server and sleep_server: the status and,
+// for a running stdio server whose memory can be read, its resident memory.
+func statusResult(name string, info supervisor.Info) map[string]any {
+	out := map[string]any{"server": name, "status": string(info.Status)}
+	if info.MemoryBytes != nil {
+		out["memoryBytes"] = *info.MemoryBytes
+	}
+	return out
 }
 
 func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
