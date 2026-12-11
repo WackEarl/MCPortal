@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -341,4 +343,84 @@ func TestIPv6FailuresAreThrottledPerNetwork(t *testing.T) {
 	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:3::1]:1234"); rec.Code != http.StatusOK {
 		t.Errorf("other /64: %d, want 200", rec.Code)
 	}
+}
+
+// FuzzClientIP: whatever a client puts into X-Forwarded-For or RemoteAddr, the
+// address is never invented by an untrusted peer, and a trusted proxy's
+// right-most untrusted hop cannot be overridden by what stands left of it.
+func FuzzClientIP(f *testing.F) {
+	f.Add("203.0.113.9:4000", "198.51.100.7", "10.0.0.0/8")
+	f.Add("10.0.0.2:4000", "198.51.100.7, 10.0.0.9", "10.0.0.0/8")
+	f.Add("10.0.0.2:4000", "1.1.1.1, 198.51.100.7", "10.0.0.0/8")
+	f.Add("10.0.0.2:4000", "garbage, 198.51.100.7", "10.0.0.0/8")
+	f.Add("10.0.0.2:4000", "198.51.100.7, garbage", "10.0.0.0/8")
+	f.Add("[fe80::1%eth0]:4000", "::1", "::/0")
+	f.Add("[::ffff:10.0.0.2]:4000", "::ffff:203.0.113.9", "10.0.0.0/8")
+	f.Add("10.0.0.2", "", "10.0.0.0/8")
+	f.Add("not an address", "1.2.3.4", "10.0.0.0/8")
+	f.Add("10.0.0.2:4000", strings.Repeat("10.0.0.1, ", 500)+"198.51.100.7", "10.0.0.0/8")
+	f.Fuzz(func(t *testing.T, remote, xff, trusted string) {
+		prefixes, err := ParsePrefixes(trusted)
+		if err != nil {
+			return
+		}
+		a := New(Options{TrustedProxies: prefixes})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		req.Header.Set("X-Forwarded-For", xff)
+		got := a.ClientIP(req)
+
+		host, _, err := net.SplitHostPort(remote)
+		if err != nil {
+			host = remote
+		}
+		peer, perr := netip.ParseAddr(host)
+		if perr != nil {
+			if got.IsValid() {
+				t.Errorf("ClientIP() = %v for the unparsable peer %q", got, remote)
+			}
+			return
+		}
+		peer = peer.Unmap()
+		if !a.trusted(peer) {
+			if got != peer {
+				t.Errorf("ClientIP() = %v for the untrusted peer %v, want the peer (X-Forwarded-For %q)", got, peer, xff)
+			}
+			return
+		}
+		// Trusted peer: the right-most hop decides when it parses and is untrusted.
+		hops := strings.Split(xff, ",")
+		if hop, err := netip.ParseAddr(strings.TrimSpace(hops[len(hops)-1])); err == nil {
+			if hop = hop.Unmap(); !a.trusted(hop) && got != hop {
+				t.Errorf("ClientIP() = %v, want the right-most untrusted hop %v", got, hop)
+			}
+		}
+		if !got.IsValid() {
+			t.Errorf("ClientIP() invalid for the trusted peer %v", peer)
+		}
+	})
+}
+
+// FuzzThrottleKey: IPv6 clients are counted per /64 and the key is stable.
+func FuzzThrottleKey(f *testing.F) {
+	for _, s := range []string{"203.0.113.9", "2001:db8::1", "2001:db8:0:1:ffff::1", "::ffff:1.2.3.4", "fe80::1%eth0", "::"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return
+		}
+		key := ThrottleKey(addr)
+		if again := ThrottleKey(key); again != key {
+			t.Errorf("ThrottleKey is not idempotent: %v -> %v -> %v", addr, key, again)
+		}
+		if addr.Is6() && !addr.Is4In6() {
+			if p, _ := netip.PrefixFrom(addr, 64).Addr().Prefix(64); !p.Contains(key) || key != p.Addr() {
+				t.Errorf("ThrottleKey(%v) = %v, want the /64 base %v", addr, key, p.Addr())
+			}
+		} else if key != addr {
+			t.Errorf("ThrottleKey(%v) = %v, want the address itself", addr, key)
+		}
+	})
 }

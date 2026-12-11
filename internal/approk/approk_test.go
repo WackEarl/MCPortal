@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,15 +36,24 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	fake := approkfake.New(approk.DefaultAction)
-	t.Cleanup(fake.Close)
+	return newEnvAt(t, filepath.Join(t.TempDir(), "data"), nil)
+}
+
+// newEnvAt is newEnv with the data directory and, if fake is not nil, the
+// approk fake given: a second environment on the same directory is a restart.
+func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
+	t.Helper()
+	if fake == nil {
+		fake = approkfake.New(approk.DefaultAction)
+		t.Cleanup(fake.Close)
+	}
 	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token})
 	if err != nil {
 		t.Fatal(err)
 	}
 	clk := clock.NewFake(time.Now())
 	fake.Now = clk.Now
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	st, err := store.Open(t.Context(), dir, clk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,4 +556,219 @@ func TestValidServerName(t *testing.T) {
 			t.Errorf("ValidServerName(%q) = %v, want %v", tt.name, got, tt.want)
 		}
 	}
+}
+
+// countingReconciler counts the read-backs a callback starts and can hold the
+// first one.
+type countingReconciler struct {
+	inner   approk.Reconciler
+	calls   atomic.Int32
+	entered chan struct{} // closed when the first call started
+	release chan struct{} // the first call waits for it, if not nil
+	once    sync.Once
+}
+
+func (c *countingReconciler) ReconcileRun(ctx context.Context, runID string) error {
+	c.calls.Add(1)
+	c.once.Do(func() {
+		close(c.entered)
+		if c.release != nil {
+			<-c.release
+		}
+	})
+	return c.inner.ReconcileRun(ctx, runID)
+}
+
+func signedCallback(t *testing.T, url string, clk clock.Clock, body []byte) int {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(body))
+	req.Header.Set(approk.HeaderSignature, approk.Sign(secret, clk.Now(), body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func grantCount(t *testing.T, st *store.Store) int {
+	t.Helper()
+	g, err := st.ListGrants(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(g)
+}
+
+// The same delivery arriving several times at once starts one read-back and
+// creates one grant; the copies that arrive while it runs are told to retry,
+// and afterwards the delivery is known.
+func TestConcurrentSameDeliveryReadsBackOnce(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	rec := &countingReconciler{inner: e.svc, entered: make(chan struct{}), release: make(chan struct{})}
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{Secret: secret, Clock: e.clk, Deliveries: e.st, Reconciler: rec}))
+	defer srv.Close()
+	body := []byte(`{"event":"run_finished","delivery_id":"d-1","run_id":"` + r.RunID + `"}`)
+
+	first := make(chan int, 1)
+	go func() { first <- signedCallback(t, srv.URL, e.clk, body) }()
+	<-rec.entered
+	var wg sync.WaitGroup
+	statuses := make(chan int, 9)
+	for range 9 {
+		wg.Go(func() { statuses <- signedCallback(t, srv.URL, e.clk, body) })
+	}
+	wg.Wait()
+	close(statuses)
+	for code := range statuses {
+		if code != http.StatusServiceUnavailable {
+			t.Errorf("a copy of the delivery that is being processed got %d, want 503", code)
+		}
+	}
+	if n := rec.calls.Load(); n != 1 {
+		t.Errorf("read-backs while the first is running = %d, want 1", n)
+	}
+	close(rec.release)
+	if code := <-first; code != http.StatusOK {
+		t.Errorf("first delivery = %d, want 200", code)
+	}
+	if n := grantCount(t, e.st); n != 1 {
+		t.Errorf("grants = %d, want 1", n)
+	}
+	if code := signedCallback(t, srv.URL, e.clk, body); code != http.StatusOK || rec.calls.Load() != 1 {
+		t.Errorf("replay after the delivery finished = %d with %d read-backs, want 200 and 1", code, rec.calls.Load())
+	}
+}
+
+// Ten identical deliveries racing without any gate: one grant, one read-back,
+// no 4xx, whatever the interleaving.
+func TestRacingSameDeliveryGrantsOnce(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	rec := &countingReconciler{inner: e.svc, entered: make(chan struct{})}
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{Secret: secret, Clock: e.clk, Deliveries: e.st, Reconciler: rec}))
+	defer srv.Close()
+	body := []byte(`{"event":"run_finished","delivery_id":"d-race","run_id":"` + r.RunID + `"}`)
+	var wg sync.WaitGroup
+	codes := make(chan int, 10)
+	for range 10 {
+		wg.Go(func() { codes <- signedCallback(t, srv.URL, e.clk, body) })
+	}
+	wg.Wait()
+	close(codes)
+	ok := 0
+	for code := range codes {
+		switch code {
+		case http.StatusOK:
+			ok++
+		case http.StatusServiceUnavailable:
+		default:
+			t.Errorf("status %d, want 200 or 503", code)
+		}
+	}
+	if ok == 0 {
+		t.Error("no copy was answered 200")
+	}
+	if n := rec.calls.Load(); n != 1 {
+		t.Errorf("read-backs = %d, want 1", n)
+	}
+	if n := grantCount(t, e.st); n != 1 {
+		t.Errorf("grants = %d, want 1", n)
+	}
+}
+
+// A delivery stays known over a restart: the replay is answered 200, starts no
+// read-back and brings back no grant that was revoked meanwhile.
+func TestReplayAfterRestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	e := newEnvAt(t, dir, nil)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	body := []byte(`{"event":"run_finished","delivery_id":"d-restart","run_id":"` + r.RunID + `"}`)
+	if code := signedCallback(t, e.cb.URL, e.clk, body); code != http.StatusOK || !granted(t, e) {
+		t.Fatalf("first delivery = %d, granted %v", code, granted(t, e))
+	}
+	if _, err := e.svc.Lock(t.Context(), "alpha", "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	e2 := newEnvAt(t, dir, e.fake)
+	rec := &countingReconciler{inner: e2.svc, entered: make(chan struct{})}
+	srv := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{Secret: secret, Clock: e2.clk, Deliveries: e2.st, Reconciler: rec}))
+	defer srv.Close()
+	if code := signedCallback(t, srv.URL, e2.clk, body); code != http.StatusOK {
+		t.Errorf("replay after the restart = %d, want 200", code)
+	}
+	if n := rec.calls.Load(); n != 0 {
+		t.Errorf("read-backs for the replay = %d, want 0", n)
+	}
+	if granted(t, e2) {
+		t.Error("the replay brought the revoked grant back")
+	}
+}
+
+// FuzzSignatureHeader feeds arbitrary signature headers, bodies and secrets to
+// the check. It must never panic, and it may only say yes to a header that
+// really carries the HMAC of this body: whatever is checked is re-derived here
+// from the header without the production parser.
+func FuzzSignatureHeader(f *testing.F) {
+	now := time.Unix(1_800_000_000, 0)
+	body := []byte(`{"delivery_id":"d","run_id":"r"}`)
+	good := approk.Sign(secret, now, body)
+	f.Add(good, body, secret)
+	f.Add("", body, secret)
+	f.Add("t=1800000000", body, secret)
+	f.Add("t=1800000000,v1=", body, secret)
+	f.Add("t=1800000000,v1=zz", body, secret)
+	f.Add("t=1800000000,v1=abc", body, secret) // odd length
+	f.Add("t=-1,v1=00", body, secret)
+	f.Add("t=99999999999999999999,v1=00", body, secret)
+	f.Add("v1=00,t=1800000000,v1=11", body, secret)
+	f.Add(strings.ToUpper(good), body, secret)
+	f.Add(good+",extra=1", body, secret)
+	f.Add(" "+good, body, secret)
+	f.Add(good, body, "")
+	f.Fuzz(func(t *testing.T, header string, body []byte, sec string) {
+		if !approk.Verify(sec, header, body, now) {
+			return
+		}
+		// Accepted: some "t=<ts>" and "v1=<hex>" in the header must match.
+		var ok bool
+		for _, ts := range fieldValues(header, "t") {
+			n, err := strconv.ParseInt(ts, 10, 64)
+			if err != nil {
+				continue
+			}
+			if d := now.Sub(time.Unix(n, 0)); d > 5*time.Minute || d < -time.Minute {
+				continue
+			}
+			want := approk.Sign(sec, time.Unix(n, 0), body)
+			for _, sig := range fieldValues(header, "v1") {
+				if strings.HasSuffix(want, ",v1="+strings.ToLower(sig)) && strings.HasPrefix(want, "t="+strconv.FormatInt(n, 10)+",") {
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			t.Errorf("Verify accepted %q for body %q and secret %q, but no t/v1 pair of it matches the HMAC", header, body, sec)
+		}
+	})
+}
+
+// fieldValues returns the values of all key=value pairs of a comma list.
+func fieldValues(header, key string) []string {
+	var out []string
+	for p := range strings.SplitSeq(header, ",") {
+		k, v, _ := strings.Cut(strings.TrimSpace(p), "=")
+		if k == key {
+			out = append(out, v)
+		}
+	}
+	return out
 }

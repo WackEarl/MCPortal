@@ -43,6 +43,14 @@ jobs:
         run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s ./internal/config
       - name: Fuzz the approk callback body (short)
         run: go test -run '^$' -fuzz '^FuzzCallbackBody$' -fuzztime 15s ./internal/approk
+      - name: Fuzz the signature header (short)
+        run: go test -run '^$' -fuzz '^FuzzSignatureHeader$' -fuzztime 15s ./internal/approk
+      - name: Fuzz the canonical form of tool arguments (short)
+        run: go test -run '^$' -fuzz '^FuzzCanonical$' -fuzztime 15s ./internal/unlock
+      - name: Fuzz the client address (short)
+        run: |
+          go test -run '^$' -fuzz '^FuzzClientIP$' -fuzztime 10s ./internal/auth
+          go test -run '^$' -fuzz '^FuzzThrottleKey$' -fuzztime 5s ./internal/auth
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
