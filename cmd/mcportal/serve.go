@@ -508,8 +508,8 @@ func childSeparationWarning(noChildUID bool, euid int) string {
 func provisionOptions(settings *config.Settings, cfg *config.Config) provision.Options {
 	opts := provision.Options{
 		OperatorFile: settings.OperatorFile,
-		ChildUID:             settings.ChildUID,
-		ChildGID:             settings.ChildGID,
+		ChildUID:     settings.ChildUID,
+		ChildGID:     settings.ChildGID,
 	}
 	if cfg != nil {
 		opts.Bots = cfg.Provision

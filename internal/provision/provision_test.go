@@ -331,7 +331,7 @@ func TestRunReportsEveryProblemAtOnce(t *testing.T) {
 	e := newEnv(t)
 	err := e.run(t, Options{
 		OperatorFile: writeFile(t, "", 0o600),
-		Bots:                 []config.ProvisionBot{botFile(t, "a", ""), botFile(t, "b", "nope")},
+		Bots:         []config.ProvisionBot{botFile(t, "a", ""), botFile(t, "b", "nope")},
 	})
 	if err == nil {
 		t.Fatal("Run() error = nil")
@@ -405,7 +405,7 @@ func TestSecretsNeverAppearInLogsOrErrors(t *testing.T) {
 	}
 	good := Options{
 		OperatorFile: writeFile(t, testPassword+"\n", 0o644),
-		Bots:                 []config.ProvisionBot{botFile(t, "alpha", token), readable, botFile(t, "stale", revoked)},
+		Bots:         []config.ProvisionBot{botFile(t, "alpha", token), readable, botFile(t, "stale", revoked)},
 	}
 	runOnce(good) // creates
 	runOnce(good) // skips
