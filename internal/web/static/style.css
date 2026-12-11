@@ -105,6 +105,14 @@ section.block { margin-top: 2.25rem; }
 .code { font-family: var(--font-mono); font-size: 1.15rem; font-weight: 600; letter-spacing: .15em; }
 .item-left { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+/* Empty states of the overview. */
+.empty { margin: 0; padding: .9rem 1.1rem; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--muted); }
+.notice.warn { border-left-color: var(--warn); }
+
+/* A request that has just appeared is highlighted briefly. */
+.item.is-new { animation: new-item 2.4s ease-out; }
+@keyframes new-item { from { background: var(--neutral-soft); } to { background: transparent; } }
+
 /* Badge: icon plus text. */
 .badge { display: inline-flex; align-items: center; gap: .35rem; padding: .1rem .55rem .1rem .45rem; border-radius: var(--radius-sm); background: var(--neutral-soft); color: var(--neutral-fg); font-size: .8rem; font-weight: 600; }
 .badge code { background: none; padding: 0; }
@@ -171,4 +179,9 @@ pre.args { font-size: .84rem; line-height: 1.55; margin: .5rem 0; padding: .7rem
   table.stack td { display: block; border-bottom: 0; padding: .1rem 0; overflow-wrap: anywhere; }
   table.stack td:empty { display: none; }
   table.stack td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+}
+
+/* No motion for people who ask for less of it. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }

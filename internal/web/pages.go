@@ -130,6 +130,7 @@ func (p *Pages) Register(mux *http.ServeMux) {
 	mux.Handle("POST /login", p.secure(p.operator(p.login)))
 	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
 	mux.Handle("GET /unlock", p.secure(p.operator(p.session(p.overview))))
+	mux.Handle("GET /unlock/live", p.secure(p.operator(p.quietSession(p.live))))
 	mux.Handle("GET /unlock/audit", p.secure(p.operator(p.session(p.auditLog))))
 	mux.Handle("GET /unlock/r/{id}", p.secure(p.operator(p.session(p.request))))
 	mux.Handle("POST /unlock/r/{id}", p.secure(p.operator(p.session(p.decide))))
@@ -141,7 +142,7 @@ func (p *Pages) Register(mux *http.ServeMux) {
 func (p *Pages) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -183,7 +184,7 @@ func (p *Pages) session(next sessHandler) opHandler {
 				http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
 				return
 			}
-			p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Not logged in", "Text": "Your session ended. Log in again."})
+			p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Not signed in", "Text": "Your session ended. Sign in again."})
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -198,6 +199,21 @@ func (p *Pages) session(next sessHandler) opHandler {
 		}
 		if err := p.opts.Store.TouchSession(r.Context(), s.TokenHash, false); err != nil {
 			p.fail(w, "recording session activity failed", err)
+			return
+		}
+		next(w, r, op, s)
+	}
+}
+
+// quietSession is session for the page's own background refresh: it
+// requires a valid session but does not count as activity, so that a tab
+// left open does not keep the session alive past the idle limit. Without a
+// session it answers 401 instead of redirecting, so that the script can tell.
+func (p *Pages) quietSession(next sessHandler) opHandler {
+	return func(w http.ResponseWriter, r *http.Request, op store.Operator) {
+		s, ok := p.currentSession(r)
+		if !ok {
+			http.Error(w, "session ended", http.StatusUnauthorized)
 			return
 		}
 		next(w, r, op, s)
@@ -262,7 +278,7 @@ func (p *Pages) loginForm(w http.ResponseWriter, r *http.Request, op store.Opera
 	token := randomToken()
 	p.setCookie(w, loginCookie, token, "/login", 15*time.Minute)
 	p.render(w, http.StatusOK, "login.html", map[string]any{
-		"Title": "Log in", "LoginCSRF": token, "Next": safeNext(r.URL.Query().Get("next")), "TOTP": op.TOTPSecret != "",
+		"Title": "Sign in", "LoginCSRF": token, "Next": safeNext(r.URL.Query().Get("next")), "TOTP": op.TOTPSecret != "",
 		"Reauth": r.URL.Query().Get("reauth") != "",
 	})
 }
@@ -296,7 +312,7 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 		p.log.Warn(loginFailureMsg+ip.String(), "ip", ip.String()) // fixed format for fail2ban; ip is a parsed address
 		p.audit(ctx, "login_fail", "ip="+ip.String())
 		p.render(w, http.StatusUnauthorized, "login.html", map[string]any{
-			"Title": "Log in", "LoginCSRF": c.Value, "Next": next, "TOTP": op.TOTPSecret != "", "Error": "Wrong password or code.",
+			"Title": "Sign in", "LoginCSRF": c.Value, "Next": next, "TOTP": op.TOTPSecret != "", "Error": "Wrong password or code.",
 		})
 		return
 	}
@@ -408,12 +424,11 @@ func prettyArgs(canon string) string {
 	return out.String()
 }
 
-func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
-	ctx := r.Context()
+// overviewData reads what the overview and its live fragment show.
+func (p *Pages) overviewData(ctx context.Context, s store.Session) (map[string]any, error) {
 	reqs, err := p.opts.Store.ListRequests(ctx, true)
 	if err != nil {
-		p.fail(w, "listing requests failed", err)
-		return
+		return nil, fmt.Errorf("listing requests: %w", err)
 	}
 	now := p.opts.Clock.Now()
 	var views []requestView
@@ -424,20 +439,38 @@ func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operato
 	}
 	grants, err := p.opts.Store.ListGrants(ctx)
 	if err != nil {
-		p.fail(w, "listing grants failed", err)
-		return
+		return nil, fmt.Errorf("listing grants: %w", err)
 	}
 	entries, err := p.opts.Store.ListAudit(ctx, auditOnOverview, "")
 	if err != nil {
-		p.fail(w, "reading the audit log failed", err)
-		return
+		return nil, fmt.Errorf("reading the audit log: %w", err)
 	}
 	servers := slices.Clone(p.opts.LockedServers())
 	slices.Sort(servers)
-	p.render(w, http.StatusOK, "overview.html", map[string]any{
-		"Title": "Unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries,
-		"Servers": servers, "Notice": notice(r.URL.Query().Get("done")),
-	})
+	return map[string]any{
+		"Title": "Unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries, "Servers": servers,
+	}, nil
+}
+
+func (p *Pages) overview(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	data, err := p.overviewData(r.Context(), s)
+	if err != nil {
+		p.fail(w, "reading the overview failed", err)
+		return
+	}
+	data["Notice"] = notice(r.URL.Query().Get("done"))
+	p.render(w, http.StatusOK, "overview.html", data)
+}
+
+// live answers the overview's background refresh with the three parts that
+// change: open requests, active unlocks and recent activity.
+func (p *Pages) live(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
+	data, err := p.overviewData(r.Context(), s)
+	if err != nil {
+		p.fail(w, "reading the overview failed", err)
+		return
+	}
+	p.render(w, http.StatusOK, "live.html", data)
 }
 
 func (p *Pages) request(w http.ResponseWriter, r *http.Request, _ store.Operator, s store.Session) {
