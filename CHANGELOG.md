@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- stdio servers that run under MCPortal's own UID (no `MCPORTAL_CHILD_UID`) could read MCPortal's environment, and with it the secrets used for `${VAR}`, through `/proc/<ppid>/environ`. MCPortal now makes itself non-dumpable before it starts the first child and does not start a child if that fails. The data and config files stay readable without the UID separation, so `mcportal doctor` keeps warning.
+
 ### Changed
 
 - `/livez` and `/health` (without a token) answer `{"status":"ok"}` as JSON instead of the text `ok`; the status code is unchanged.
