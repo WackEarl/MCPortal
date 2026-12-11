@@ -9,10 +9,11 @@ import (
 // code 0 for "mcportal <command> --help" and "mcportal help <command>".
 // Commands that take flags list them here; the tests keep the lists and the
 // flag sets in step.
+//nolint:gosec // G101: usage texts, not credentials
 var commandHelp = map[string]string{
 	"serve": `usage: mcportal serve
 
-Run the hub. It takes no flags; everything is set through MCPORTAL_*
+Run the server. It takes no flags; everything is set through MCPORTAL_*
 environment variables (see README.md, "Configuration").
 `,
 	"validate": `usage: mcportal validate [--config FILE]
