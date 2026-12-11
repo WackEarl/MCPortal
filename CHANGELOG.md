@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `/livez` and `/health` (without a token) answer `{"status":"ok"}` as JSON instead of the text `ok`; the status code is unchanged.
+
 ### Added
 
+- Prometheus metrics on `/metrics`, off by default: set `MCPORTAL_METRICS_TOKEN` (Bearer token on the main address) or `MCPORTAL_METRICS_LISTEN` (a separate address). `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`; no tokens, bot names or arguments, and made-up names count as `unknown`.
+- `GET /readyz` (`200`, or `503` while the servers do not exist or the database does not answer), `GET /version` and `GET /healthz` (deprecated alias of `/livez`), like approk.
 - Per-bot server lists: the optional `bots` object in `mcp.json` limits which servers a bot sees and can call (`{"bots": {"researcher": {"servers": ["fetch"]}}}`). A bot with a list reaches only the listed servers, including none for an empty list; servers off the list look like they do not exist; a mistake in an entry closes everything for that bot; the lists reload with the file.
 - README badges: test coverage (rendered by octocov in CI and stored on the `badges` branch), OpenSSF Scorecard and the container image on ghcr.io.
 - Docker sandbox: `"type": "docker"` runs a stdio server in a locked-down container (image pinned by digest, no network by default, memory limit, read-only root, no capabilities, no mounts). MCPortal talks to Docker through its own socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix://`), separate from the one for container wake. `mcportal doctor` checks that proxy and warns if the stdio servers could reach it.

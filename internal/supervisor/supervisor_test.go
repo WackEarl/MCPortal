@@ -544,3 +544,14 @@ func TestDefaultShutdownFitsBudget(t *testing.T) {
 		t.Errorf("default ShutdownTimeout = %v, want at most 2s", o.ShutdownTimeout)
 	}
 }
+
+func TestReady(t *testing.T) {
+	sv := New(Options{Connector: &fakeConnector{}})
+	if sv.Ready() {
+		t.Error("Ready() = true before Run")
+	}
+	h := newHarness(t, stdioCfg)
+	if !h.sv.Ready() {
+		t.Error("Ready() = false after Run created the servers")
+	}
+}

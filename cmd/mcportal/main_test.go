@@ -272,8 +272,8 @@ func TestServeLivezAndShutdownExitZero(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
-		t.Errorf("GET /livez = %d %q, want 200 ok", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusOK || string(body) != "{\"status\":\"ok\"}\n" {
+		t.Errorf("GET /livez = %d %q, want 200 {\"status\":\"ok\"}", resp.StatusCode, body)
 	}
 	start := time.Now()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

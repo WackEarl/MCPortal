@@ -257,7 +257,7 @@ SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `client
 `serve`, `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version), `doctor` (UID separation, permissions, Docker access, kernel hardening), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
-`/hub` (Bearer), `/approk/callback` (HMAC), `/livez` (open, liveness only), `/health` (open: only `ok`; with Bearer: servers, status, config errors, version), `/login`, `/logout`, `/unlock…`.
+`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
 
 ---
 
@@ -343,12 +343,41 @@ By default every bot reaches every server. The optional top-level object `bots` 
 
 **Hot reload:** the lists are part of `mcp.json` and follow the file's reload; they take effect for the next request, also on sessions that are already open, and before the servers of the new config are started or stopped.
 
+### 12.4 Probes and metrics (in v1)
+**Probes**, the same as in approk: open (no sign-in), JSON, `Cache-Control: no-store`, no details.
+
+| Endpoint | Answer |
+|---|---|
+| `GET /livez` | always `200 {"status":"ok"}` while the process serves HTTP |
+| `GET /healthz` | deprecated alias of `/livez` |
+| `GET /readyz` | `200 {"status":"ok"}` once the servers of the config exist **and** the database answers a ping within 2 s, otherwise `503 {"status":"not ready"}` |
+| `GET /version` | `200 {"version":"<version>"}` |
+
+The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` stays as before (with a bot token it lists the servers).
+
+**Metrics** in the Prometheus text format (0.0.4) on `GET /metrics`, **off by default**:
+- `MCPORTAL_METRICS_TOKEN` (min. 16 printable characters, `_FILE` allowed) turns it on at `/metrics` of the main address; scrapers send `Authorization: Bearer <token>`. Anything else is `401`, compared in constant time.
+- `MCPORTAL_METRICS_LISTEN` (`host:port`) serves `/metrics` **only** on that extra address (nothing else is served there, and the main address answers 404). The token is optional there; without one on a non-loopback address the start log warns. The address must differ from `MCPORTAL_LISTEN`.
+- Without either variable there is no `/metrics`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `mcportal_tool_calls_total` | counter | `server`, `tool`, `outcome` |
+| `mcportal_tool_call_duration_seconds` | histogram | `server` |
+| `mcportal_server_status` | gauge (1 for the current status) | `server`, `status` |
+| `mcportal_build_info` | gauge (always 1) | `version` |
+| `metrics_series_dropped_total` | counter | none |
+
+**Labels stay small and safe:** `server` is a server of the config or `unknown`; `tool` is a tool that server really has (and that the filters allow) or `unknown`; `outcome` is `ok`, `tool_error` (the upstream tool reported an error), `denied` (server not on the bot's list, 12.3) or one of the error codes of the meta-tools. Whatever a bot sends (made-up server or tool names, arguments, results), bot names and tokens never become a label value. Each metric keeps at most 1,000 series; the rest is dropped and counted in `metrics_series_dropped_total`.
+
+**Reuse:** the exporter is the package `internal/metrics` (standard library only, no knowledge of MCPortal: counter, histogram, gauge function, bearer-protected handler). The wiring (names, labels, settings) is in `cmd/mcportal/metrics.go` and `internal/web/health.go`. approk can take the package and the settings (`…_METRICS_TOKEN`, `…_METRICS_LISTEN`) one to one.
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3).
-**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; metrics endpoint; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
+**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3) and probes and metrics (12.4).
+**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
 

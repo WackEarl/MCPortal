@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -164,21 +165,34 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	unlockDone := make(chan error, 1)
 	go func() { unlockDone <- us.Run(supCtx) }() // ends with the supervisor context
 
-	hb := hub.New(sv, hub.Options{
+	hubOpts := hub.Options{
 		Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us,
 		UnlockPage: unlockPage(db, settings.PublicURL),
-	})
+	}
+	var pm *portalMetrics
+	if settings.MetricsEnabled() {
+		pm = newPortalMetrics(version, sv)
+		hubOpts.OnCall = pm.onCall
+	}
+	hb := hub.New(sv, hubOpts)
 	hb.SetUnlockVisible(cfg.HasUnlock())
 	hb.SetAccess(cfg.Access)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
+	mux.HandleFunc("GET /healthz", web.Livez) // deprecated alias of /livez, like approk
+	mux.Handle("GET /readyz", web.Readyz(func(ctx context.Context) bool { return sv.Ready() && db.Ping(ctx) == nil }))
+	mux.Handle("GET /version", web.Version(version))
 	mux.Handle("GET /health", healthHandler(authn, sv, version))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
 	web.New(web.Options{
 		Store: db, Unlock: us, LockedServers: lockedServers(sv), Logger: log, SecretKey: secretKey,
 		ClientIP: authn.ClientIP, InsecureCookies: strings.HasPrefix(settings.PublicURL, "http://"),
 	}).Register(mux)
+	if pm != nil && settings.MetricsListen == "" {
+		mux.Handle("/metrics", pm.reg.Handler(settings.MetricsToken))
+		log.Info("metrics enabled", "path", "/metrics", "token", true)
+	}
 	if approver != nil && settings.ApprokCallbackSecret != "" {
 		mux.Handle("/approk/callback", approk.NewCallbackHandler(approk.CallbackOptions{
 			Secret: settings.ApprokCallbackSecret, Deliveries: db, Reconciler: us, Logger: log,
@@ -186,14 +200,24 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		log.Info("approk callbacks enabled", "path", "/approk/callback")
 	}
 
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.Listen)
-	if err != nil {
+	failStart := func(err error) error {
 		stopSupervisor()
 		waitUnlock(log, unlockDone)
 		if err := <-supDone; err != nil {
 			log.Warn("supervisor stopped with an error", "error", err.Error())
 		}
-		return fmt.Errorf("listen: %w", err)
+		return err
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.Listen)
+	if err != nil {
+		return failStart(fmt.Errorf("listen: %w", err))
+	}
+	var metricsLn net.Listener
+	if pm != nil && settings.MetricsListen != "" {
+		if metricsLn, err = (&net.ListenConfig{}).Listen(ctx, "tcp", settings.MetricsListen); err != nil {
+			_ = ln.Close()
+			return failStart(fmt.Errorf("metrics listen: %w", err))
+		}
 	}
 	// Requests get their own base context: on SIGTERM they may finish
 	// within drainTimeout and are cancelled only afterwards.
@@ -222,8 +246,29 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	serveErr := make(chan error, 1)
 	wg.Go(func() { serveErr <- srv.Serve(ln) })
 
+	// /metrics on its own address: nothing else is served there, and /metrics
+	// is not served on the main address.
+	var metricsSrv *http.Server
+	if metricsLn != nil {
+		mm := http.NewServeMux()
+		mm.Handle("/metrics", pm.reg.Handler(settings.MetricsToken))
+		metricsSrv = newHTTPServer(reqCtx, mm)
+		log.Info("metrics listening", "addr", metricsLn.Addr().String(), "path", "/metrics", "token", settings.MetricsToken != "")
+		if settings.MetricsToken == "" && !isLoopback(metricsLn.Addr()) {
+			log.Warn("metrics are served without a token on a non-loopback address; set MCPORTAL_METRICS_TOKEN or bind to 127.0.0.1")
+		}
+		wg.Go(func() {
+			if err := metricsSrv.Serve(metricsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics server stopped with an error", "error", err.Error())
+			}
+		})
+	}
+
 	select {
 	case err := <-serveErr:
+		if metricsSrv != nil {
+			_ = metricsSrv.Close()
+		}
 		stopSupervisor()
 		waitUnlock(log, unlockDone)
 		if err := <-supDone; err != nil {
@@ -234,6 +279,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	if metricsSrv != nil {
+		shutdownServer(ctx, log, metricsSrv, func() {}, time.Second) // its requests are tiny; never cancel the others
+	}
 	shutdownServer(ctx, log, srv, cancelRequests, drainTimeout)
 	wg.Wait()
 	stopSupervisor()
@@ -246,6 +294,12 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// isLoopback reports whether addr is a loopback address.
+func isLoopback(addr net.Addr) bool {
+	ap, err := netip.ParseAddrPort(addr.String())
+	return err == nil && ap.Addr().IsLoopback()
 }
 
 // waitUnlock waits for the unlock service, which ends with the supervisor

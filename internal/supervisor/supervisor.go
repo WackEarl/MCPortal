@@ -243,6 +243,17 @@ func (sv *Supervisor) Reload(ctx context.Context, cfg *config.Config) ([]config.
 	}
 }
 
+// Ready reports whether Run has created the actors (the non-blocking
+// WaitReady).
+func (sv *Supervisor) Ready() bool {
+	select {
+	case <-sv.ready:
+		return true
+	default:
+		return false
+	}
+}
+
 // WaitReady blocks until Run has created the actors.
 func (sv *Supervisor) WaitReady(ctx context.Context) error {
 	select {
