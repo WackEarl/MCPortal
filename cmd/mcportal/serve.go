@@ -22,6 +22,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/dockerctl"
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
+	"github.com/WackEarl/mcportal/internal/provision"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/unlock"
@@ -108,6 +109,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		return err
 	}
 	defer db.Close()
+	// Before the bot count below and before anything is served, so that a
+	// provisioned token works from the first request.
+	if err := provision.Run(ctx, log, db, provisionOptions(settings, cfg)); err != nil {
+		return fmt.Errorf("provisioning: %w", err)
+	}
 	warnUnknownBots(ctx, log, db, cfg.Access)
 
 	if n, err := db.CountActiveClients(ctx); err != nil {
@@ -494,4 +500,19 @@ func childSeparationWarning(noChildUID bool, euid int) string {
 		return "MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants"
 	}
 	return fmt.Sprintf("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as MCPortal's own UID %d and can read and change its data and grants", euid)
+}
+
+// provisionOptions returns what to provision at start: the operator password
+// file of the settings and the bots of the config.
+// A nil cfg (a config that cannot be loaded) provisions no bots.
+func provisionOptions(settings *config.Settings, cfg *config.Config) provision.Options {
+	opts := provision.Options{
+		OperatorFile: settings.OperatorFile,
+		ChildUID:     settings.ChildUID,
+		ChildGID:     settings.ChildGID,
+	}
+	if cfg != nil {
+		opts.Bots = cfg.Provision
+	}
+	return opts
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/provision"
 )
 
 // validate checks the config. Exit code 0: all servers usable; 1: at least
@@ -49,7 +50,12 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		}
 		fmt.Fprintf(stdout, "ok      %s (%s)\n", name, s.Kind)
 	}
-	warnings := slices.Clone(cfg.Warnings)
+	warnings, problems := provision.Check(provisionOptions(settings, cfg))
+	for _, err := range problems {
+		fmt.Fprintf(stdout, "error   provision %v\n", err)
+		code = 1
+	}
+	warnings = append(slices.Clone(cfg.Warnings), warnings...)
 	if w := config.FilePermissionWarning(*path, settings.ChildUID, settings.ChildGID); w != "" {
 		warnings = append(warnings, w)
 	}

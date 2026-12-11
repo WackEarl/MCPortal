@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -64,6 +65,63 @@ func (s *Store) CreateClient(ctx context.Context, name, tokenHash, prefix, actor
 		return err
 	}
 	return tx.Commit()
+}
+
+// EnsureResult is what EnsureClient found or did.
+type EnsureResult int
+
+// Results of EnsureClient.
+const (
+	// ClientCreated: the bot did not exist and was created.
+	ClientCreated EnsureResult = iota
+	// ClientUnchanged: an active bot with this very token exists.
+	ClientUnchanged
+	// ClientOtherToken: an active bot of this name exists with another
+	// token; it was left alone.
+	ClientOtherToken
+	// ClientRevoked: the bot was revoked; it stays revoked.
+	ClientRevoked
+)
+
+// ErrTokenInUse means the token already belongs to another active bot.
+var ErrTokenInUse = errors.New("the token already belongs to another bot")
+
+// EnsureClient makes sure a bot exists, without ever changing or
+// re-enabling one: only a name that is not in the table gets a record. It
+// is what startup provisioning uses, so it can run at every start.
+func (s *Store) EnsureClient(ctx context.Context, name, tokenHash, prefix, actor string) (EnsureResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("ensure client: %w", err)
+	}
+	defer tx.Rollback()
+	c, err := scanClient(tx.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE name = ?`, name))
+	switch {
+	case err == nil && c.Disabled:
+		return ClientRevoked, nil
+	case err == nil && subtle.ConstantTimeCompare([]byte(c.TokenHash), []byte(tokenHash)) == 1:
+		return ClientUnchanged, nil
+	case err == nil:
+		return ClientOtherToken, nil
+	case !errors.Is(err, ErrNotFound):
+		return 0, err
+	}
+	var other string
+	switch err := tx.QueryRowContext(ctx, `SELECT name FROM clients WHERE token_hash = ? AND disabled = 0`, tokenHash).Scan(&other); {
+	case err == nil:
+		return 0, ErrTokenInUse
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, fmt.Errorf("ensure client: %w", err)
+	}
+	now := s.clock.Now()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO clients (name, token_hash, prefix, created_at) VALUES (?, ?, ?, ?)`,
+		name, tokenHash, prefix, ms(now)); err != nil {
+		return 0, fmt.Errorf("ensure client: %w", err)
+	}
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_created", Bot: name, Detail: "prefix=" + prefix}); err != nil {
+		return 0, err
+	}
+	return ClientCreated, tx.Commit()
 }
 
 // RotateClient replaces the token of an active bot; the old token stops

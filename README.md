@@ -141,6 +141,8 @@ mcportal token revoke my-bot
 mcportal audit --bot my-bot
 ```
 
+To hand tokens over as files instead (container secrets, no command in the container), see [Provisioning from files](#provisioning-from-files).
+
 <a id="configuration"></a>
 
 ## ⚙️ Configuration
@@ -185,6 +187,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
 | `MCPORTAL_DOCKER_SANDBOX_URL` | Separate Docker socket proxy for the [Docker sandbox](docs/deployment.md#docker-sandbox) (`type: "docker"`) |
 | `MCPORTAL_METRICS_TOKEN` / `MCPORTAL_METRICS_LISTEN` | Turn on Prometheus [metrics](docs/deployment.md#metrics) at `/metrics` (Bearer token) and/or on a separate address; off by default |
+| `MCPORTAL_OPERATOR_PASSWORD_FILE` | Path of a file with the operator password; set at start if none exists, see [Provisioning from files](#provisioning-from-files) |
 | `MCPORTAL_APPROK_*` | [Approvals through approk](docs/approk.md) (optional) |
 | `MCPORTAL_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 
@@ -197,7 +200,7 @@ mcportal passwd        # reads the password twice from stdin (no echo on a termi
 mcportal totp enable   # optional; needs MCPORTAL_SECRET_KEY
 ```
 
-It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
+Or let MCPortal set it at start from a file, see below. It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
 
 <p align="center">
   <picture>
@@ -206,6 +209,21 @@ It works on phones and desktops, in a light and a dark theme, and has a full, pa
     <img src="docs/assets/unlock-request.png" alt="MCPortal request page: code, bot, server, tool, requested duration and state, the arguments the model wrote for the call, and a decision form with a choice of how long to unlock plus Unlock and Deny buttons" width="700">
   </picture>
 </p>
+
+### Provisioning from files
+
+Instead of running `mcportal passwd` and `mcportal token create` in the container, you can hand the operator password and the bots' tokens over as files, for example as container secrets. At start MCPortal creates what is missing:
+
+- `MCPORTAL_OPERATOR_PASSWORD_FILE=/run/secrets/operator_password` sets the operator password if none exists.
+- A `provision` block in `mcp.json` creates bots with the token of a file:
+
+  ```json
+  {"mcpServers": {}, "provision": {"bots": {"alpha": {"tokenFile": "/run/secrets/alpha_token"}}}}
+  ```
+
+  A token is `mcp_` plus 43 URL-safe base64 characters: `printf 'mcp_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > alpha_token`.
+
+It only ever creates: a password or bot that exists is left alone (log line `already set, skipping`), also when the file has another value, and a revoked bot stays revoked. To change a credential use `mcportal passwd` or `mcportal token rotate`. A file that is missing, empty or malformed stops the start before anything is created; `mcportal validate` and `mcportal doctor` check the files first. Values are never logged or printed, and a file that every user can read gives a warning (use mode `0400`). Details: [docs/deployment.md](docs/deployment.md#provisioning-from-files).
 
 ## ✨ Features
 

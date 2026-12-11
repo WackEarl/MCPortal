@@ -55,6 +55,13 @@ type Settings struct {
 	// neither there is no /metrics.
 	MetricsToken  string
 	MetricsListen string
+	// OperatorFile (MCPORTAL_OPERATOR_PASSWORD_FILE) is the path of
+	// a file with the operator password. At start MCPortal sets it when no
+	// operator password exists yet; an existing one is never changed. The
+	// path is kept as a path (the generic NAME_FILE form would read the
+	// content here, without the permission check and the checks of the
+	// provisioning).
+	OperatorFile string
 }
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
@@ -141,6 +148,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.SecretKey, "MCPORTAL_SECRET_KEY", "")
 	str(&s.MetricsToken, "MCPORTAL_METRICS_TOKEN", "")
 	str(&s.MetricsListen, "MCPORTAL_METRICS_LISTEN", "")
+	s.OperatorFile = getenv("MCPORTAL_OPERATOR_PASSWORD_FILE")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)

@@ -424,3 +424,59 @@ func FuzzThrottleKey(f *testing.F) {
 		}
 	})
 }
+
+func TestParseToken(t *testing.T) {
+	good, wantHash, wantPrefix := NewToken()
+	tests := []struct {
+		name    string
+		token   string
+		wantErr bool
+	}{
+		{name: "a token of NewToken", token: good},
+		{name: "empty", token: "", wantErr: true},
+		{name: "no prefix", token: strings.Repeat("A", 47), wantErr: true},
+		{name: "too short", token: good[:len(good)-1], wantErr: true},
+		{name: "too long", token: good + "A", wantErr: true},
+		{name: "characters outside base64url", token: "mcp_" + strings.Repeat("+", 43), wantErr: true},
+		{name: "padding", token: "mcp_" + strings.Repeat("A", 42) + "=", wantErr: true},
+		{name: "with a trailing newline", token: good + "\n", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hash, prefix, err := ParseToken(tt.token)
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Fatalf("ParseToken(%q) error = %v, want error: %t", tt.token, err, tt.wantErr)
+			}
+			if tt.wantErr {
+				if !errors.Is(err, ErrBadTokenFormat) || strings.Contains(err.Error(), tt.token) && tt.token != "" {
+					t.Errorf("ParseToken(%q) error = %q, want ErrBadTokenFormat without the token", tt.token, err)
+				}
+				return
+			}
+			if hash != wantHash || prefix != wantPrefix {
+				t.Errorf("ParseToken(token of NewToken) = %q, %q, want the values of NewToken", hash, prefix)
+			}
+		})
+	}
+}
+
+func TestValidatePassword(t *testing.T) {
+	tests := []struct {
+		name string
+		pw   string
+		want error
+	}{
+		{name: "long enough", pw: "twelve chars", want: nil},
+		{name: "too short", pw: "eleven char", want: ErrWeakPassword},
+		{name: "empty", pw: "", want: ErrWeakPassword},
+		{name: "too long", pw: strings.Repeat("x", maxPasswordLen+1), want: ErrWeakPassword},
+		{name: "longest", pw: strings.Repeat("x", maxPasswordLen), want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ValidatePassword(tt.pw); !errors.Is(got, tt.want) {
+				t.Errorf("ValidatePassword(%s) = %v, want %v", tt.name, got, tt.want)
+			}
+		})
+	}
+}
