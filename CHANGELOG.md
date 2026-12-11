@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc3] - 2026-12-11
+
+Third release candidate, with the low findings of the rc2 retest fixed. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 ### Fixed
 
 - Tool arguments whose object keys differ only in case (`{"path": …, "Path": …}`) are refused with `invalid_arguments`. Go's JSON decoding matches keys to struct fields without regard to case and takes the last one, while other parsers take the exact key.
@@ -73,5 +77,6 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.0-rc3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc3
 [1.0.0-rc2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc1
