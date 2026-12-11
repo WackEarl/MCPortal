@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The overview page of the web UI refreshes itself every few seconds (open requests, grants and activity), pauses while the tab is hidden, announces new requests to screen readers and shows a notice when the session has ended. The page still works without JavaScript, and the refresh does not keep an idle session alive.
 - `mcportal <command> --help` (and `mcportal help <command>`) prints the flags, exit codes and usage of each command to stdout and exits with 0. Before, `serve --help` started the server and `doctor --help` printed a bare usage with exit code 2.
 - A warning at start of `mcportal serve`, in `mcportal validate` and in `mcportal doctor` when the config file can be read by every user (for example mode 0444 or 0644), read or changed by the stdio servers' UID or GID: the servers could read the secrets of all other servers or change the configuration. It is only a warning; the hint is mode 0600, owned by root.
 - Documentation: the Docker sandbox needs an image that works as a non-root user. An image built as root with private files (for example a virtual environment with mode 0700) fails with "permission denied"; check images with the probe image first.
@@ -16,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web UI: "Log out" and "Log in" became "Sign out" and "Sign in", empty lists say what they are waiting for instead of "None.", and animations respect `prefers-reduced-motion`.
 - `mcportal serve` and `mcportal healthcheck` refuse arguments with exit code 2 instead of ignoring them.
 - Documentation: examples and guides no longer name an old release candidate, internal work package numbers are gone from the specification, and "MCP hub" as a general term became "MCP gateway".
 - CI: a new push to a pull request cancels the runs of the older commit (CI and CodeQL).
