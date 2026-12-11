@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Tool arguments whose object keys differ only in case (`{"path": …, "Path": …}`) are refused with `invalid_arguments`. Go's JSON decoding matches keys to struct fields without regard to case and takes the last one, while other parsers take the exact key.
+- `serve` warns at startup when `MCPORTAL_CHILD_UID/GID` are not set and MCPortal does not run as root. Before, only `mcportal doctor` warned in that case.
+- A `401` from approk when cancelling a run is reported as rejected credentials (wrong, revoked or expired token), not as a missing cancel right, and the cancel is retried.
+- `mcportal validate` reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` (and a server with `wake` without `MCPORTAL_DOCKER_URL`) as an error instead of `ok`.
+- A database whose schema is newer than this MCPortal knows is refused at start instead of being opened.
+
 ## [1.0.0-rc2] - 2026-12-11
 
 Second release candidate, with the fixes from the first review of rc1, signed events, per-bot server lists, the Docker sandbox, metrics and a much larger test suite (the approk contract test now runs against a real approk, fuzz tests, upgrades from every earlier database version, arm64 tests). Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).

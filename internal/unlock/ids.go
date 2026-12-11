@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -131,6 +132,7 @@ func checkKeys(dec *json.Decoder) error {
 	switch d {
 	case '{':
 		seen := map[string]struct{}{}
+		var keys []string
 		for dec.More() {
 			kt, err := dec.Token()
 			if err != nil {
@@ -140,7 +142,16 @@ func checkKeys(dec *json.Decoder) error {
 			if _, dup := seen[key]; dup {
 				return fmt.Errorf("%w: repeated key", ErrAmbiguousArgs)
 			}
+			// Go's encoding/json matches object keys to struct fields without
+			// regard to case, so keys that differ only in case are ambiguous
+			// too: a Go server reads the last of them, others the exact one.
+			for _, k := range keys {
+				if strings.EqualFold(k, key) {
+					return fmt.Errorf("%w: keys differ only in case", ErrAmbiguousArgs)
+				}
+			}
 			seen[key] = struct{}{}
+			keys = append(keys, key)
 			if err := checkKeys(dec); err != nil {
 				return err
 			}
