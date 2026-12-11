@@ -7,6 +7,7 @@ Every version tag (`v1.0.0`, `v1.0.0-rc1`) runs `.github/workflows/release.yml`.
 | Binaries for `linux/amd64` and `linux/arm64` | release assets `mcportal-<tag>-linux-<arch>` | `SHA256SUMS`, signature, attestation |
 | Checksums | release asset `SHA256SUMS` | keyless cosign signature `SHA256SUMS.sigstore.json` |
 | SBOM per binary (SPDX) | release assets `mcportal-<tag>-linux-<arch>.spdx.json` | covered by `SHA256SUMS` |
+| Build provenance (SLSA) | release asset `provenance.intoto.jsonl` (the signed attestation bundle) | Sigstore signature in the bundle |
 | Container image (`linux/amd64`, `linux/arm64`) | `ghcr.io/wackearl/mcportal` | cosign signature, build provenance and SBOM attestation |
 
 No key or secret is involved. The signatures use the OIDC identity of the release workflow (keyless signing with Sigstore), and the signing event is recorded in the public transparency log.
