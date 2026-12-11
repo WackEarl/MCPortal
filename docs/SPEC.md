@@ -232,6 +232,7 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 ### 9.1 Pages (`html/template`, no third-party JS, no CDN)
 - `/login`: password, plus code if TOTP is enabled. Throttling per IP and globally (growing pause after failures).
 - `/unlock` (overview, login required): open requests with bot, server, tool, **full arguments** (≤ 8 KiB, marked as "written by the model", masked/escaped), code, time left; active grants with **"Lock now"**; "unlock in advance" form for bot+server; latest audit entries.
+- `/unlock/live` (login required, **not** counted as session activity, 401 without a session): the three changing parts of the overview (open requests, active grants, latest audit entries) as an HTML fragment. `/static/live.js` fetches it every 5 s, pauses while the tab is hidden, never replaces a part that has the focus, announces new requests to screen readers and stops with a notice when the session has ended. This needs `connect-src 'self'` in the CSP and nothing else; without JavaScript the overview works as before.
 - `/unlock/r/{id}`: target of the link the bot receives; the link alone unlocks nothing, it leads to the login and then to the request. Valid 10 min.
 - Decision: choose a duration (up to `maxMinutes`; default = requested), **Deny** (2 min cooldown). "Only this call" only if the arguments can be shown in full.
 - Grants require a **fresh login** (≤ 15 min); otherwise password/TOTP again.
