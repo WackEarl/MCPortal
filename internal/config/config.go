@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -63,6 +64,13 @@ const (
 	// MinSandboxMemory and MaxSandboxMemory bound the "memory" setting.
 	MinSandboxMemory = 16 << 20
 	MaxSandboxMemory = 16 << 30
+	// DefaultSandboxUser is the user:group of the container's process: nobody.
+	DefaultSandboxUser = "65534:65534"
+	// DefaultSandboxCPUs is the CPU limit; MinSandboxCPUs and MaxSandboxCPUs
+	// bound the "cpus" setting.
+	DefaultSandboxCPUs = 1.0
+	MinSandboxCPUs     = 0.1
+	MaxSandboxCPUs     = 64.0
 	// SandboxNetworkNone is the default network mode: no network at all.
 	SandboxNetworkNone = "none"
 	// SandboxNetworkBridge is the only other mode: Docker's default bridge.
@@ -112,6 +120,11 @@ type Sandbox struct {
 	Network string
 	// MemoryBytes is the memory limit (swap is off).
 	MemoryBytes int64
+	// User is "uid" or "uid:gid" of the container's process, numeric and not
+	// root (default DefaultSandboxUser).
+	User string
+	// NanoCPUs is the CPU limit in 1e-9 CPUs (default one CPU).
+	NanoCPUs int64
 }
 
 // Server is one entry of mcpServers after validation and ${VAR}
@@ -176,12 +189,13 @@ var knownFields = map[string]bool{
 	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
 	"idleMinutes": true, "description": true, "wake": true,
 	"image": true, "network": true, "memory": true,
+	"user": true, "cpus": true,
 }
 
 // sandboxFields are the fields that only make sense for type "docker". On
 // any other server they put it out of service (a typo must never leave a
 // server running without the isolation the operator asked for).
-var sandboxFields = []string{"image", "network", "memory"}
+var sandboxFields = []string{"image", "network", "memory", "user", "cpus"}
 
 // Parse parses and validates data. Values are substituted from lookup. An
 // unusable top level returns an error wrapping ErrInvalidConfig; problems of a
@@ -319,13 +333,13 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		return nil
 	}
 	var typ string
-	var sbImage, sbNetwork, sbMemory string
+	var sbImage, sbNetwork, sbMemory, sbUser string
 	for _, step := range []error{
 		str("command", &s.Command), strs("args", &s.Args), strMap("env", &s.Env),
 		str("type", &typ), str("url", &s.URL), strMap("headers", &s.Headers),
 		strs("allowTools", &s.AllowTools), strs("denyTools", &s.DenyTools),
 		str("description", &s.Description),
-		str("image", &sbImage), str("network", &sbNetwork), str("memory", &sbMemory),
+		str("image", &sbImage), str("network", &sbNetwork), str("memory", &sbMemory), str("user", &sbUser),
 	} {
 		if step != nil {
 			return fail("%v", step)
@@ -356,7 +370,7 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		if s.Command != "" || s.URL != "" || len(s.Headers) > 0 || s.Wake != nil {
 			return fail("a docker server takes no command, url, headers or wake: the image's entrypoint starts the server, args are passed to it")
 		}
-		if s.Sandbox, err = parseSandbox(fields, sbImage, sbNetwork, sbMemory); err != nil {
+		if s.Sandbox, err = parseSandbox(fields, sbImage, sbNetwork, sbMemory, sbUser); err != nil {
 			return fail("%v", err)
 		}
 	case typ == "http" || typ == "streamable-http" || (typ == "" && s.URL != ""):
@@ -408,14 +422,14 @@ var imageRef = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?
 
 var memoryRe = regexp.MustCompile(`^([1-9][0-9]{0,5})([mMgG])$`)
 
-func parseSandbox(fields map[string]json.RawMessage, image, network, memory string) (*Sandbox, error) {
+func parseSandbox(fields map[string]json.RawMessage, image, network, memory, user string) (*Sandbox, error) {
 	if _, ok := fields["image"]; !ok || image == "" {
 		return nil, errors.New("a docker server needs \"image\", pinned by digest (repository@sha256:...)")
 	}
 	if !imageRef.MatchString(image) || len(image) > 255 {
 		return nil, errors.New("\"image\" must be repository@sha256:<64 hex digits>: only digests are accepted, no tags")
 	}
-	sb := &Sandbox{Image: image, Network: SandboxNetworkNone, MemoryBytes: DefaultSandboxMemory}
+	sb := &Sandbox{Image: image, Network: SandboxNetworkNone, MemoryBytes: DefaultSandboxMemory, User: DefaultSandboxUser, NanoCPUs: nanoCPUs(DefaultSandboxCPUs)}
 	if _, ok := fields["network"]; ok {
 		if network != SandboxNetworkNone && network != SandboxNetworkBridge {
 			return nil, fmt.Errorf("\"network\" must be %q (default) or %q", SandboxNetworkNone, SandboxNetworkBridge)
@@ -438,8 +452,35 @@ func parseSandbox(fields map[string]json.RawMessage, image, network, memory stri
 		}
 		sb.MemoryBytes = n
 	}
+	if _, ok := fields["user"]; ok {
+		m := userRe.FindStringSubmatch(user)
+		if m == nil {
+			return nil, errors.New("\"user\" must be numeric, \"uid\" or \"uid:gid\" (like \"65534:65534\")")
+		}
+		// Both parts fit in 32 bits (pattern: at most 10 digits).
+		uid, _ := strconv.ParseUint(m[1], 10, 64)
+		gid := uid
+		if m[2] != "" {
+			gid, _ = strconv.ParseUint(m[2], 10, 64)
+		}
+		if uid == 0 || gid == 0 || uid > math.MaxUint32 || gid > math.MaxUint32 {
+			return nil, errors.New("\"user\" must not be root (0) and must be a valid id")
+		}
+		sb.User = user
+	}
+	if raw, ok := fields["cpus"]; ok {
+		var cpus float64
+		if err := json.Unmarshal(raw, &cpus); err != nil || math.IsNaN(cpus) || cpus < MinSandboxCPUs || cpus > MaxSandboxCPUs {
+			return nil, fmt.Errorf("\"cpus\" must be a number between %g and %g", MinSandboxCPUs, MaxSandboxCPUs)
+		}
+		sb.NanoCPUs = nanoCPUs(cpus)
+	}
 	return sb, nil
 }
+
+var userRe = regexp.MustCompile(`^([0-9]{1,10})(?::([0-9]{1,10}))?$`)
+
+func nanoCPUs(cpus float64) int64 { return int64(math.Round(cpus * 1e9)) }
 
 func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 	raw = bytes.TrimSpace(raw)

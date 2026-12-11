@@ -407,11 +407,14 @@ const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234
 
 func TestParseSandbox(t *testing.T) {
 	ok := map[string]Sandbox{
-		`{"type": "docker", "image": "example/server@` + testDigest + `"}`:                           {Image: "example/server@" + testDigest, Network: "none", MemoryBytes: 512 << 20},
-		`{"type": "docker", "image": "ghcr.io/org/app@` + testDigest + `", "network": "bridge"}`:     {Image: "ghcr.io/org/app@" + testDigest, Network: "bridge", MemoryBytes: 512 << 20},
-		`{"type": "docker", "image": "localhost:5000/a/b@` + testDigest + `", "memory": "256m"}`:     {Image: "localhost:5000/a/b@" + testDigest, Network: "none", MemoryBytes: 256 << 20},
-		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "2G", "network": "none"}`:     {Image: "a@" + testDigest, Network: "none", MemoryBytes: 2 << 30},
-		`{"type": "docker", "image": "a@` + testDigest + `", "args": ["--flag"], "env": {"K": "v"}}`: {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20},
+		`{"type": "docker", "image": "example/server@` + testDigest + `"}`:                           {Image: "example/server@" + testDigest, Network: "none", MemoryBytes: 512 << 20, User: "65534:65534", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "ghcr.io/org/app@` + testDigest + `", "network": "bridge"}`:     {Image: "ghcr.io/org/app@" + testDigest, Network: "bridge", MemoryBytes: 512 << 20, User: "65534:65534", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "localhost:5000/a/b@` + testDigest + `", "memory": "256m"}`:     {Image: "localhost:5000/a/b@" + testDigest, Network: "none", MemoryBytes: 256 << 20, User: "65534:65534", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "a@` + testDigest + `", "memory": "2G", "network": "none"}`:     {Image: "a@" + testDigest, Network: "none", MemoryBytes: 2 << 30, User: "65534:65534", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "a@` + testDigest + `", "args": ["--flag"], "env": {"K": "v"}}`: {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20, User: "65534:65534", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "1000"}`:                        {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20, User: "1000", NanoCPUs: 1e9},
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "1000:2000", "cpus": 0.5}`:      {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20, User: "1000:2000", NanoCPUs: 5e8},
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": 4}`:                             {Image: "a@" + testDigest, Network: "none", MemoryBytes: 512 << 20, User: "65534:65534", NanoCPUs: 4e9},
 	}
 	for in, want := range ok {
 		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
@@ -429,6 +432,19 @@ func TestParseSandbox(t *testing.T) {
 	}
 
 	bad := map[string]string{
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "0"}`:           "root",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "0:0"}`:         "root",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "1000:0"}`:      "root",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "root"}`:        "numeric",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": ""}`:            "numeric",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "1000:"}`:       "numeric",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "99999999999"}`: "numeric",
+		`{"type": "docker", "image": "a@` + testDigest + `", "user": "4294967296"}`:  "valid id",
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": 0}`:             "cpus",
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": -1}`:            "cpus",
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": 1000}`:          "cpus",
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": "1"}`:           "cpus",
+		`{"type": "docker", "image": "a@` + testDigest + `", "cpus": null}`:          "cpus",
 		`{"type": "docker"}`:                                                                "needs \"image\"",
 		`{"type": "docker", "image": ""}`:                                                   "needs \"image\"",
 		`{"type": "docker", "image": "example/server:latest"}`:                              "digest",
