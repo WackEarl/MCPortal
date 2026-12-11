@@ -17,13 +17,13 @@ const provisionedPassword = "provisioned password 123"
 
 // provisionFiles writes a password file and a token file and returns their
 // paths with the token.
-func provisionFiles(t *testing.T, mode os.FileMode) (passwordFile, tokenFile, token string) {
+func provisionFiles(t *testing.T, mode os.FileMode) (operatorFile, tokenFile, token string) {
 	t.Helper()
 	dir := t.TempDir()
 	token, _, _ = auth.NewToken()
-	passwordFile = filepath.Join(dir, "operator_password")
+	operatorFile = filepath.Join(dir, "operator_password")
 	tokenFile = filepath.Join(dir, "alpha_token")
-	for path, content := range map[string]string{passwordFile: provisionedPassword + "\n", tokenFile: token + "\n"} {
+	for path, content := range map[string]string{operatorFile: provisionedPassword + "\n", tokenFile: token + "\n"} {
 		if err := os.WriteFile(path, []byte(content), mode); err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +31,7 @@ func provisionFiles(t *testing.T, mode os.FileMode) (passwordFile, tokenFile, to
 			t.Fatal(err)
 		}
 	}
-	return passwordFile, tokenFile, token
+	return operatorFile, tokenFile, token
 }
 
 func provisionConfig(t *testing.T, tokenFile string) string {
@@ -43,9 +43,9 @@ func provisionConfig(t *testing.T, tokenFile string) string {
 // request, the password of the file is set, a second start changes nothing
 // and none of the two secrets is logged.
 func TestServeProvisionsFromFiles(t *testing.T) {
-	passwordFile, tokenFile, token := provisionFiles(t, 0o600)
+	operatorFile, tokenFile, token := provisionFiles(t, 0o600)
 	cfg := provisionConfig(t, tokenFile)
-	envs := []string{"MCPORTAL_OPERATOR_PASSWORD_FILE=" + passwordFile}
+	envs := []string{"MCPORTAL_OPERATOR_PASSWORD_FILE=" + operatorFile}
 
 	cmd, base, _ := startServe(t, cfg, envs...)
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/health", nil)
@@ -110,7 +110,7 @@ func TestServeFailsOnAnUnusableSecretFile(t *testing.T) {
 }
 
 func TestValidateChecksProvisioning(t *testing.T) {
-	passwordFile, tokenFile, token := provisionFiles(t, 0o600)
+	operatorFile, tokenFile, token := provisionFiles(t, 0o600)
 	cfg := provisionConfig(t, tokenFile)
 	validate := func(env map[string]string) (int, string) {
 		t.Helper()
@@ -118,7 +118,7 @@ func TestValidateChecksProvisioning(t *testing.T) {
 		code := run(t.Context(), []string{"validate", "--config", cfg}, strings.NewReader(""), &out, &errOut, envOf(env))
 		return code, out.String()
 	}
-	if code, out := validate(map[string]string{"MCPORTAL_OPERATOR_PASSWORD_FILE": passwordFile}); code != 0 || !strings.Contains(out, "1 servers, 0 warnings") {
+	if code, out := validate(map[string]string{"MCPORTAL_OPERATOR_PASSWORD_FILE": operatorFile}); code != 0 || !strings.Contains(out, "1 servers, 0 warnings") {
 		t.Errorf("validate with usable files = %d, want 0 and no warning:\n%s", code, out)
 	}
 
@@ -149,23 +149,23 @@ func TestValidateChecksProvisioning(t *testing.T) {
 }
 
 func TestDoctorChecksProvisioning(t *testing.T) {
-	passwordFile, tokenFile, token := provisionFiles(t, 0o600)
+	operatorFile, tokenFile, token := provisionFiles(t, 0o600)
 	cfg := provisionConfig(t, tokenFile)
 	doctorOut := func() (int, string) {
 		t.Helper()
 		var out, errOut bytes.Buffer
 		code := run(t.Context(), []string{"doctor"}, strings.NewReader(""), &out, &errOut, envOf(map[string]string{
-			"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": filepath.Join(t.TempDir(), "data"), "MCPORTAL_OPERATOR_PASSWORD_FILE": passwordFile,
+			"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": filepath.Join(t.TempDir(), "data"), "MCPORTAL_OPERATOR_PASSWORD_FILE": operatorFile,
 		}))
 		return code, out.String()
 	}
 	if _, out := doctorOut(); !strings.Contains(out, "ok    provisioning: 2 secret files can be read and are private") {
 		t.Errorf("doctor with usable files:\n%s", out)
 	}
-	if err := os.Chmod(passwordFile, 0o644); err != nil {
+	if err := os.Chmod(operatorFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, out := doctorOut(); !strings.Contains(out, "warn  provisioning: MCPORTAL_OPERATOR_PASSWORD_FILE: secret file "+passwordFile+" is readable by every user") {
+	if _, out := doctorOut(); !strings.Contains(out, "warn  provisioning: MCPORTAL_OPERATOR_PASSWORD_FILE: secret file "+operatorFile+" is readable by every user") {
 		t.Errorf("doctor with a readable password file:\n%s", out)
 	}
 	if err := os.Remove(tokenFile); err != nil {

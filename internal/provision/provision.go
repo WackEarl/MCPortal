@@ -25,9 +25,9 @@ const Actor = "provision"
 
 // Options say what to provision.
 type Options struct {
-	// OperatorPasswordFile is the file with the operator password; "" means
+	// OperatorFile is the file with the operator password; "" means
 	// none.
-	OperatorPasswordFile string
+	OperatorFile string
 	// Bots are the bots with a token file, from "provision.bots".
 	Bots []config.ProvisionBot
 	// ChildUID and ChildGID (MCPORTAL_CHILD_UID/GID) are used for the
@@ -36,7 +36,7 @@ type Options struct {
 }
 
 // Empty reports whether there is nothing to provision.
-func (o Options) Empty() bool { return o.OperatorPasswordFile == "" && len(o.Bots) == 0 }
+func (o Options) Empty() bool { return o.OperatorFile == "" && len(o.Bots) == 0 }
 
 // Store is what Run needs from the store.
 type Store interface {
@@ -47,7 +47,7 @@ type Store interface {
 
 // plan is Options with the files read and checked.
 type plan struct {
-	passwordFile string
+	operatorFile string
 	password     string
 	bots         []botPlan
 }
@@ -60,7 +60,7 @@ type botPlan struct {
 // problems, so that one run shows everything that is wrong; a plan is only
 // usable when there is no problem.
 func prepare(opts Options) (p plan, warnings []string, problems []error) {
-	if f := opts.OperatorPasswordFile; f != "" {
+	if f := opts.OperatorFile; f != "" {
 		secret, warning, err := ReadSecretFile(f, opts.ChildUID, opts.ChildGID)
 		if err == nil {
 			err = auth.ValidatePassword(secret)
@@ -68,7 +68,7 @@ func prepare(opts Options) (p plan, warnings []string, problems []error) {
 		if err != nil {
 			problems = append(problems, fmt.Errorf("MCPORTAL_OPERATOR_PASSWORD_FILE: %w", err))
 		} else {
-			p.passwordFile, p.password = f, secret
+			p.operatorFile, p.password = f, secret
 		}
 		if warning != "" {
 			warnings = append(warnings, "MCPORTAL_OPERATOR_PASSWORD_FILE: "+warning)
@@ -132,7 +132,7 @@ func Run(ctx context.Context, log *slog.Logger, db Store, opts Options) error {
 
 func provisionPassword(ctx context.Context, log *slog.Logger, db Store, p plan) error {
 	if _, err := db.GetOperator(ctx); err == nil {
-		log.Info("operator password already set, skipping", "file", p.passwordFile)
+		log.Info("operator password already set, skipping", "file", p.operatorFile)
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("provisioning the operator password: %w", err)
@@ -146,10 +146,10 @@ func provisionPassword(ctx context.Context, log *slog.Logger, db Store, p plan) 
 		return fmt.Errorf("provisioning the operator password: %w", err)
 	}
 	if !created { // set by someone else since the check
-		log.Info("operator password already set, skipping", "file", p.passwordFile)
+		log.Info("operator password already set, skipping", "file", p.operatorFile)
 		return nil
 	}
-	log.Info("operator password set from file", "file", p.passwordFile)
+	log.Info("operator password set from file", "file", p.operatorFile)
 	return nil
 }
 

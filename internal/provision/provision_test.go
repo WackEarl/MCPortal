@@ -88,7 +88,7 @@ func botFile(t *testing.T, name, token string) config.ProvisionBot {
 
 func TestRunOperatorPassword(t *testing.T) {
 	e := newEnv(t)
-	opts := Options{OperatorPasswordFile: writeFile(t, testPassword+"\n", 0o600)}
+	opts := Options{OperatorFile: writeFile(t, testPassword+"\n", 0o600)}
 	if err := e.run(t, opts); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -108,7 +108,7 @@ func TestRunOperatorPassword(t *testing.T) {
 // and a different file value must not overwrite it (no rotation).
 func TestRunOperatorPasswordIsIdempotentAndNeverOverwrites(t *testing.T) {
 	e := newEnv(t)
-	opts := Options{OperatorPasswordFile: writeFile(t, testPassword, 0o600)}
+	opts := Options{OperatorFile: writeFile(t, testPassword, 0o600)}
 	if err := e.run(t, opts); err != nil {
 		t.Fatalf("first Run() error = %v", err)
 	}
@@ -127,7 +127,7 @@ func TestRunOperatorPasswordIsIdempotentAndNeverOverwrites(t *testing.T) {
 	}
 
 	other := "a completely different password"
-	if err := e.run(t, Options{OperatorPasswordFile: writeFile(t, other, 0o600)}); err != nil {
+	if err := e.run(t, Options{OperatorFile: writeFile(t, other, 0o600)}); err != nil {
 		t.Fatalf("Run() with another password error = %v", err)
 	}
 	if diff := cmp.Diff(first, e.state(t)); diff != "" {
@@ -145,7 +145,7 @@ func TestRunDoesNotTouchAPasswordSetByTheOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.state(t)
-	if err := e.run(t, Options{OperatorPasswordFile: writeFile(t, testPassword, 0o600)}); err != nil {
+	if err := e.run(t, Options{OperatorFile: writeFile(t, testPassword, 0o600)}); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if diff := cmp.Diff(before, e.state(t)); diff != "" {
@@ -260,7 +260,7 @@ func TestRunRejectsUnusableFilesAndCreatesNothing(t *testing.T) {
 			name: "whitespace-only password file",
 			opts: func(t *testing.T) Options {
 				t.Helper()
-				return Options{OperatorPasswordFile: writeFile(t, "   \n", 0o600), Bots: []config.ProvisionBot{botFile(t, "good", validToken)}}
+				return Options{OperatorFile: writeFile(t, "   \n", 0o600), Bots: []config.ProvisionBot{botFile(t, "good", validToken)}}
 			},
 			wantErr: ErrEmptySecret, wantIn: "MCPORTAL_OPERATOR_PASSWORD_FILE",
 		},
@@ -277,7 +277,7 @@ func TestRunRejectsUnusableFilesAndCreatesNothing(t *testing.T) {
 			name: "missing password file",
 			opts: func(t *testing.T) Options {
 				t.Helper()
-				return Options{OperatorPasswordFile: filepath.Join(t.TempDir(), "none")}
+				return Options{OperatorFile: filepath.Join(t.TempDir(), "none")}
 			},
 			wantErr: fs.ErrNotExist, wantIn: "MCPORTAL_OPERATOR_PASSWORD_FILE",
 		},
@@ -285,7 +285,7 @@ func TestRunRejectsUnusableFilesAndCreatesNothing(t *testing.T) {
 			name: "password too short",
 			opts: func(t *testing.T) Options {
 				t.Helper()
-				return Options{OperatorPasswordFile: writeFile(t, "short", 0o600)}
+				return Options{OperatorFile: writeFile(t, "short", 0o600)}
 			},
 			wantErr: auth.ErrWeakPassword, wantIn: "MCPORTAL_OPERATOR_PASSWORD_FILE",
 		},
@@ -330,7 +330,7 @@ func TestRunRejectsUnusableFilesAndCreatesNothing(t *testing.T) {
 func TestRunReportsEveryProblemAtOnce(t *testing.T) {
 	e := newEnv(t)
 	err := e.run(t, Options{
-		OperatorPasswordFile: writeFile(t, "", 0o600),
+		OperatorFile: writeFile(t, "", 0o600),
 		Bots:                 []config.ProvisionBot{botFile(t, "a", ""), botFile(t, "b", "nope")},
 	})
 	if err == nil {
@@ -352,7 +352,7 @@ func TestRunWithNothingToDo(t *testing.T) {
 	if diff := cmp.Diff(before, e.state(t), cmp.Comparer(func(a, b store.Operator) bool { return a == b })); diff != "" {
 		t.Errorf("Run(Options{}) changed the state:\n%s", diff)
 	}
-	if !(Options{}).Empty() || (Options{OperatorPasswordFile: "/x"}).Empty() {
+	if !(Options{}).Empty() || (Options{OperatorFile: "/x"}).Empty() {
 		t.Error("Options.Empty() is wrong")
 	}
 }
@@ -361,7 +361,7 @@ func TestCheck(t *testing.T) {
 	good := writeFile(t, newToken(t), 0o600)
 	open := writeFile(t, newToken(t), 0o644)
 	warnings, problems := Check(Options{
-		OperatorPasswordFile: writeFile(t, testPassword, 0o600),
+		OperatorFile: writeFile(t, testPassword, 0o600),
 		Bots: []config.ProvisionBot{
 			{Name: "good", TokenFile: good},
 			{Name: "open", TokenFile: open},
@@ -404,7 +404,7 @@ func TestSecretsNeverAppearInLogsOrErrors(t *testing.T) {
 		}
 	}
 	good := Options{
-		OperatorPasswordFile: writeFile(t, testPassword+"\n", 0o644),
+		OperatorFile: writeFile(t, testPassword+"\n", 0o644),
 		Bots:                 []config.ProvisionBot{botFile(t, "alpha", token), readable, botFile(t, "stale", revoked)},
 	}
 	runOnce(good) // creates
@@ -414,7 +414,7 @@ func TestSecretsNeverAppearInLogsOrErrors(t *testing.T) {
 	}
 	runOnce(good) // warns about the revoked bot
 	runOnce(Options{Bots: []config.ProvisionBot{botFile(t, "alpha", token+"x"), {Name: "m", TokenFile: "/no/such/file"}}})
-	runOnce(Options{OperatorPasswordFile: writeFile(t, "short", 0o600)})
+	runOnce(Options{OperatorFile: writeFile(t, "short", 0o600)})
 
 	if !strings.Contains(e.logs.String(), "level=WARN") || !strings.Contains(e.logs.String(), "level=INFO") {
 		t.Fatalf("the scenario logged no INFO and WARN lines, the test proves nothing:\n%s", e.logs)

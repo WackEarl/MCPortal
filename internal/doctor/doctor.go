@@ -315,7 +315,7 @@ func provisioning(env *Env) []Result {
 
 func countFiles(opts provision.Options) int {
 	n := len(opts.Bots)
-	if opts.OperatorPasswordFile != "" {
+	if opts.OperatorFile != "" {
 		n++
 	}
 	return n

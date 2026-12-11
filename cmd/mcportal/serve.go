@@ -507,7 +507,7 @@ func childSeparationWarning(noChildUID bool, euid int) string {
 // A nil cfg (a config that cannot be loaded) provisions no bots.
 func provisionOptions(settings *config.Settings, cfg *config.Config) provision.Options {
 	opts := provision.Options{
-		OperatorPasswordFile: settings.OperatorPasswordFile,
+		OperatorFile: settings.OperatorFile,
 		ChildUID:             settings.ChildUID,
 		ChildGID:             settings.ChildGID,
 	}
