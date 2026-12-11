@@ -39,6 +39,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/approk` | `Approver` interface, approk client, reconcile, callback receiver |
 | `internal/web` | `/login`, `/unlock`, callback and health handlers, `html/template` |
 | `internal/dockerctl` | client for the Docker socket proxy (container wake, sandbox) |
+| `internal/provision` | startup provisioning: the operator password and bot tokens from files (12.6) |
 | `internal/events` | signed webhook events: dispatcher, per-receiver queue, retries, signing (standard library only, 12.5) |
 | `internal/secretbox` | encryption of the TOTP secret etc. (code copied from approk) |
 
@@ -54,7 +55,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 
 ### 3.1 Claude-style `mcp.json` (`mcpServers`)
 
-File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and the optional `bots` (see 12.3). Supported fields per server:
+File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and the optional `bots` (see 12.3), `events` (12.5) and `provision` (12.6). Supported fields per server:
 
 | Field | Meaning |
 |---|---|
@@ -75,7 +76,7 @@ In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `
 
 ### 3.3 Settings (env, with `_FILE` variant for secrets)
 
-`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy for container wake, 12.1) and `MCPORTAL_DOCKER_SANDBOX_URL` (separate socket proxy for the sandbox, 12.2), `MCPORTAL_LOG_LEVEL`. Password hash, TOTP and bot tokens are **not** in env but in SQLite (set via CLI).
+`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy for container wake, 12.1) and `MCPORTAL_DOCKER_SANDBOX_URL` (separate socket proxy for the sandbox, 12.2), `MCPORTAL_LOG_LEVEL`. `MCPORTAL_OPERATOR_PASSWORD_FILE` (path of a file with the operator password, see 12.6). Password hash, TOTP and bot tokens are **not** in env but in SQLite; they are set via CLI, or created at start from files (12.6).
 
 ### 3.4 Hot reload
 
@@ -257,7 +258,7 @@ Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=S
 SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `clients`, `operator`, `sessions`, `unlock_requests`, `grants`, `approk_deliveries`, `tool_snapshots`, `audit`.
 
 ### 9.4 CLI (`mcportal …`)
-`serve`, `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version), `doctor` (UID separation, permissions, Docker access, kernel hardening), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
+`serve`, `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
 `/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
@@ -416,11 +417,39 @@ Metric: `mcportal_event_deliveries_total{receiver,outcome}` (`delivered`, `faile
 
 **Reuse:** `internal/events` imports only the standard library (dispatcher, queue, retries, signing); the wiring is `cmd/mcportal/events.go`, `internal/config/events.go` and the status and grant callbacks (`supervisor.Options.OnStatus`, `store.SetGrantObserver`).
 
+### 12.6 Startup provisioning (in v1)
+So that an operator can hand credentials to a container as files (container secrets, a mounted directory) without running a command in it or copying a value out of it, `mcportal serve` creates the operator password and the bots' tokens at start from files. It is the `_FILE` idea of 3.3 for the two kinds of credential that live in the database.
+
+**Config.**
+
+| Where | Key | Meaning |
+|---|---|---|
+| env | `MCPORTAL_OPERATOR_PASSWORD_FILE` | absolute path of a file with the operator password (12 to 1024 characters, like `mcportal passwd`) |
+| `mcp.json` | `provision.bots.<bot>.tokenFile` | absolute path of a file with the token of bot `<bot>` |
+
+```json
+{"mcpServers": {"…": {}}, "provision": {"bots": {"alpha": {"tokenFile": "/run/secrets/alpha_token"}}}}
+```
+
+Only the `_FILE` form exists: there is no variable that takes the value itself, because a value in the environment is visible in `docker inspect` and to every process of the container. A bot name follows the rules of 6 (`a-z0-9_-`, at most 64 characters). A token is `mcp_` plus 43 URL-safe base64 characters (32 random bytes), for example `printf 'mcp_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"`;
+
+**Rules.**
+- **Only ever create.** The operator password is set only when none exists. A bot is created only when its name is not in the table. An existing password, an existing bot (with the same or another token) and a revoked bot are left as they are, so the same files work at every start and never undo what `mcportal passwd`, `mcportal token rotate` or `mcportal token revoke` did. There is no rotation by file, and no import of a file token for an existing bot: to change a credential, use the CLI. A file whose content differs from what is stored is **not** applied; for a bot, the start log says so (`warn`), because that token would not work.
+- **Idempotent.** A second start with the same files changes nothing and writes nothing to the audit log. The first creation is audited with the actor `provision`; existing entries are logged at `info` (`operator password already set, skipping`, `bot already exists, skipping`).
+- **All or nothing.** All files are read and checked first. If any is missing, unreadable, not a regular file, larger than 4 KiB, empty or whitespace only, has more than one line, is no valid password or token, or if two bots have the same token, `serve` refuses to start (exit 1) and the error lists every problem; nothing has been created then. A trailing newline is removed, nothing else is trimmed.
+- **At start only.** Changes to `provision` in a reloaded `mcp.json` apply at the next start. The reload itself ignores the block.
+- **No secret in any output.** Logs, errors, `validate` and `doctor` name the setting and the path of a file, and the problem, never the content or any part of a token. A path is not a secret.
+- **Permissions.** A secret file that every user can read (mode `0004`), or that the stdio servers can read (owned by `MCPORTAL_CHILD_UID`, or readable by `MCPORTAL_CHILD_GID`), gives a warning at start, in `validate` and in `doctor`; the file is still used. The hint is mode `0400`, owned by root.
+
+`mcportal validate` reads the files too and reports a problem as `error   provision <setting>: <problem>` (exit code 1) and a permission finding as a warning; `mcportal doctor` shows one `provisioning` line per finding (`FAIL` for a problem, `warn` for permissions, `ok` when all files are usable and private). Neither starts anything or changes the database.
+
+**Reuse:** the wiring is `cmd/mcportal/serve.go`; `internal/provision` imports `internal/auth` (password and token format) and `internal/store` (`InitPassword`, `EnsureClient`), and the config shape is `internal/config/provision.go`.
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) and signed events (12.5).
+**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5) and startup provisioning (12.6).
 **v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---

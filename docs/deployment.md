@@ -51,6 +51,56 @@ docker compose exec -it mcportal mcportal passwd
 docker compose exec mcportal mcportal doctor
 ```
 
+Or hand them over as files and let MCPortal create them at start, see [Provisioning from files](#provisioning-from-files).
+
+## Provisioning from files
+
+MCPortal can create the operator password and the bots' tokens at start from files, so that nobody has to run a command in the container or copy a value out of it. You hand the files over (container secrets, a mounted directory), MCPortal reads them.
+
+```yaml
+services:
+  mcportal:
+    environment:
+      MCPORTAL_OPERATOR_PASSWORD_FILE: /run/secrets/operator_password
+    secrets: [operator_password, alpha_token]
+
+secrets:
+  operator_password:
+    file: ./operator_password   # at least 12 characters, one line
+  alpha_token:
+    file: ./alpha_token         # mcp_ + 43 URL-safe base64 characters
+```
+
+```json
+{
+  "mcpServers": {},
+  "provision": {"bots": {"alpha": {"tokenFile": "/run/secrets/alpha_token"}}}
+}
+```
+
+Make a token (32 random bytes, the format `mcportal token create` produces) and keep it only in the file:
+
+```sh
+umask 077
+printf 'mcp_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > alpha_token
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `MCPORTAL_OPERATOR_PASSWORD_FILE` | Absolute path of a file with the operator password. There is no variable that takes the password itself: a value in the environment shows up in `docker inspect`. |
+| `provision.bots.<bot>.tokenFile` | Absolute path of a file with the token of the bot `<bot>` (`a-z`, `0-9`, `_`, `-`, at most 64 characters). |
+
+**What happens at start**
+
+- **Only creating.** The password is set only if none exists; a bot is created only if its name is unknown. A second start with the same files changes nothing and writes nothing to the audit log (`operator password already set, skipping`, `bot already exists, skipping`).
+- **Never overwriting.** A file with another value than the stored one does **not** rotate the credential, and a revoked bot is not enabled again. A bot whose stored token differs from its file gets a warning, because that token does not work. Change credentials with `mcportal passwd` and `mcportal token rotate`; a new token from a file for a bot that already exists is not supported.
+- **All or nothing.** A file that is missing, not a regular file, larger than 4 KiB, empty or only whitespace, has more than one line, or is no valid password (12 to 1024 characters) or token stops `serve` with exit code 1 before anything is created, and the message lists every problem. A trailing newline is removed; nothing else is trimmed.
+- **Only at start.** A change to `provision` in `mcp.json` applies at the next start.
+- **No values in output.** Logs, errors, `mcportal validate` and `mcportal doctor` name the setting, the path and the problem, never the content or a part of a token.
+- **Permissions.** A secret file that every user can read, or that the stdio servers' UID or GID can read, gives a warning (use mode `0400`, owned by root). With a bind-mounted secret the mode of the host file counts.
+
+Check the files before the first start with `mcportal validate` and `mcportal doctor`: both read them and report the problems above (`validate` as `error   provision …` and exit code 1) without changing anything.
+
 ## Users and permissions
 
 MCPortal itself runs as root inside the container, but only with `SETUID`, `SETGID` and `KILL`: it needs them to start the stdio servers as the unprivileged user `mcportal-run` (UID/GID 10001, set by `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the image) and to stop them again. If you run the image with other settings and leave the two variables out, `serve` logs a warning at start (`MCPORTAL_CHILD_UID/GID are not set: stdio servers run as ...`) and `mcportal doctor` reports it as a failed check when MCPortal runs as root, because the servers could then read and change MCPortal's data and grants. The servers are third-party code; under their own UID they cannot read the database in `/data` (mode 0700), MCPortal's environment (`/proc/<pid>/environ`) or its keys. Without that separation a server could grant itself unlocks.
@@ -227,7 +277,7 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 ## Checks
 
-- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
+- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the secret files of the [provisioning](#provisioning-from-files) (a missing or unusable file fails, a file that every user can read is a warning), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` are open, like approk's.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 

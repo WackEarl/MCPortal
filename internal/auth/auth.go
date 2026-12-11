@@ -44,6 +44,22 @@ func NewToken() (token, hash, prefix string) {
 	return token, HashToken(token), token[:lookupLen]
 }
 
+// ErrBadTokenFormat means a token has not the format NewToken produces.
+var ErrBadTokenFormat = errors.New(`not a valid token: expected "mcp_" followed by 43 URL-safe base64 characters (32 random bytes)`)
+
+// ParseToken checks the format of a token that was made outside MCPortal
+// (for example "mcp_" plus base64url of 32 bytes from openssl) and returns
+// the values to store, like NewToken. The error never contains the token.
+func ParseToken(token string) (hash, prefix string, err error) {
+	if len(token) != tokenLen || !strings.HasPrefix(token, tokenPrefix) {
+		return "", "", ErrBadTokenFormat
+	}
+	if _, decErr := base64.RawURLEncoding.DecodeString(token[len(tokenPrefix):]); decErr != nil {
+		return "", "", ErrBadTokenFormat
+	}
+	return HashToken(token), token[:lookupLen], nil
+}
+
 // HashToken returns the hex SHA-256 of a token.
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))

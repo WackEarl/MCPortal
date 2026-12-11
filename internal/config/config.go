@@ -89,6 +89,9 @@ type Config struct {
 	Access *Access
 	// Events are the valid receivers of signed events ("events"), by name.
 	Events []events.Receiver
+	// Provision are the bots whose tokens are created at start from files
+	// ("provision.bots"), sorted by name.
+	Provision []ProvisionBot
 	// Warnings are non-fatal findings. They never contain resolved values.
 	Warnings []string
 }
@@ -210,7 +213,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 	}
 	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
 	for k := range top {
-		if k != "mcpServers" && k != "bots" && k != "events" {
+		if k != "mcpServers" && k != "bots" && k != "events" && k != "provision" {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
 	}
@@ -242,6 +245,14 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 			return nil, err
 		}
 		cfg.Events = receivers
+		cfg.Warnings = append(cfg.Warnings, warnings...)
+	}
+	if rawProvision, ok := top["provision"]; ok {
+		bots, warnings, err := parseProvision(rawProvision)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Provision = bots
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	slices.Sort(cfg.Warnings)

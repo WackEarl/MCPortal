@@ -16,24 +16,32 @@ var commandHelp = map[string]string{
 
 Run the server. It takes no flags; everything is set through MCPORTAL_*
 environment variables (see README.md, "Configuration").
+
+At start it creates the operator password (MCPORTAL_OPERATOR_PASSWORD_FILE)
+and the bots listed under "provision" in mcp.json from files, when they do
+not exist yet. Existing ones are never changed.
 `,
 	"validate": `usage: mcportal validate [--config FILE]
 
 Check the config and list warnings, including a config file that the stdio
-servers could read.
+servers could read. It also reads the secret files of the startup
+provisioning and reports a missing or unusable one as an error and a file
+that other users can read as a warning (never their content).
 
 flags:
   --config FILE  config file (default: MCPORTAL_CONFIG or /config/mcp.json)
 
 exit codes:
   0  all servers usable
-  1  at least one server has a config error, or the file is unusable
+  1  at least one server has a config error, or the file is unusable, or a
+     secret file of the provisioning is unusable
   2  usage error or unusable settings
 `,
 	"doctor": `usage: mcportal doctor
 
 Check the installation: the separation of the stdio servers, permissions,
-runtimes, Docker and kernel hardening. It takes no flags.
+runtimes, Docker, kernel hardening and the secret files of the startup
+provisioning. It takes no flags.
 
 exit codes:
   0  nothing failed (warnings are possible)

@@ -40,6 +40,29 @@ func (s *Store) SetPassword(ctx context.Context, hash, actor string) error {
 		hash, ms(s.clock.Now()))
 }
 
+// InitPassword sets the operator password only if there is none yet and
+// reports whether it did. An existing password (and its TOTP secret and
+// sessions) stays untouched, so that it can run at every start.
+func (s *Store) InitPassword(ctx context.Context, hash, actor string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("init operator: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO operator (id, password_hash, changed_at) VALUES (1, ?, ?)
+		ON CONFLICT (id) DO NOTHING`, hash, ms(s.clock.Now()))
+	if err != nil {
+		return false, fmt.Errorf("init operator: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "password_changed", Detail: "provisioned from a file"}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // SetTOTP sets (or with an empty secret removes) the encrypted TOTP secret
 // and ends all sessions. lastStep is the step of the confirmation code, so
 // that it cannot be used again for a login.

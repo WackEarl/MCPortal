@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Startup provisioning: `mcportal serve` can create the operator password and the bots' tokens from files, so that secrets can be handed to a container (for example as container secrets) without running a command in it or copying a value out of it. `MCPORTAL_OPERATOR_PASSWORD_FILE` names a file with the operator password, and `provision.bots.<bot>.tokenFile` in `mcp.json` a file with the token of a bot. It only ever creates: an existing password or bot is left alone (`already set, skipping` at info level), also when the file holds another value, and a revoked bot is not enabled again; change credentials with `mcportal passwd` and `mcportal token rotate`. A second start changes nothing. All files are checked before anything is created; a file that is missing, empty, whitespace only, has several lines, or is no valid password or token stops the start with exit code 1. The values are never logged, printed or part of an error. See [docs/deployment.md](docs/deployment.md#provisioning-from-files).
+- A secret file that every user can read, or that the stdio servers' UID or GID can read, gives a warning (mode `0400` is the hint). `mcportal validate` and `mcportal doctor` check the files too: a missing or unusable file is an error (exit code 1), a readable one a warning, and neither shows content.
+
+### Tests
+
+- Table-driven tests for the secret files (trailing newline, empty, whitespace, several lines, size, missing, directory, relative path, symlink, permissions), for provisioning (idempotence on a second run, no overwrite of an existing password or bot, revoked bots, all-or-nothing, the same token for two bots), the config block, the store methods, `validate`, `doctor` and a real `serve` start, and a test that no secret value or token prefix appears in any log line, error or warning.
+
 ## [1.0.0-rc5] - 2026-12-11
 
 Fifth release candidate: a polish round. The overview refreshes itself, every command answers `--help`, the config file permissions are checked, and the documentation is up to date. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).

@@ -19,6 +19,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/provision"
 	"github.com/WackEarl/mcportal/internal/store"
 )
 
@@ -56,6 +57,9 @@ type Result struct {
 // Env is what the checks look at. Zero fields use the real system.
 type Env struct {
 	Settings *config.Settings
+	// Provision is what MCPortal provisions at start (secret files); the
+	// check is skipped when it is empty.
+	Provision provision.Options
 	// Getenv reads MCPortal's environment (the children's HOME and caches).
 	Getenv func(string) string
 	// Euid is MCPortal's effective user id.
@@ -109,6 +113,7 @@ func Run(ctx context.Context, env Env) []Result {
 	out = append(out, separation(&env, proc)...)
 	out = append(out, dataDir(&env)...)
 	out = append(out, configFile(&env)...)
+	out = append(out, provisioning(&env)...)
 	out = append(out, childDirs(&env)...)
 	out = append(out, runtimes(ctx, &env)...)
 	out = append(out, docker(ctx, &env)...)
@@ -282,6 +287,38 @@ func configFile(env *Env) []Result {
 		return []Result{{Warn, check, w}}
 	}
 	return []Result{{OK, check, path + " cannot be read or changed by the servers"}}
+}
+
+// provisioning reads the secret files of the startup provisioning and
+// reports what is wrong with them. A missing or unusable file stops
+// "mcportal serve", so it is a failure; a file other users can read is a
+// warning. The content is never part of a result.
+func provisioning(env *Env) []Result {
+	const check = "provisioning"
+	opts := env.Provision
+	if opts.Empty() {
+		return nil
+	}
+	warnings, problems := provision.Check(opts)
+	var out []Result
+	for _, err := range problems {
+		out = append(out, Result{Fail, check, err.Error()})
+	}
+	for _, w := range warnings {
+		out = append(out, Result{Warn, check, w})
+	}
+	if len(out) == 0 {
+		out = append(out, Result{OK, check, fmt.Sprintf("%d secret files can be read and are private", countFiles(opts))})
+	}
+	return out
+}
+
+func countFiles(opts provision.Options) int {
+	n := len(opts.Bots)
+	if opts.OperatorPasswordFile != "" {
+		n++
+	}
+	return n
 }
 
 // childDirVars are the directories the stdio children write to.

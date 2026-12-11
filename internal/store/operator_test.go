@@ -163,3 +163,46 @@ func TestDecideWindowForSingleCallRequest(t *testing.T) {
 		t.Errorf("WindowUntil() = %v, %v, %v; want a 30 min window", until, ok, err)
 	}
 }
+
+func TestInitPassword(t *testing.T) {
+	s, _ := openFake(t)
+	ctx := t.Context()
+	created, err := s.InitPassword(ctx, "hash1", "provision")
+	if err != nil || !created {
+		t.Fatalf("InitPassword() on an empty store = %v, %v, want true", created, err)
+	}
+	if err := s.SetTOTP(ctx, "sealed", 7, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateSession(ctx, "sess1", "csrf"); err != nil { // after SetTOTP, which ends all sessions
+		t.Fatal(err)
+	}
+	before, err := s.GetOperator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err = s.InitPassword(ctx, "hash2", "provision")
+	if err != nil || created {
+		t.Errorf("InitPassword() with a password set = %v, %v, want false", created, err)
+	}
+	after, err := s.GetOperator(ctx)
+	if err != nil || after != before || after.PasswordHash != "hash1" || after.TOTPSecret != "sealed" {
+		t.Errorf("operator after InitPassword() = %+v, %v, want it unchanged (%+v)", after, err, before)
+	}
+	if _, err := s.GetSession(ctx, "sess1"); err != nil {
+		t.Errorf("GetSession() after InitPassword() = %v: an existing password's sessions must stay", err)
+	}
+	audit, err := s.ListAudit(ctx, 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inits int
+	for _, e := range audit {
+		if e.Actor == "provision" {
+			inits++
+		}
+	}
+	if inits != 1 {
+		t.Errorf("audit entries of provision = %d, want 1 (only the real set)", inits)
+	}
+}

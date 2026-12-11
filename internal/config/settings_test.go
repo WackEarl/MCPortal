@@ -155,3 +155,17 @@ func TestMetricsTokenFromFile(t *testing.T) {
 		t.Errorf("LoadSettings() = %+v, %v; want the token from the file", s, err)
 	}
 }
+
+// The operator password file is kept as a path: the provisioning reads it
+// with its own checks, LoadSettings must not read it (and so cannot fail on
+// it or leak it).
+func TestLoadSettingsOperatorPasswordFile(t *testing.T) {
+	s, err := LoadSettings(getenv(nil))
+	if err != nil || s.OperatorPasswordFile != "" {
+		t.Errorf("LoadSettings() = %q, %v, want no operator password file", s.OperatorPasswordFile, err)
+	}
+	s, err = LoadSettings(getenv(map[string]string{"MCPORTAL_OPERATOR_PASSWORD_FILE": "/run/secrets/operator_password"}))
+	if err != nil || s.OperatorPasswordFile != "/run/secrets/operator_password" {
+		t.Errorf("LoadSettings() = %q, %v, want the path unread (the file does not exist)", s.OperatorPasswordFile, err)
+	}
+}

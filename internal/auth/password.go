@@ -29,10 +29,19 @@ const maxPasswordLen = 1024
 // ErrWeakPassword means the password is too short or too long.
 var ErrWeakPassword = fmt.Errorf("the password needs %d to %d characters", MinPasswordLen, maxPasswordLen)
 
+// ValidatePassword returns ErrWeakPassword if pw is too short or too long
+// to be an operator password.
+func ValidatePassword(pw string) error {
+	if len([]rune(pw)) < MinPasswordLen || len(pw) > maxPasswordLen {
+		return ErrWeakPassword
+	}
+	return nil
+}
+
 // HashPassword returns an Argon2id hash of pw in PHC format.
 func HashPassword(pw string) (string, error) {
-	if len([]rune(pw)) < MinPasswordLen || len(pw) > maxPasswordLen {
-		return "", ErrWeakPassword
+	if err := ValidatePassword(pw); err != nil {
+		return "", err
 	}
 	salt := make([]byte, argonSaltLen)
 	_, _ = rand.Read(salt) // never fails since Go 1.24
