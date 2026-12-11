@@ -8,7 +8,7 @@
 <h3 align="center">One endpoint for all your MCP servers. A human unlocks the sensitive ones.</h3>
 
 <p align="center">
-  A self-hosted MCP hub for bots: stdio and HTTP servers behind a single endpoint, started on demand,<br>
+  A self-hosted MCP gateway for bots: stdio and HTTP servers behind a single endpoint, started on demand,<br>
   with per-bot tokens, tool filters and <b>human-approved unlocks</b> for locked servers.<br>
   Written in Go, shipped as a static binary and a multi-arch container image.
 </p>
@@ -79,7 +79,7 @@ flowchart LR
 Container images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry for every version tag. Final releases get the tags `1.2.3`, `1.2`, `1` and `latest`; pre-releases only their own tag, so pick the tag you want from the [releases](https://github.com/WackEarl/MCPortal/releases):
 
 ```sh
-docker pull ghcr.io/wackearl/mcportal:<VERSION>   # e.g. 1.0.0-rc2
+docker pull ghcr.io/wackearl/mcportal:<VERSION>   # a tag from the releases page
 ```
 
 Images, binaries and checksums are signed (keyless, with Sigstore) and come with an SBOM and a build provenance attestation; [docs/releasing.md](docs/releasing.md) shows how to verify them.
@@ -91,7 +91,7 @@ mkdir mcportal && cd mcportal
 curl -fsSLO https://raw.githubusercontent.com/WackEarl/MCPortal/main/examples/compose.yaml
 curl -fsSLO https://raw.githubusercontent.com/WackEarl/MCPortal/main/examples/mcp.json
 openssl rand -hex 32 > secret_key
-export MCPORTAL_VERSION=1.0.0-rc2   # a tag from the releases page
+export MCPORTAL_VERSION=<VERSION>   # a tag from the releases page
 docker compose up -d
 ```
 
@@ -117,7 +117,17 @@ go build -o mcportal ./cmd/mcportal
 MCPORTAL_CONFIG=examples/mcp.json MCPORTAL_DATA=./data ./mcportal serve
 ```
 
-Without the container, the stdio servers run as the same user as MCPortal; the separation of the servers (`MCPORTAL_CHILD_UID`) needs root and is meant for the image. Even then, MCPortal's own environment (`/proc/<pid>/environ`) is closed to them.
+Without the container, the stdio servers run as the same user as MCPortal; the separation of the servers (`MCPORTAL_CHILD_UID`) needs root and is meant for the image. Even then, MCPortal's own environment (`/proc/<pid>/environ`) is closed to them. `serve` logs a warning at start when `MCPORTAL_CHILD_UID/GID` are missing, and `mcportal doctor` reports it.
+
+### Upgrade and backup
+
+Everything MCPortal keeps lives in the data directory (`MCPORTAL_DATA`, `/data` in the image): the SQLite database with the bot tokens (hashed), grants, the audit log and the operator password. The configuration is your `mcp.json` and `MCPORTAL_SECRET_KEY`; keep both with the backup, because the TOTP secret can only be decrypted with that key.
+
+1. Stop MCPortal and copy the whole data directory (the database also has `-wal` and `-shm` files next to it), or snapshot the volume.
+2. Pull the new image tag (see the [changelog](CHANGELOG.md)) and start it. The database is migrated on the first start.
+3. Check with `mcportal doctor` and `mcportal validate`.
+
+The migration only goes forward: a database written by a **newer** MCPortal is refused at start (`database schema is newer than this MCPortal`) instead of being opened, so that an older version cannot damage it. To go back to an older version, restore the backup you made before the upgrade. More in [docs/deployment.md](docs/deployment.md#upgrade-and-backup).
 
 ### Connect a bot
 
@@ -157,7 +167,7 @@ Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substituti
 
 To keep a bot away from some servers, add a `bots` object: `"bots": {"researcher": {"servers": ["everything"]}}`. A bot with an entry sees and reaches only the listed servers (the others look like they do not exist); bots without an entry are not restricted. The lists reload with the file.
 
-`mcportal validate --config mcp.json` lists errors and warns about unpinned packages. It also reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` and a server with `wake` without `MCPORTAL_DOCKER_URL` as errors, because calls to them fail with `config_error`. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
+`mcportal validate --config mcp.json` lists errors and warns about unpinned packages. It also reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` and a server with `wake` without `MCPORTAL_DOCKER_URL` as errors, because calls to them fail with `config_error`. Its exit code is `0` when every server is usable (warnings are fine), `1` when a server has an error or the file cannot be read, and `2` for a usage error or unusable settings, so it can gate a deployment in a script. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
 
 Settings come from environment variables; every `NAME` also accepts `NAME_FILE` for secrets:
 
@@ -169,6 +179,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_PUBLIC_URL` | Public address; bots get a link to their unlock request. Cookies are `Secure` unless it starts with `http://` |
 | `MCPORTAL_TRUSTED_PROXIES` | Comma-separated CIDRs of your reverse proxy, so that clients are told apart behind it |
 | `MCPORTAL_SECRET_KEY` | 32 bytes (`openssl rand -hex 32`) that encrypt the TOTP secret |
+| `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
@@ -254,7 +265,7 @@ It works on phones and desktops, in a light and a dark theme, and has a full, pa
 **📦 Releases**
 - Static binaries and a container image for amd64 and arm64
 - Keyless Sigstore signatures, SBOMs and build provenance
-- [Migration guide](docs/migration.md) and `mcportal parity` for moving bots from another hub
+- [Migration guide](docs/migration.md) and `mcportal parity` for moving bots from another MCP gateway
 
 </td>
 </tr>
@@ -275,7 +286,7 @@ MCPortal decides whether a call reaches a server, not what the server does with 
 | [docs/SPEC.md](docs/SPEC.md) | Design, configuration format, meta-tools, unlock state machine |
 | [docs/deployment.md](docs/deployment.md) | Container setup, users and permissions, container wake, reverse proxy |
 | [docs/approk.md](docs/approk.md) | Unlock approvals through approk |
-| [docs/migration.md](docs/migration.md) | Moving bots from another hub |
+| [docs/migration.md](docs/migration.md) | Moving bots from another MCP gateway |
 | [docs/releasing.md](docs/releasing.md) | Release pipeline and how to verify signatures |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 

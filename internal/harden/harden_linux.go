@@ -12,8 +12,14 @@ const (
 	prGetDumpable = 3 // PR_GET_DUMPABLE
 )
 
+// prctl is the system call; tests replace it to reach the error paths.
+var prctl = func(option, arg uintptr) (uintptr, syscall.Errno) {
+	r, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, option, arg, 0)
+	return r, errno
+}
+
 func noDump() error {
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
+	if _, errno := prctl(prSetDumpable, 0); errno != 0 {
 		return fmt.Errorf("prctl(PR_SET_DUMPABLE): %w", errno)
 	}
 	return nil
@@ -21,7 +27,7 @@ func noDump() error {
 
 // dumpable reports the current PR_GET_DUMPABLE value.
 func dumpable() (int, error) {
-	r, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prGetDumpable, 0, 0)
+	r, errno := prctl(prGetDumpable, 0)
 	if errno != 0 {
 		return 0, fmt.Errorf("prctl(PR_GET_DUMPABLE): %w", errno)
 	}

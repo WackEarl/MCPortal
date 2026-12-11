@@ -205,7 +205,7 @@ func TestMetricsListenBusyFailsStart(t *testing.T) {
 			"MCPORTAL_LISTEN": "127.0.0.1:0", "MCPORTAL_METRICS_LISTEN": ln.Addr().String(),
 		}[k]
 	}
-	if code := serve(t.Context(), &out, getenv); code != 1 || !strings.Contains(out.String(), "metrics listen") {
+	if code := serve(t.Context(), nil, &out, getenv); code != 1 || !strings.Contains(out.String(), "metrics listen") {
 		t.Errorf("serve() = %d, log %q; want exit 1 naming the metrics listener", code, out.String())
 	}
 }

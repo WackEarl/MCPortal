@@ -1,6 +1,6 @@
 # Migrating bots to MCPortal
 
-MCPortal offers the same meta-tools as a typical MCP hub (`list_servers`, `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock`, `lock_server`) and reads a Claude-style `mcp.json`. Bots move one at a time, while the previous hub keeps running.
+MCPortal offers the same meta-tools as a typical MCP gateway (`list_servers`, `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock`, `lock_server`) and reads a Claude-style `mcp.json`. Bots move one at a time, while the previous hub keeps running.
 
 ## Checklist
 

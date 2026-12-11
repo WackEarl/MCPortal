@@ -10,6 +10,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the runs of the older commit. Every
+# other run (main, tags, the schedule, the release's call of this workflow)
+# gets its own group and is never cancelled.
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
