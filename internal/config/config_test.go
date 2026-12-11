@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -387,8 +388,12 @@ func TestDiff(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	f.Add([]byte(fixture))
 	f.Add([]byte(`{"mcpServers": {"s": {"command": "${A:-b}", "unlock": {"tools": ["*"]}}}}`))
+	f.Add([]byte(`{"mcpServers": {"s": {"command": "x"}, "t": {"url": "http://x/mcp"}}, "bots": {"b": {"servers": ["s"]}, "c": {"servers": []}}}`))
+	f.Add([]byte(`{"mcpServers": {"s": {"command": "x"}}, "events": {"ops": {"url": "https://h.example/${A}", "secret": "${S}", "events": ["server_down"], "timeoutSeconds": 5, "retries": 2}}}`))
+	f.Add([]byte(`{"mcpServers": {"s": {"command": "x"}}, "events": {"a": {"url": "http://127.0.0.1:9/x", "secret": "0123456789abcdef"}, "B": {"url": "http://h/x", "secret": "short"}, "c": 1}}`))
+	f.Add([]byte(`{"mcpServers": {"s": {"type": "docker", "image": "a@` + testDigest + `", "user": "1000:2000", "cpus": 0.5, "memory": "1g", "network": "bridge"}}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		cfg, err := Parse(data, env(map[string]string{"A": "secret-value"}))
+		cfg, err := Parse(data, env(map[string]string{"A": "secret-value", "S": "0123456789abcdef-secret-value"}))
 		if err != nil {
 			return
 		}
@@ -398,6 +403,37 @@ func FuzzParse(f *testing.F) {
 			}
 			if strings.Contains(s.Error, "secret-value") {
 				t.Errorf("server %q error leaks a resolved value", s.Name)
+			}
+		}
+		for _, w := range cfg.Warnings {
+			if strings.Contains(w, "secret-value") {
+				t.Errorf("warning leaks a resolved value: %q", w)
+			}
+		}
+		if cfg.Access == nil {
+			t.Error("Access is nil")
+		}
+		// Every receiver that survived is safe to send to.
+		seen := map[string]bool{}
+		for _, r := range cfg.Events {
+			if seen[r.Name] {
+				t.Errorf("receiver %q twice", r.Name)
+			}
+			seen[r.Name] = true
+			u, err := url.Parse(r.URL)
+			if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+				t.Errorf("receiver %q has the unusable URL %q", r.Name, r.URL)
+			} else if u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname())) {
+				t.Errorf("receiver %q accepted the URL scheme %q for host %q", r.Name, u.Scheme, u.Hostname())
+			}
+			if len(r.Secret) < MinEventSecret {
+				t.Errorf("receiver %q has a secret of %d characters", r.Name, len(r.Secret))
+			}
+			if r.Timeout <= 0 || r.Timeout > MaxEventTimeoutSeconds*time.Second || r.Retries < 0 || r.Retries > MaxEventRetries {
+				t.Errorf("receiver %q has timeout %v and %d retries", r.Name, r.Timeout, r.Retries)
+			}
+			if !eventNamePattern.MatchString(r.Name) {
+				t.Errorf("receiver name %q is not valid", r.Name)
 			}
 		}
 	})

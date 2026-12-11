@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/clock"
@@ -116,7 +117,8 @@ type callbackBody struct {
 //
 // Answers: 401 (no reason) for a wrong method, body, size or signature;
 // 200 for known deliveries, unknown runs and processed callbacks; 503 if
-// the read-back failed, so that approk retries.
+// the read-back failed or the same delivery is being processed right now, so
+// that approk retries.
 func NewCallbackHandler(opts CallbackOptions) http.Handler {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real()
@@ -128,6 +130,11 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 		opts.ReadTimeout = defaultReadTimeout
 	}
 	log := opts.Logger
+	// The same delivery that arrives again while it is still being
+	// processed (a replay, or a proxy that retried early) must not start a
+	// second read-back. It is answered 503, so that a sender retries and then
+	// finds the delivery known.
+	var inflight sync.Map
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Fail closed: with an empty secret anybody could sign a callback.
 		if r.Method != http.MethodPost || opts.Secret == "" {
@@ -154,6 +161,11 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if _, busy := inflight.LoadOrStore(cb.DeliveryID, struct{}{}); busy {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		defer inflight.Delete(cb.DeliveryID)
 		ctx := r.Context()
 		known, err := opts.Deliveries.DeliveryKnown(ctx, cb.DeliveryID)
 		if err != nil {
