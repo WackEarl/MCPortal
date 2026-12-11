@@ -76,6 +76,8 @@ var ErrInvalidConfig = errors.New("invalid config")
 type Config struct {
 	// Servers by name.
 	Servers map[string]*Server
+	// Access is the per-bot server access list ("bots"); never nil.
+	Access *Access
 	// Warnings are non-fatal findings. They never contain resolved values.
 	Warnings []string
 }
@@ -189,9 +191,9 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, jsonErrorText(err))
 	}
-	cfg := &Config{Servers: map[string]*Server{}}
+	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
 	for k := range top {
-		if k != "mcpServers" {
+		if k != "mcpServers" && k != "bots" {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
 	}
@@ -209,6 +211,14 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	rejectSharedContainers(cfg)
+	if rawBots, ok := top["bots"]; ok {
+		access, warnings, err := parseAccess(rawBots, cfg.Servers)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Access = access
+		cfg.Warnings = append(cfg.Warnings, warnings...)
+	}
 	slices.Sort(cfg.Warnings)
 	return cfg, nil
 }

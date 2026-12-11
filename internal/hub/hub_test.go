@@ -619,3 +619,112 @@ func TestConcurrentCallToolsUseSingleCallGrantOnce(t *testing.T) {
 		t.Errorf("%d calls reached the server and %d were locked, want 1 and %d", sent.Load(), blocked.Load(), callers-1)
 	}
 }
+
+// accessOf parses a "bots" object (the servers of the test config are
+// irrelevant for the lists).
+func accessOf(t *testing.T, bots string) *config.Access {
+	t.Helper()
+	cfg, err := config.Parse([]byte(`{"mcpServers": {"local": {"command": "x"}}, "bots": `+bots+`}`), os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Access
+}
+
+func serverNames(t *testing.T, e *env) []string {
+	t.Helper()
+	var out listServersOut
+	e.ok(ToolListServers, nil, &out)
+	names := []string{}
+	for _, s := range out.Servers {
+		names = append(names, s.Name)
+	}
+	return sortedCopy(names)
+}
+
+func TestBotAccessList(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"]}, "beta": {"servers": []}, "typo": {"server": ["local"]}}`))
+	alpha, beta, gamma, typo := e, e.clientFor("beta"), e.clientFor("gamma"), e.clientFor("typo")
+
+	if got := strings.Join(serverNames(t, alpha), ","); got != "local" {
+		t.Errorf("alpha sees %q, want only local", got)
+	}
+	if got := serverNames(t, beta); len(got) != 0 {
+		t.Errorf("beta (empty list) sees %v, want none", got)
+	}
+	if got := serverNames(t, typo); len(got) != 0 {
+		t.Errorf("a bot with a broken entry sees %v, want none", got)
+	}
+	if got := serverNames(t, gamma); len(got) != 5 {
+		t.Errorf("gamma (no entry) sees %v, want all 5", got)
+	}
+
+	// Allowed server: everything works.
+	if res := alpha.call(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "hi"}}); res.IsError || text(res) != "hi" {
+		t.Errorf("call_tool(local) = %q (error %v)", text(res), res.IsError)
+	}
+
+	// Every tool that names a server treats a server off the list exactly like
+	// a server that does not exist: no way to find out which exist.
+	for _, tool := range []string{ToolListTools, ToolGetToolSchema, ToolCallTool, ToolWakeServer, ToolSleepServer, ToolRequestUnlock, ToolLockServer} {
+		args := func(server string) map[string]any {
+			return map[string]any{"server": server, "tool": "echo"}
+		}
+		hidden := alpha.fails(tool, args("remote"), CodeUnknownServer)
+		missing := alpha.fails(tool, args("nope"), CodeUnknownServer)
+		if strings.ReplaceAll(hidden, "remote", "nope") != missing {
+			t.Errorf("%s: off-list answer %q differs from the answer for a missing server %q", tool, hidden, missing)
+		}
+		beta.fails(tool, args("local"), CodeUnknownServer)
+		typo.fails(tool, args("local"), CodeUnknownServer)
+	}
+	// An off-list server that does not exist (a "config_error" one too) is
+	// unknown, not a config error.
+	alpha.fails(ToolCallTool, map[string]any{"server": "broken", "tool": "echo"}, CodeUnknownServer)
+	// gamma has no list.
+	gamma.fails(ToolCallTool, map[string]any{"server": "broken", "tool": "echo"}, CodeConfigError)
+	if res := gamma.call(ToolCallTool, map[string]any{"server": "remote", "tool": "echo", "arguments": map[string]any{"text": "x"}}); res.IsError {
+		t.Errorf("gamma call_tool(remote) failed: %s", text(res))
+	}
+}
+
+// A denied call must not start the server or touch its grants.
+func TestBotAccessDeniesBeforeWake(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["remote"]}}`))
+	for _, tool := range []string{ToolCallTool, ToolWakeServer, ToolListTools, ToolGetToolSchema} {
+		e.fails(tool, map[string]any{"server": "local", "tool": "echo"}, CodeUnknownServer)
+	}
+	if info, _ := e.sv.Info("local"); info.Status != supervisor.StatusSleeping {
+		t.Errorf("a denied request started local: status %q", info.Status)
+	}
+	// Not even a request to unlock a server off the list is possible.
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "minutes": 5}, CodeUnknownServer)
+}
+
+// The lists apply to the next request after SetAccess, also on a session that
+// is already open.
+func TestBotAccessHotReload(t *testing.T) {
+	e := newEnv(t, nil)
+	call := func() *mcp.CallToolResult {
+		return e.call(ToolCallTool, map[string]any{"server": "remote", "tool": "echo", "arguments": map[string]any{"text": "x"}})
+	}
+	if res := call(); res.IsError {
+		t.Fatalf("before any list: %s", text(res))
+	}
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"]}}`))
+	e.fails(ToolCallTool, map[string]any{"server": "remote", "tool": "echo"}, CodeUnknownServer)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local", "remote"]}}`))
+	if res := call(); res.IsError {
+		t.Errorf("after adding remote to the list: %s", text(res))
+	}
+	e.hub.SetAccess(nil)
+	if res := call(); res.IsError {
+		t.Errorf("after removing the lists: %s", text(res))
+	}
+	e.hub.SetAccess(accessOf(t, `{}`))
+	if res := call(); res.IsError {
+		t.Errorf("with an empty bots object: %s", text(res))
+	}
+}

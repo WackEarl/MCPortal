@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-bot server lists: the optional `bots` object in `mcp.json` limits which servers a bot sees and can call (`{"bots": {"researcher": {"servers": ["fetch"]}}}`). A bot with a list reaches only the listed servers, including none for an empty list; servers off the list look like they do not exist; a mistake in an entry closes everything for that bot; the lists reload with the file.
 - README badges: test coverage (rendered by octocov in CI and stored on the `badges` branch), OpenSSF Scorecard and the container image on ghcr.io.
 - Docker sandbox: `"type": "docker"` runs a stdio server in a locked-down container (image pinned by digest, no network by default, memory limit, read-only root, no capabilities, no mounts). MCPortal talks to Docker through its own socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix://`), separate from the one for container wake. `mcportal doctor` checks that proxy and warns if the stdio servers could reach it.
 

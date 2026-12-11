@@ -155,6 +155,8 @@ Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substituti
 }
 ```
 
+To keep a bot away from some servers, add a `bots` object: `"bots": {"researcher": {"servers": ["everything"]}}`. A bot with an entry sees and reaches only the listed servers (the others look like they do not exist); bots without an entry are not restricted. The lists reload with the file.
+
 `mcportal validate --config mcp.json` lists errors and warns about unpinned packages. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
 
 Settings come from environment variables; every `NAME` also accepts `NAME_FILE` for secrets:
