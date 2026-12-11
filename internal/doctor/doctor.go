@@ -384,7 +384,7 @@ func packagesDir(env *Env) []Result {
 	if uid := env.Settings.ChildUID; uid != nil {
 		switch {
 		case own == int64(*uid) || perm&0o002 != 0:
-			out = append(out, Result{Warn, check, fmt.Sprintf("%s is writable for the servers (UID %d): a server could change installed code; use owner root and mode 0755", dir, *uid)})
+			out = append(out, Result{Warn, check, fmt.Sprintf("%s is writable for the servers (UID %d): a server could add packages or change the lock file; use owner root and mode 0755", dir, *uid)})
 		case perm&0o005 == 0:
 			out = append(out, Result{Warn, check, fmt.Sprintf("%s (mode %04o) is not readable for the servers (UID %d): packages cannot start; use mode 0755", dir, perm, *uid)})
 		}

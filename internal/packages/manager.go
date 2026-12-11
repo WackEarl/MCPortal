@@ -36,7 +36,7 @@ const markerName = ".mcportal-installed"
 
 // Options configure a Manager.
 type Options struct {
-	// Dir is the packages directory. It must be writable for MCPortal and
+	// Dir is the packages directory. It must be writable for MCPortal; it
 	// should not be writable for the children.
 	Dir string
 	// LockPath is the lock file. Default: lock.json in Dir.
@@ -46,7 +46,7 @@ type Options struct {
 	// os.LookupEnv.
 	Lookup func(string) (string, bool)
 	// ChildUID and ChildGID: the installers run under these ids (both or
-	// none), and finished installs are handed to root.
+	// none), like the servers.
 	ChildUID, ChildGID *uint32
 	// Python is the interpreter for PyPI packages without "python".
 	Python string
@@ -256,7 +256,7 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 
 	start := time.Now()
 	m.log.Info("installing package", "package", ref.String(), "from_lock", hasLock)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := m.removeTree(ctx, dir); err != nil {
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil { //nolint:gosec // G301: readable for the children
@@ -265,7 +265,7 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 	if err := os.Mkdir(dir, 0o755); err != nil { //nolint:gosec // G301: readable for the children
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
-	if err := m.chownChild(dir); err != nil {
+	if err := openForInstall(dir); err != nil {
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
 	var resolved string
@@ -276,17 +276,17 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 		resolved, err = m.installNPM(ctx, ref, dir, locked.Resolved, hasLock)
 	}
 	if err != nil {
-		_ = os.RemoveAll(dir) // an interrupted install must not look like an install
+		_ = m.removeTree(ctx, dir) // an interrupted install must not look like an install
 		return err
 	}
 	sum := digest(resolved)
 	if hasLock && sum != locked.SHA256 {
-		_ = os.RemoveAll(dir)
+		_ = m.removeTree(ctx, dir)
 		return fmt.Errorf("%w: %s resolved differently from its lock entry", ErrInstall, ref.Spec)
 	}
 	if !hasLock {
 		if err := m.putLock(key, lockEntry{Resolved: resolved, SHA256: sum}); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = m.removeTree(ctx, dir)
 			return err
 		}
 	}
@@ -295,10 +295,10 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, markerName), mk, 0o644); err != nil { //nolint:gosec // G306: readable for the children
-		_ = os.RemoveAll(dir)
+		_ = m.removeTree(ctx, dir)
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
-	if err := handOver(dir); err != nil {
+	if err := closeInstall(dir); err != nil {
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
 	m.log.Info("package installed", "package", ref.String(), "seconds", int(time.Since(start).Seconds()))
@@ -344,7 +344,7 @@ func (m *Manager) installerEnv() []string {
 // Prune removes install directories that no ref uses and returns them. With
 // dryRun it only lists them. Lock entries stay, so that a removed version can
 // be installed again from the same hashes.
-func (m *Manager) Prune(keep []Ref, dryRun bool) ([]string, error) {
+func (m *Manager) Prune(ctx context.Context, keep []Ref, dryRun bool) ([]string, error) {
 	keepDirs := map[string]bool{}
 	for _, r := range keep {
 		keepDirs[m.installDir(r)] = true
@@ -367,7 +367,7 @@ func (m *Manager) Prune(keep []Ref, dryRun bool) ([]string, error) {
 			if dryRun {
 				continue
 			}
-			if err := os.RemoveAll(path); err != nil {
+			if err := m.removeTree(ctx, path); err != nil {
 				return removed, err
 			}
 		}

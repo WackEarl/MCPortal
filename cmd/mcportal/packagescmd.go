@@ -108,7 +108,7 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 	case "list":
 		return listPackages(m, cfg, stdout)
 	case "prune":
-		return prunePackages(m, cfg, dryRun, stdout, stderr)
+		return prunePackages(ctx, m, cfg, dryRun, stdout, stderr)
 	}
 	code = 0
 	for _, ref := range refs {
@@ -163,14 +163,14 @@ func listPackages(m *packages.Manager, cfg *config.Config, stdout io.Writer) int
 	return 0
 }
 
-func prunePackages(m *packages.Manager, cfg *config.Config, dryRun bool, stdout, stderr io.Writer) int {
+func prunePackages(ctx context.Context, m *packages.Manager, cfg *config.Config, dryRun bool, stdout, stderr io.Writer) int {
 	var keep []packages.Ref
 	for _, s := range cfg.Servers {
 		if s.Package != nil && s.Error == "" {
 			keep = append(keep, *s.Package)
 		}
 	}
-	removed, err := m.Prune(keep, dryRun)
+	removed, err := m.Prune(ctx, keep, dryRun)
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"

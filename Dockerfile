@@ -37,9 +37,9 @@ RUN uv python install --compile-bytecode 3.12 3.13 && uv cache clean
 # database and is private to MCPortal (0700). /cache is the home and the
 # package cache of the servers, so that restarts and on-demand starts do
 # not download everything again. /packages holds the installed packages of
-# servers with "package" and the lock file: MCPortal writes it, the servers
-# only read it (root, 0755), so that a server cannot change the code that the
-# next start runs.
+# servers with "package" and the lock file: the volume is root-owned (0755),
+# so that a server cannot add packages or change the lock file; MCPortal
+# creates the install directories and the servers' UID fills them.
 RUN groupadd -g 10001 mcportal-run \
  && useradd -u 10001 -g mcportal-run -d /cache/home -M -s /usr/sbin/nologin mcportal-run \
  && mkdir -p /data /config /packages /cache/home /cache/npm /cache/uv /cache/xdg \

@@ -3,7 +3,7 @@ package packages
 import (
 	"context"
 	"errors"
-	"math"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -507,7 +507,7 @@ func TestPrune(t *testing.T) {
 			t.Fatalf("Ensure(%s) error = %v", r.Spec, err)
 		}
 	}
-	got, err := m.Prune([]Ref{keep}, true)
+	got, err := m.Prune(t.Context(), []Ref{keep}, true)
 	if err != nil {
 		t.Fatalf("Prune dry run error = %v", err)
 	}
@@ -519,7 +519,7 @@ func TestPrune(t *testing.T) {
 	if !m.Installed(old) {
 		t.Fatal("the dry run removed an install")
 	}
-	if _, err := m.Prune([]Ref{keep}, false); err != nil {
+	if _, err := m.Prune(t.Context(), []Ref{keep}, false); err != nil {
 		t.Fatalf("Prune error = %v", err)
 	}
 	if m.Installed(old) || m.Installed(py) || !m.Installed(keep) {
@@ -534,34 +534,103 @@ func TestPrune(t *testing.T) {
 	}
 }
 
-func TestHandOverRemovesWriteBitsForGroupAndOthers(t *testing.T) {
-	dir := t.TempDir()
-	sub := filepath.Join(dir, "d")
-	if err := os.Mkdir(sub, 0o777); err != nil {
+func TestInstallDirIsOpenDuringTheInstallAndClosedAfter(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(sub, 0o777); err != nil {
+	if err := openForInstall(dir); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(sub, "run")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o770); err != nil {
+	file := filepath.Join(dir, "package.json")
+	if err := writeShared(file, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	secret := filepath.Join(sub, "data")
-	if err := os.WriteFile(secret, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := handOver(dir); err != nil {
-		t.Fatalf("handOver error = %v", err)
-	}
-	for path, want := range map[string]os.FileMode{sub: 0o755, script: 0o755, secret: 0o644} {
+	for path, want := range map[string]os.FileMode{dir: 0o777, file: 0o666} {
 		fi, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := fi.Mode().Perm(); got != want {
-			t.Errorf("mode of %s after handOver = %o, want %o", filepath.Base(path), got, want)
+			t.Errorf("mode of %s during the install = %o, want %o (the umask must not narrow it)", filepath.Base(path), got, want)
 		}
+	}
+	if err := closeInstall(dir); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o755 {
+		t.Errorf("mode of the install directory after the install = %o, want 755", got)
+	}
+}
+
+// What the installer created can be undeletable for MCPortal, which has no
+// CAP_DAC_OVERRIDE in the image: the contents are then removed by the
+// installer's user.
+func TestRemoveTreeFallsBackToTheInstallersUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete everything")
+	}
+	dir := filepath.Join(t.TempDir(), "pkg")
+	locked := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil { // like a directory of another user
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	uid, gid := uint32(10001), uint32(10001)
+	var ran []Cmd
+	r := runnerFunc(func(_ context.Context, c Cmd) (string, error) {
+		ran = append(ran, c)
+		if err := os.Chmod(locked, 0o755); err != nil { // the installer's user may delete it
+			return "", err
+		}
+		return "", os.RemoveAll(locked)
+	})
+	m := New(t.Context(), Options{Dir: t.TempDir(), Runner: r, ChildUID: &uid, ChildGID: &gid})
+	if err := m.removeTree(t.Context(), dir); err != nil {
+		t.Fatalf("removeTree error = %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory is still there: %v", err)
+	}
+	if len(ran) != 1 || ran[0].Name != "find" || !slices.Contains(ran[0].Args, "-delete") {
+		t.Errorf("runner calls = %+v, want one find -delete", ran)
+	}
+}
+
+func TestRemoveTreeWithoutAnotherUserDoesNotRunAnything(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete everything")
+	}
+	dir := filepath.Join(t.TempDir(), "pkg")
+	locked := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	r := runnerFunc(func(context.Context, Cmd) (string, error) {
+		t.Error("the runner must not be used without a child user")
+		return "", nil
+	})
+	m := New(t.Context(), Options{Dir: t.TempDir(), Runner: r})
+	if err := m.removeTree(t.Context(), dir); err == nil {
+		t.Error("removeTree error = nil, want the permission error")
 	}
 }
 
@@ -576,29 +645,5 @@ func TestExecRunnerReturnsOutputAndKillsTheGroup(t *testing.T) {
 	_, err = execRunner{}.Run(ctx, Cmd{Name: "sh", Args: []string{"-c", "sleep 30 & sleep 30"}})
 	if err == nil || time.Since(start) > 10*time.Second {
 		t.Errorf("Run with an expiring context = %v after %v, want a quick error", err, time.Since(start))
-	}
-}
-
-func TestChildIDsRefusesIDsThatDoNotFit(t *testing.T) {
-	tests := []struct {
-		name     string
-		uid, gid uint32
-		wantErr  bool
-	}{
-		{"typical", 10001, 10001, false},
-		{"largest that fits", math.MaxInt32, math.MaxInt32, false},
-		{"uid too large", math.MaxInt32 + 1, 1, true},
-		{"gid too large", 1, math.MaxUint32, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			uid, gid, err := childIDs(tt.uid, tt.gid)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("childIDs(%d, %d) error = %v, wantErr %v", tt.uid, tt.gid, err, tt.wantErr)
-			}
-			if err == nil && (uid != int(tt.uid) || gid != int(tt.gid)) {
-				t.Errorf("childIDs(%d, %d) = %d, %d", tt.uid, tt.gid, uid, gid)
-			}
-		})
 	}
 }

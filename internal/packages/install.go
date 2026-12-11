@@ -4,96 +4,50 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
-// chownChild gives dir to the children's UID/GID, so that the installers
-// (which run as that user) can write into it. Without a separate UID there is
-// nothing to do.
-func (m *Manager) chownChild(path string) error {
-	if m.uid == nil || m.gid == nil {
-		return nil
-	}
-	uid, gid, err := childIDs(*m.uid, *m.gid)
-	if err != nil {
+// writeShared writes a file that the installer (which may run as another
+// user) must be able to replace. MCPortal does not chown: in the image it
+// has no CAP_CHOWN, so the file is simply writable for everyone while the
+// install runs.
+func writeShared(path, content string) error {
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil { //nolint:gosec // G306: the installer must be able to replace it
 		return err
 	}
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	return os.Lchown(path, uid, gid)
+	return os.Chmod(path, 0o666) //nolint:gosec // G302: see above; the umask must not narrow it
 }
 
-// childIDs converts the configured IDs for the chown calls; an ID that does
-// not fit is refused instead of wrapping around.
-func childIDs(uid, gid uint32) (int, int, error) {
-	if uid > math.MaxInt32 || gid > math.MaxInt32 {
-		return 0, 0, fmt.Errorf("child uid/gid %d/%d out of range", uid, gid)
-	}
-	return int(uid), int(gid), nil
+// openForInstall makes the new install directory writable for the installer.
+func openForInstall(dir string) error {
+	return os.Chmod(dir, 0o777) //nolint:gosec // G302: the installer runs as another user and MCPortal cannot chown
 }
 
-// writeOwned writes a file that the installer (running as the child user)
-// must be able to replace.
-func (m *Manager) writeOwned(path, content string) error {
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // G306: readable for the children
+// closeInstall takes the write bits of group and others from the top of a
+// finished install directory again.
+func closeInstall(dir string) error {
+	return os.Chmod(dir, 0o755) //nolint:gosec // G302: readable and searchable for the servers
+}
+
+// removeTree deletes an install directory. What the installer created belongs
+// to the installer's user, and MCPortal (without CAP_DAC_OVERRIDE) may not be
+// allowed to delete inside it: then the contents are deleted under that user.
+func (m *Manager) removeTree(ctx context.Context, dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil || m.uid == nil {
 		return err
 	}
-	return m.chownChild(path)
-}
-
-// handOver makes a finished install immutable for the children: owned by
-// root (when MCPortal is root) and writable by nobody but the owner, still
-// readable and executable for everyone. A server can then not change the
-// code that the next start runs.
-func handOver(dir string) error {
-	owner := os.Geteuid() == 0
-	// The installer's processes may still run (a detached child of an install
-	// script) and can swap paths for symlinks while this walks the tree. A
-	// root-scoped handle keeps every change inside dir.
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
+	// The caller's context may be the reason for the cleanup.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if out, rerr := m.run.Run(ctx, Cmd{Dir: filepath.Dir(dir), Name: "find", Args: []string{dir, "-mindepth", "1", "-delete"}, Env: m.installerEnv()}); rerr != nil {
+		return installError("removing "+dir, out, rerr)
 	}
-	defer root.Close()
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if owner {
-			if err := root.Lchown(rel, 0, 0); err != nil {
-				return err
-			}
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		info, err := root.Lstat(rel)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		mode := info.Mode().Perm() &^ 0o022
-		mode |= 0o044 // readable for all
-		if mode&0o100 != 0 || info.IsDir() {
-			mode |= 0o011 // searchable / executable for all
-		}
-		if mode == info.Mode().Perm() {
-			return nil
-		}
-		return root.Chmod(rel, mode)
-	})
+	return os.RemoveAll(dir)
 }
 
 // installError wraps an installer failure with the tail of its output.
@@ -117,12 +71,12 @@ func (m *Manager) installNPM(ctx context.Context, ref Ref, dir, lockedText strin
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInstall, err)
 	}
-	if err := m.writeOwned(filepath.Join(dir, "package.json"), string(pkg)+"\n"); err != nil {
+	if err := writeShared(filepath.Join(dir, "package.json"), string(pkg)+"\n"); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInstall, err)
 	}
 	sub := "install"
 	if locked {
-		if err := m.writeOwned(filepath.Join(dir, "package-lock.json"), lockedText); err != nil {
+		if err := writeShared(filepath.Join(dir, "package-lock.json"), lockedText); err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInstall, err)
 		}
 		sub = "ci"
@@ -166,12 +120,12 @@ func (m *Manager) installPyPI(ctx context.Context, ref Ref, dir, lockedText stri
 	}
 	reqs := filepath.Join(dir, "requirements.txt")
 	if locked {
-		if err := m.writeOwned(reqs, lockedText); err != nil {
+		if err := writeShared(reqs, lockedText); err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInstall, err)
 		}
 	} else {
 		in := filepath.Join(dir, "requirements.in")
-		if err := m.writeOwned(in, ref.Name+"=="+ref.Version+"\n"); err != nil {
+		if err := writeShared(in, ref.Name+"=="+ref.Version+"\n"); err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInstall, err)
 		}
 		args := []string{"pip", "compile", "--universal", "--generate-hashes", "--no-header", "--no-annotate", "--python-version", py, "-o", reqs, in}

@@ -167,3 +167,8 @@ func (f *fakeRunner) pipInstall(c Cmd) error {
 	}
 	return os.WriteFile(filepath.Join(info, "entry_points.txt"), []byte(eps.String()), 0o644)
 }
+
+// runnerFunc adapts a function to Runner.
+type runnerFunc func(context.Context, Cmd) (string, error)
+
+func (f runnerFunc) Run(ctx context.Context, c Cmd) (string, error) { return f(ctx, c) }
