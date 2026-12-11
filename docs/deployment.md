@@ -181,9 +181,34 @@ MCPortal can tell other systems what happens: a server went down or is back, an 
 - The secret has at least 16 characters (`openssl rand -hex 32`); keep it in the environment and use `${EVENTS_SECRET}`. `https` is required except for `localhost` and loopback addresses.
 - Every request is signed: `X-Mcportal-Signature: t=<unix>,v1=<hex>` where `v1` is the hex HMAC-SHA256 of `t + "." + body` with the secret, the same scheme as the approk callbacks. Check it in constant time and refuse a timestamp older than 5 minutes. `X-Mcportal-Delivery` stays the same across retries; use it to drop duplicates.
 - A failed delivery is retried with growing waits (1 s, 2 s, 4 s, up to 30 s) as often as `retries` says. A slow or unreachable receiver never slows MCPortal down: each receiver has its own queue of 256 events, and when it is full the newer events for that receiver are dropped, counted and logged. Queued events are not kept over a restart.
+- `bots` and `servers` narrow a receiver down to the events about those bots and servers (exact names, empty or absent means all). An event without that field does not match: `bots` never matches `server_down` and `server_up`, while `servers` matches those as well. A receiver with a problem in them (empty or duplicated name, `bots` together with server events only) is off with a warning; the other receivers keep working. See [Wake a bot when its unlock is approved](#wake-a-bot-when-its-unlock-is-approved).
 - With metrics on, `mcportal_event_deliveries_total{receiver,outcome}` counts `delivered`, `failed` and `dropped`.
 - Only the running server sends events. `mcportal unlock`, `lock` and `token revoke` run in their own process and change the database without an event; the page, approk and the expiry sweep are covered.
 - The payloads have no tokens, arguments, results or hashes. The field list is in [docs/SPEC.md](SPEC.md#125-signed-events-in-v1).
+
+### Wake a bot when its unlock is approved
+
+A bot that asked for an unlock has to learn that the operator approved it, whether that happened on the password page or in approk. Give that bot a receiver of its own that takes only its `unlock_granted` events and point it at a webhook endpoint that wakes the bot (for example the webhook trigger of the platform the bot runs on):
+
+```json
+{
+  "events": {
+    "wake-alpha": {
+      "url": "${ALPHA_WEBHOOK_URL}",
+      "secret": "${ALPHA_WEBHOOK_SECRET}",
+      "events": ["unlock_granted"],
+      "bots": ["alpha"],
+      "timeoutSeconds": 10,
+      "retries": 3
+    }
+  }
+}
+```
+
+- Use one receiver per bot: another bot's unlocks, and the server events, never reach it. Add `"servers": ["mail"]` to wake the bot only for one server.
+- The endpoint has to accept the Stripe-style signature, which is what `X-Mcportal-Signature` is: `t=<unix>,v1=<hex>` with `v1 = HMAC-SHA256(secret, t + "." + body)`. Use the signing secret the endpoint shows as `secret`; the URL may be a secret too, so keep both in the environment.
+- The body is `{"id":"evt_…","type":"unlock_granted","created_at":"…","data":{"bot":"alpha","server":"mail","kind":"window","via":"approk","expires_at":"…"}}`. The bot reads `data.server` to know what it may use now.
+- Delivery is at least once and a restart loses what is queued, so the bot should also look at its unlock when it wakes up for another reason.
 
 ## Checks
 

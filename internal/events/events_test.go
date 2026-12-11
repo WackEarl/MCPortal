@@ -3,12 +3,17 @@ package events_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -472,5 +477,164 @@ func TestPayloadsStaySmall(t *testing.T) {
 	}
 	if len(raw) != 4 || raw["id"] == nil || raw["type"] == nil || raw["created_at"] == nil || raw["data"] == nil {
 		t.Errorf("envelope = %v, want exactly id, type, created_at, data", raw)
+	}
+}
+
+// The header is the Stripe-style scheme that webhook routines of bots accept:
+// "t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>". The vector was
+// computed outside of this code (openssl dgst -sha256 -hmac), so a change of
+// the format, the separator or the encoding fails here.
+func TestSignKnownVector(t *testing.T) {
+	const (
+		key  = "whsec_0123456789abcdef"
+		body = `{"id":"evt_0123456789abcdef","type":"unlock_granted","created_at":"2027-01-15T08:00:00Z","data":{"bot":"alpha","server":"mail","kind":"window","via":"approk","expires_at":"2027-01-15T08:10:00Z"}}`
+		want = "t=1800000000,v1=763159eb580d95b681e2834eb6539ad1379eafc4975d4357c1fe9cc5bfd2a539"
+	)
+	if got := events.Sign(key, time.Unix(1_800_000_000, 0), []byte(body)); got != want {
+		t.Errorf("Sign(%q, 1800000000, body) = %q, want %q", key, got, want)
+	}
+}
+
+// A delivery verifies with a receiver written like a Stripe-style webhook
+// check, without the approk package: split the header, HMAC "t.body", compare
+// in constant time, refuse a timestamp that is too old.
+func TestDeliveryVerifiesStripeStyle(t *testing.T) {
+	srv := newReceiver(t, nil)
+	var res results
+	d := start(t, fast(&res), rcv("bot", srv.URL))
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "alpha", "server": "mail", "kind": "window", "via": "approk"})
+	h := srv.wait(t, 1)[0]
+
+	var ts, sig string
+	for part := range strings.SplitSeq(h.header.Get(events.HeaderSignature), ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			t.Fatalf("signature part %q has no '='", part)
+		}
+		switch k {
+		case "t":
+			ts = v
+		case "v1":
+			sig = v
+		}
+	}
+	unix, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil || ts == "" || sig == "" {
+		t.Fatalf("signature header %q lacks t or v1", h.header.Get(events.HeaderSignature))
+	}
+	if age := time.Since(time.Unix(unix, 0)); age < -time.Minute || age > 5*time.Minute {
+		t.Errorf("timestamp is %v old, want within the 5 minute window", age)
+	}
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(ts + "." + string(h.body)))
+	if want := hex.EncodeToString(m.Sum(nil)); !hmac.Equal([]byte(sig), []byte(want)) {
+		t.Errorf("v1 = %q, want %q", sig, want)
+	}
+}
+
+func TestReceiverFilters(t *testing.T) {
+	granted := func(bot, server string) map[string]any {
+		return map[string]any{"bot": bot, "server": server, "kind": "window", "via": "approk"}
+	}
+	type emitted struct {
+		typ  string
+		data map[string]any
+	}
+	down := emitted{events.ServerDown, map[string]any{"server": "mail", "status": "down", "previous": "up"}}
+	grantAlphaMail := emitted{events.UnlockGranted, granted("alpha", "mail")}
+	grantAlphaFiles := emitted{events.UnlockGranted, granted("alpha", "files")}
+	grantBetaMail := emitted{events.UnlockGranted, granted("beta", "mail")}
+	expiredAlphaMail := emitted{events.UnlockExpired, map[string]any{"bot": "alpha", "server": "mail", "kind": "window"}}
+	all := []emitted{down, grantAlphaMail, grantAlphaFiles, grantBetaMail, expiredAlphaMail}
+
+	for _, tc := range []struct {
+		name string
+		r    events.Receiver
+		want []emitted
+	}{
+		{"no filter takes everything", events.Receiver{}, all},
+		{"bots takes only that bot, and no server event", events.Receiver{Bots: []string{"alpha"}}, []emitted{grantAlphaMail, grantAlphaFiles, expiredAlphaMail}},
+		{"bots lists several", events.Receiver{Bots: []string{"alpha", "beta"}}, []emitted{grantAlphaMail, grantAlphaFiles, grantBetaMail, expiredAlphaMail}},
+		{"bots is exact, not a prefix", events.Receiver{Bots: []string{"alph"}}, nil},
+		{"unknown bot gets nothing", events.Receiver{Bots: []string{"gamma"}}, nil},
+		{"servers takes server events and unlocks of that server", events.Receiver{Servers: []string{"mail"}}, []emitted{down, grantAlphaMail, grantBetaMail, expiredAlphaMail}},
+		{"servers is exact", events.Receiver{Servers: []string{"mai"}}, nil},
+		{"bots and servers must both match", events.Receiver{Bots: []string{"alpha"}, Servers: []string{"files"}}, []emitted{grantAlphaFiles}},
+		{"type and bot must both match", events.Receiver{Types: []string{events.UnlockGranted}, Bots: []string{"alpha"}}, []emitted{grantAlphaMail, grantAlphaFiles}},
+		{"type and server must both match", events.Receiver{Types: []string{events.ServerDown, events.UnlockExpired}, Servers: []string{"mail"}}, []emitted{down, expiredAlphaMail}},
+		{"bots with a server-only type matches nothing", events.Receiver{Types: []string{events.ServerDown}, Bots: []string{"alpha"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newReceiver(t, nil)
+			var res results
+			r := rcv("bot", srv.URL)
+			r.Types, r.Bots, r.Servers = tc.r.Types, tc.r.Bots, tc.r.Servers
+			d := start(t, fast(&res), r)
+			for _, e := range all {
+				d.Emit(e.typ, e.data)
+			}
+			if len(tc.want) > 0 {
+				srv.wait(t, len(tc.want))
+			}
+			// Nothing more may arrive after the expected deliveries.
+			time.Sleep(50 * time.Millisecond)
+			var got []string
+			for _, h := range srv.got() {
+				var ev events.Event
+				if err := json.Unmarshal(h.body, &ev); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, ev.Type+"/"+fmt.Sprint(ev.Data["bot"])+"/"+fmt.Sprint(ev.Data["server"]))
+			}
+			var want []string
+			for _, e := range tc.want {
+				want = append(want, e.typ+"/"+fmt.Sprint(e.data["bot"])+"/"+fmt.Sprint(e.data["server"]))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("filter %+v delivered %v, want %v", tc.r, got, want)
+			}
+			if n := res.count("bot/delivered"); n != len(tc.want) {
+				t.Errorf("delivered count = %d, want %d", n, len(tc.want))
+			}
+		})
+	}
+}
+
+// Two receivers with different bot filters each get only their own bot's
+// unlock, and a change of a filter replaces the receiver (the reload path).
+func TestReceiverFilterChangeAppliesOnSetReceivers(t *testing.T) {
+	srv := newReceiver(t, nil)
+	var res results
+	r := rcv("bot", srv.URL)
+	r.Bots = []string{"alpha"}
+	d := start(t, fast(&res), r)
+
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "beta", "server": "mail"})
+	r.Bots = []string{"beta"}
+	d.SetReceivers([]events.Receiver{r})
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "alpha", "server": "mail"})
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "beta", "server": "mail"})
+	h := srv.wait(t, 1)
+	time.Sleep(50 * time.Millisecond)
+	got := srv.got()
+	if len(got) != 1 {
+		t.Fatalf("receiver got %d requests (%s), want 1 for beta after the change", len(got), h[0].body)
+	}
+	if !strings.Contains(string(got[0].body), `"bot":"beta"`) {
+		t.Errorf("body = %s, want the event of beta", got[0].body)
+	}
+}
+
+func TestCarriesBot(t *testing.T) {
+	for typ, want := range map[string]bool{
+		events.ServerDown: false, events.ServerUp: false,
+		events.UnlockGranted: true, events.UnlockExpired: true, events.UnlockRevoked: true,
+	} {
+		if got := events.CarriesBot(typ); got != want {
+			t.Errorf("CarriesBot(%q) = %v, want %v", typ, got, want)
+		}
+	}
+	if events.CarriesBot("nope") {
+		t.Error("CarriesBot(\"nope\") = true, want false")
 	}
 }

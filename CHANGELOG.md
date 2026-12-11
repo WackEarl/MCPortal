@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Event receivers take the optional filters `bots` and `servers`: a receiver gets an event only when `data.bot` and `data.server` are in the lists (exact names, absent means all, combined with `events` by "and"). A bot can now be woken by its own unlocks only: `{"events": ["unlock_granted"], "bots": ["alpha"]}`. Events without the field do not match a filter on it (`bots` never matches `server_down` and `server_up`). A bad filter (empty, invalid or duplicated name, or `bots` together with server events only) switches only that receiver off with a warning; a server that does not exist only warns. A reload applies changed filters.
+- Documentation: a worked example for waking a bot through a webhook endpoint with a Stripe-style signature (`docs/deployment.md`), and a test that pins the signature format with a known vector.
+
 ### Fixed
 
 - The approk contract test no longer fails now and then when a parallel test takes the address between picking it and approk's bind: approk is started again on another address, and a `/readyz` answer only counts when approk stayed up after it logged that it listens.

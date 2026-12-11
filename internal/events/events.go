@@ -74,18 +74,49 @@ type Receiver struct {
 	URL    string
 	Secret string
 	// Types are the event types it wants, sorted; nil or empty means all.
-	Types   []string
+	Types []string
+	// Bots and Servers narrow the events down by the "bot" and "server" field
+	// of their data (exact names, sorted); nil or empty means no restriction.
+	// An event whose data lacks the field does not match a filter on it, so
+	// Bots never matches server_down or server_up.
+	Bots    []string
+	Servers []string
 	Timeout time.Duration
 	// Retries is the number of repeats after a failed first attempt.
 	Retries int
 }
 
-func (r Receiver) wants(typ string) bool { return len(r.Types) == 0 || slices.Contains(r.Types, typ) }
+// wants reports whether the receiver takes an event of type typ with data.
+func (r Receiver) wants(typ string, data map[string]any) bool {
+	return (len(r.Types) == 0 || slices.Contains(r.Types, typ)) &&
+		fieldMatches(r.Bots, data["bot"]) && fieldMatches(r.Servers, data["server"])
+}
+
+// fieldMatches reports whether v is one of allowed; an empty list allows
+// everything, including events that do not have the field.
+func fieldMatches(allowed []string, v any) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	s, ok := v.(string)
+	return ok && slices.Contains(allowed, s)
+}
+
+// CarriesBot reports whether events of type typ name a bot in their data. The
+// server events do not: they are about a server, not about who uses it.
+func CarriesBot(typ string) bool {
+	switch typ {
+	case UnlockGranted, UnlockExpired, UnlockRevoked:
+		return true
+	}
+	return false
+}
 
 // equal reports whether two receivers deliver the same way.
 func (r Receiver) equal(o Receiver) bool {
 	return r.Name == o.Name && r.URL == o.URL && r.Secret == o.Secret && r.Timeout == o.Timeout &&
-		r.Retries == o.Retries && slices.Equal(r.Types, o.Types)
+		r.Retries == o.Retries && slices.Equal(r.Types, o.Types) &&
+		slices.Equal(r.Bots, o.Bots) && slices.Equal(r.Servers, o.Servers)
 }
 
 // Delivery outcomes reported to Options.OnResult.
@@ -212,13 +243,14 @@ func (d *Dispatcher) SetReceivers(rs []Receiver) {
 
 func (d *Dispatcher) stopWorker(w *worker) { close(w.stop) }
 
-// Emit queues an event of the given type for every receiver that wants it.
-// It never blocks and never fails; data must only hold the documented fields.
+// Emit queues an event of the given type for every receiver that wants it
+// (by type, and by the bot and server in data). It never blocks and never
+// fails; data must only hold the documented fields.
 func (d *Dispatcher) Emit(typ string, data map[string]any) {
 	d.mu.Lock()
 	var targets []*worker
 	for _, w := range d.workers {
-		if w.r.wants(typ) {
+		if w.r.wants(typ, data) {
 			targets = append(targets, w)
 		}
 	}
