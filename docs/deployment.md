@@ -1,0 +1,196 @@
+# Deployment
+
+MCPortal runs as a container. The image `ghcr.io/wackearl/mcportal` contains the runtimes that stdio MCP servers usually need:
+
+| What | Version |
+| --- | --- |
+| Node.js with npm and npx | current LTS (26) |
+| uv and uvx | current release |
+| CPython (managed by uv, in `/opt/uv-python`) | 3.12 (default for servers without `--python`) and 3.13 |
+| git (for `git+https` packages), CA certificates, tzdata | Debian 13 |
+| tini (PID 1) | Debian 13 |
+
+## Compose example
+
+```yaml
+services:
+  mcportal:
+    image: ghcr.io/wackearl/mcportal:1.0.0-rc2   # a release tag or a digest, see docs/releasing.md
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      MCPORTAL_PUBLIC_URL: https://mcportal.example.com
+      MCPORTAL_TRUSTED_PROXIES: 172.16.0.0/12   # your reverse proxy
+      MCPORTAL_SECRET_KEY_FILE: /run/secrets/mcportal_secret_key
+    secrets:
+      - mcportal_secret_key
+    volumes:
+      - ./mcp.json:/config/mcp.json:ro
+      - mcportal-data:/data     # database, private to MCPortal
+      - mcportal-cache:/cache   # home and package caches of the stdio servers
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mcportal-data:
+  mcportal-cache:
+
+secrets:
+  mcportal_secret_key:
+    file: ./secret_key   # openssl rand -hex 32 > secret_key
+```
+
+Then create the bots' tokens and the operator password inside the container:
+
+```sh
+docker compose exec mcportal mcportal token create my-bot
+docker compose exec -it mcportal mcportal passwd
+docker compose exec mcportal mcportal doctor
+```
+
+## Users and permissions
+
+MCPortal itself runs as root inside the container, but only with `SETUID`, `SETGID` and `KILL`: it needs them to start the stdio servers as the unprivileged user `mcportal-run` (UID/GID 10001, set by `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the image) and to stop them again. The servers are third-party code; under their own UID they cannot read the database in `/data` (mode 0700), MCPortal's environment (`/proc/<pid>/environ`) or its keys. Without that separation a server could grant itself unlocks.
+
+| Path | Owner | Purpose |
+| --- | --- | --- |
+| `/config/mcp.json` | read-only mount | the configuration (hot reload) |
+| `/data` | root, 0700 | SQLite database: tokens, grants, requests, audit, password hash |
+| `/cache` | 10001 | `HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR` and `XDG_CACHE_HOME` of the servers, so that restarts and on-demand starts do not download everything again |
+
+Without `DAC_OVERRIDE` even root can only read files that its mode allows: `mcp.json` must be readable for others (0644) or owned by root. It holds no secrets itself; the values behind `${VAR}` come from MCPortal's environment.
+
+A named volume takes the owner and mode from the image. A bind mount does not: create the directories with `chown 10001:10001` for `/cache` and `chmod 700` for `/data` first. Data of file-system servers and other files the servers write must be writable for UID 10001.
+
+The servers receive only a few variables of MCPortal's environment (`PATH`, `HOME`, locale and time zone, the cache and uv variables, CA certificate paths) plus their own `env` from `mcp.json`. Secrets that MCPortal itself uses (`MCPORTAL_*`, the values behind `${VAR}`) are never passed on.
+
+## Server-specific files
+
+Local server scripts, prebuilt binaries, wheels or data directories come in as volumes (or an image layer on top of this image) and must sit at the **same absolute paths** that `mcp.json` uses. Packages started with `npx` or `uvx` should be pinned to a version; `mcportal validate` warns about unpinned ones.
+
+A server that needs another Python version than 3.12 or 3.13 cannot download it at runtime (`/opt/uv-python` is read-only for the servers); build an image on top of this one with `uv python install`.
+
+## Container wake
+
+An HTTP server whose container should only run while it is used gets a `wake` entry:
+
+```json
+{
+  "mcpServers": {
+    "browser": {
+      "url": "http://browser:8931/mcp",
+      "wake": {"containers": ["browser"], "readyTimeoutSeconds": 120, "idleMinutes": 15}
+    }
+  }
+}
+```
+
+The first call (or `wake_server`) starts the containers in the listed order and connects until `readyTimeoutSeconds` (1–600, default 120) runs out; after `idleMinutes` without calls (otherwise the server's `idleMinutes` or `MCPORTAL_IDLE_MINUTES`) the connection is closed and the containers are stopped in reverse order. `sleep_server`, a lost connection, a failed wake, a config change of `wake.containers`, `url` or `headers` and the shutdown of MCPortal stop them as well. A container that was already running before the wake (for example started by hand) is used but never stopped. A container can be listed by one server only; a second server that names it is in `config_error`, because the first would stop it under the second. There is no background reconnect for such servers: the next call wakes them again.
+
+MCPortal never gets the Docker socket. It talks to a Docker socket proxy (`MCPORTAL_DOCKER_URL`) and only uses `GET /containers/{name}/json`, `POST /containers/{name}/start` and `POST /containers/{name}/stop`. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy):
+
+```yaml
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest   # pin a digest in production
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1    # inspect
+      ALLOW_START: 1   # POST /containers/{id}/start
+      ALLOW_STOP: 1    # POST /containers/{id}/stop
+      POST: 0          # every other write stays forbidden
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-proxy]
+
+  mcportal:
+    environment:
+      MCPORTAL_DOCKER_URL: http://docker-proxy:2375
+    networks: [default, docker-proxy]
+
+networks:
+  docker-proxy:
+    internal: true
+```
+
+The proxy cannot limit these endpoints to the containers named in `mcp.json`: anyone who can reach it can start and stop every container on the host. Keep it on an internal network that only MCPortal joins. Without `MCPORTAL_DOCKER_URL`, servers with `wake` are logged at start and answer with `config_error`; `mcportal doctor` checks that the proxy answers.
+
+## Docker sandbox
+
+A stdio server of `"type": "docker"` runs in a locked-down container instead of a process next to MCPortal:
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "type": "docker",
+      "image": "ghcr.io/example/notes-mcp@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "args": ["--stdio"],
+      "env": { "NOTES_TOKEN": "${NOTES_TOKEN}" },
+      "network": "none",
+      "memory": "256m"
+    }
+  }
+}
+```
+
+- `image` must be pinned by digest; a tag is rejected, because a tag can move. `network` is `none` (default) or `bridge`; `memory` is `16m` to `16g` (default `512m`). `user` is a numeric `uid` or `uid:gid`, never root (default `65534:65534`; the image must work as that user, or name one that owns its files). `cpus` is `0.1` to `64` (default `1`). `env` is the only environment the container gets.
+- MCPortal fixes the rest: read-only root with a small `noexec` tmpfs at `/tmp`, a non-root user, a CPU limit, no capabilities, `no-new-privileges`, no swap, 256 processes, no mounts, no ports, no log driver. The container is named `mcportal-sandbox-<server>`, is created on the first call and removed when the server sleeps. A container of that name that MCPortal did not create is never touched.
+- Docker access is its **own** socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix:///path`), never the one for container wake. It must be allowed to create, attach to, start, stop and delete containers and to pull images. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy): `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` and, if MCPortal should pull the image itself, `IMAGES=1`. Otherwise pull the digest on the host once.
+- **A proxy that can create containers is root on the host.** The stdio servers run next to MCPortal in the same network namespace, so they could reach a proxy on a TCP port as well. Prefer a `unix://` socket with mode `0600` owned by root (the servers run under another UID, see [Users and permissions](#users-and-permissions)); `mcportal doctor` checks the socket and warns about a proxy reached over the network. Do not run untrusted stdio servers on an instance whose sandbox proxy they can reach.
+
+## Metrics
+
+`/metrics` (Prometheus text format) is off until you set one of:
+
+- `MCPORTAL_METRICS_TOKEN` (at least 16 characters, for example `openssl rand -hex 32`): serves `/metrics` on the main address; scrapers must send `Authorization: Bearer <token>`.
+- `MCPORTAL_METRICS_LISTEN` (for example `127.0.0.1:9100` or `:9100`): serves `/metrics` only on that address and nothing else, and no longer on the main one. Use it to keep metrics off the address your reverse proxy publishes; add the token as well if the address is reachable by more than the scraper.
+
+```yaml
+scrape_configs:
+  - job_name: mcportal
+    authorization:
+      credentials_file: /etc/prometheus/mcportal-token
+    static_configs:
+      - targets: ["mcportal:8080"]
+```
+
+The metrics are `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`. They never contain tokens, bot names, arguments or results, and what a bot invents (server or tool names that do not exist) is counted as `unknown`.
+
+## Signed events
+
+MCPortal can tell other systems what happens: a server went down or is back, an unlock was granted, ran out or was revoked. Add receivers to `mcp.json`; they reload with the file and nothing is sent until one exists:
+
+```json
+{
+  "events": {
+    "ops": {
+      "url": "https://hooks.example.com/mcportal",
+      "secret": "${EVENTS_SECRET}",
+      "events": ["server_down", "server_up", "unlock_granted", "unlock_expired", "unlock_revoked"],
+      "timeoutSeconds": 5,
+      "retries": 3
+    }
+  }
+}
+```
+
+- The secret has at least 16 characters (`openssl rand -hex 32`); keep it in the environment and use `${EVENTS_SECRET}`. `https` is required except for `localhost` and loopback addresses.
+- Every request is signed: `X-Mcportal-Signature: t=<unix>,v1=<hex>` where `v1` is the hex HMAC-SHA256 of `t + "." + body` with the secret, the same scheme as the approk callbacks. Check it in constant time and refuse a timestamp older than 5 minutes. `X-Mcportal-Delivery` stays the same across retries; use it to drop duplicates.
+- A failed delivery is retried with growing waits (1 s, 2 s, 4 s, up to 30 s) as often as `retries` says. A slow or unreachable receiver never slows MCPortal down: each receiver has its own queue of 256 events, and when it is full the newer events for that receiver are dropped, counted and logged. Queued events are not kept over a restart.
+- With metrics on, `mcportal_event_deliveries_total{receiver,outcome}` counts `delivered`, `failed` and `dropped`.
+- Only the running server sends events. `mcportal unlock`, `lock` and `token revoke` run in their own process and change the database without an event; the page, approk and the expiry sweep are covered.
+- The payloads have no tokens, arguments, results or hashes. The field list is in [docs/SPEC.md](SPEC.md#125-signed-events-in-v1).
+
+## Checks
+
+- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
+- `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` are open, like approk's.
+- `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
+
+## Behind a reverse proxy
+
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
