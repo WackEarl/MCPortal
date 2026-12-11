@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc4] - 2026-12-11
+
+Fourth release candidate: event receivers can be filtered by bot and server, so a bot can be woken by its own unlocks. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 ### Added
 
 - Event receivers take the optional filters `bots` and `servers`: a receiver gets an event only when `data.bot` and `data.server` are in the lists (exact names, absent means all, combined with `events` by "and"). A bot can now be woken by its own unlocks only: `{"events": ["unlock_granted"], "bots": ["alpha"]}`. Events without the field do not match a filter on it (`bots` never matches `server_down` and `server_up`). A bad filter (empty, invalid or duplicated name, or `bots` together with server events only) switches only that receiver off with a warning; a server that does not exist only warns. A reload applies changed filters.
@@ -86,6 +90,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.0-rc4]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc4
 [1.0.0-rc3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc3
 [1.0.0-rc2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc1
