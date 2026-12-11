@@ -1,13 +1,13 @@
 // Command sandbox-probe is a tiny stdio MCP server for testing the Docker
 // sandbox. Its single tool, "probe", tries things a sandboxed server must not
-// be able to do (read the hub's data, config and environment, reach the
+// be able to do (read MCPortal's data, config and environment, reach the
 // network, write outside /tmp) and reports for each one whether it was
 // BLOCKED or ALLOWED. It is a test artifact: it is built into
 // ghcr.io/wackearl/mcportal-probe by the probe-image workflow and is not part
 // of a release.
 //
-// Environment (all optional): PROBE_DATA is the hub's data directory,
-// PROBE_CONFIG the hub's config file, PROBE_TARGET a host:port for the TCP
+// Environment (all optional): PROBE_DATA is MCPortal's data directory,
+// PROBE_CONFIG MCPortal's config file, PROBE_TARGET a host:port for the TCP
 // check (default 1.1.1.1:80).
 package main
 

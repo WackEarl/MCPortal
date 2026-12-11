@@ -321,3 +321,29 @@ func TestDockerSandboxUnixSocket(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigFileCheck(t *testing.T) {
+	env := baseEnv(t)
+	if rs := Run(t.Context(), env); len(find(rs, "config file")) != 0 {
+		t.Errorf("a missing config path was reported: %+v", find(rs, "config file"))
+	}
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env.Settings.ConfigPath = path
+	if rs := Run(t.Context(), env); Failed(rs) {
+		t.Fatalf("Failed() = true: %+v", rs)
+	} else {
+		wantLevel(t, rs, "config file", OK, "cannot be read or changed by the servers")
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	rs := Run(t.Context(), env)
+	wantLevel(t, rs, "config file", Warn, "readable by every user (mode 0444)")
+	wantLevel(t, rs, "config file", Warn, "chown root:root and chmod 600")
+	if Failed(rs) {
+		t.Errorf("a readable config file must be a warning, not a failure: %+v", rs)
+	}
+}

@@ -99,6 +99,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	docker := dockerProxies{wake: settings.DockerURL != "", sandbox: settings.DockerSandboxURL != ""}
 	logConfig(log, cfg, docker)
+	if w := config.FilePermissionWarning(settings.ConfigPath, settings.ChildUID, settings.ChildGID); w != "" {
+		log.Warn(w)
+	}
 
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {

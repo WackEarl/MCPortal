@@ -108,6 +108,7 @@ func Run(ctx context.Context, env Env) []Result {
 	var out []Result
 	out = append(out, separation(&env, proc)...)
 	out = append(out, dataDir(&env)...)
+	out = append(out, configFile(&env)...)
 	out = append(out, childDirs(&env)...)
 	out = append(out, runtimes(ctx, &env)...)
 	out = append(out, docker(ctx, &env)...)
@@ -264,6 +265,23 @@ func dataDir(env *Env) []Result {
 		out = append(out, Result{OK, check, dir + " is private to MCPortal (0700)"})
 	}
 	return out
+}
+
+// configFile checks who can read and change mcp.json. Nothing is reported
+// when the file does not exist (the setup is not finished yet).
+func configFile(env *Env) []Result {
+	const check = "config file"
+	path := env.Settings.ConfigPath
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	if w := config.FilePermissionWarning(path, env.Settings.ChildUID, env.Settings.ChildGID); w != "" {
+		return []Result{{Warn, check, w}}
+	}
+	return []Result{{OK, check, path + " cannot be read or changed by the servers"}}
 }
 
 // childDirVars are the directories the stdio children write to.

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `mcportal <command> --help` (and `mcportal help <command>`) prints the flags, exit codes and usage of each command to stdout and exits with 0. Before, `serve --help` started the server and `doctor --help` printed a bare usage with exit code 2.
+- A warning at start of `mcportal serve`, in `mcportal validate` and in `mcportal doctor` when the config file can be read by every user (for example mode 0444 or 0644), read or changed by the stdio servers' UID or GID: the servers could read the secrets of all other servers or change the configuration. It is only a warning; the hint is mode 0600, owned by root.
+- Documentation: the Docker sandbox needs an image that works as a non-root user. An image built as root with private files (for example a virtual environment with mode 0700) fails with "permission denied"; check images with the probe image first.
 - Documentation: upgrade and backup (what to copy, in which order, and that a database written by a newer MCPortal is refused), the exit codes of `mcportal validate`, `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the settings table with the startup warning when they are missing.
 
 ### Changed

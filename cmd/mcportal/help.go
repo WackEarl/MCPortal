@@ -19,7 +19,8 @@ environment variables (see README.md, "Configuration").
 `,
 	"validate": `usage: mcportal validate [--config FILE]
 
-Check the config and list warnings.
+Check the config and list warnings, including a config file that the stdio
+servers could read.
 
 flags:
   --config FILE  config file (default: MCPORTAL_CONFIG or /config/mcp.json)
