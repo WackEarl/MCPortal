@@ -130,6 +130,10 @@ type Options struct {
 	StableAfter      time.Duration // 60 s up resets the backoff
 	WakeRetry        time.Duration // 1 s between connects after a container start
 	ContainerStop    time.Duration // 10 s Docker stop timeout
+	// OnStatus is called when a server's status changes, from the server's
+	// own goroutine: it must return quickly and never call back into the
+	// supervisor.
+	OnStatus func(server string, from, to Status)
 	// Jitter scales a backoff delay. Default: a random factor in [0.8, 1.2).
 	Jitter func(time.Duration) time.Duration
 }

@@ -160,6 +160,31 @@ scrape_configs:
 
 The metrics are `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`. They never contain tokens, bot names, arguments or results, and what a bot invents (server or tool names that do not exist) is counted as `unknown`.
 
+## Signed events
+
+MCPortal can tell other systems what happens: a server went down or is back, an unlock was granted, ran out or was revoked. Add receivers to `mcp.json`; they reload with the file and nothing is sent until one exists:
+
+```json
+{
+  "events": {
+    "ops": {
+      "url": "https://hooks.example.com/mcportal",
+      "secret": "${EVENTS_SECRET}",
+      "events": ["server_down", "server_up", "unlock_granted", "unlock_expired", "unlock_revoked"],
+      "timeoutSeconds": 5,
+      "retries": 3
+    }
+  }
+}
+```
+
+- The secret has at least 16 characters (`openssl rand -hex 32`); keep it in the environment and use `${EVENTS_SECRET}`. `https` is required except for `localhost` and loopback addresses.
+- Every request is signed: `X-Mcportal-Signature: t=<unix>,v1=<hex>` where `v1` is the hex HMAC-SHA256 of `t + "." + body` with the secret, the same scheme as the approk callbacks. Check it in constant time and refuse a timestamp older than 5 minutes. `X-Mcportal-Delivery` stays the same across retries; use it to drop duplicates.
+- A failed delivery is retried with growing waits (1 s, 2 s, 4 s, up to 30 s) as often as `retries` says. A slow or unreachable receiver never slows MCPortal down: each receiver has its own queue of 256 events, and when it is full the newer events for that receiver are dropped, counted and logged. Queued events are not kept over a restart.
+- With metrics on, `mcportal_event_deliveries_total{receiver,outcome}` counts `delivered`, `failed` and `dropped`.
+- Only the running server sends events. `mcportal unlock`, `lock` and `token revoke` run in their own process and change the database without an event; the page, approk and the expiry sweep are covered.
+- The payloads have no tokens, arguments, results or hashes. The field list is in [docs/SPEC.md](SPEC.md#125-signed-events-in-v1).
+
 ## Checks
 
 - `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).

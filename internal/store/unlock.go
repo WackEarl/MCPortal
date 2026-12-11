@@ -306,6 +306,48 @@ func (s *Store) ListRequests(ctx context.Context, pendingOnly bool) ([]UnlockReq
 	return out, rows.Err()
 }
 
+// Grant changes reported to the observer.
+const (
+	GrantGranted = "granted" // a grant was created
+	GrantExpired = "expired" // a grant ended by time
+	GrantRevoked = "revoked" // a grant was ended by the operator, the bot or a revoked token
+)
+
+// GrantEvent describes one change of a grant. It never contains the hash of
+// tool arguments.
+type GrantEvent struct {
+	Change    string // GrantGranted, GrantExpired or GrantRevoked
+	Kind      string // KindWindow or KindOnce
+	Bot       string
+	Server    string
+	Tool      string // single-call grants only
+	Via       string // how it was granted: approk, password, cli
+	Actor     string // who ended it (revoked only)
+	RequestID string
+	ExpiresAt time.Time // granted only
+}
+
+// GrantObserver is told about grant changes after they are committed. It
+// runs on the caller's goroutine and must not block.
+type GrantObserver func(GrantEvent)
+
+// SetGrantObserver sets (or, with nil, removes) the observer.
+func (s *Store) SetGrantObserver(o GrantObserver) {
+	if o == nil {
+		s.observer.Store(nil)
+		return
+	}
+	s.observer.Store(&o)
+}
+
+func (s *Store) notify(evs ...GrantEvent) {
+	if o := s.observer.Load(); o != nil {
+		for _, e := range evs {
+			(*o)(e)
+		}
+	}
+}
+
 // Decision decides a pending request.
 type Decision struct {
 	RequestID string
@@ -363,6 +405,13 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return r, fmt.Errorf("decide request: %w", err)
+	}
+	if d.Grant {
+		ev := GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Via: d.Via, RequestID: r.ID, ExpiresAt: now.Add(d.Duration)}
+		if r.Minutes == 0 && !d.Window {
+			ev.Kind, ev.Tool = KindOnce, r.Tool
+		}
+		s.notify(ev)
 	}
 	return r, nil
 }
@@ -450,7 +499,11 @@ func (s *Store) GrantWindow(ctx context.Context, id, bot, server string, d time.
 		Detail: fmt.Sprintf("minutes=%d", int(d/time.Minute))}); err != nil {
 		return g, err
 	}
-	return g, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return g, fmt.Errorf("create grant: %w", err)
+	}
+	s.notify(GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: bot, Server: server, Via: via, ExpiresAt: g.ExpiresAt})
+	return g, nil
 }
 
 // WindowUntil returns the end of the bot's active time-window grant for
@@ -522,20 +575,39 @@ func (s *Store) RevokeGrants(ctx context.Context, bot, server, actor string) (in
 	if bot != "" {
 		q, args = q+` AND bot = ?`, append(args, bot)
 	}
-	res, err := tx.ExecContext(ctx, q, args...)
+	gone, err := deleteReturning(ctx, tx, q+` RETURNING kind, bot, server, tool, via, request_id`, args, actor)
 	if err != nil {
 		return 0, fmt.Errorf("revoke grants: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("revoke grants: %w", err)
-	}
-	if n > 0 {
+	if n := len(gone); n > 0 {
 		if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "grant_revoked", Bot: bot, Server: server, Detail: fmt.Sprintf("grants=%d", n)}); err != nil {
 			return 0, err
 		}
 	}
-	return int(n), tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("revoke grants: %w", err)
+	}
+	s.notify(gone...)
+	return len(gone), nil
+}
+
+// deleteReturning runs a DELETE of grants with a RETURNING clause (kind,
+// bot, server, tool, via, request_id) and describes the rows as revoked.
+func deleteReturning(ctx context.Context, tx *sql.Tx, q string, args []any, actor string) ([]GrantEvent, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GrantEvent
+	for rows.Next() {
+		e := GrantEvent{Change: GrantRevoked, Actor: actor}
+		if err := rows.Scan(&e.Kind, &e.Bot, &e.Server, &e.Tool, &e.Via, &e.RequestID); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // ListGrants returns the active grants.
@@ -584,15 +656,15 @@ func (s *Store) Sweep(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	now := s.clock.Now()
-	rows, err := tx.QueryContext(ctx, `DELETE FROM grants WHERE expires_at <= ? RETURNING kind, bot, server, request_id`, ms(now))
+	rows, err := tx.QueryContext(ctx, `DELETE FROM grants WHERE expires_at <= ? RETURNING kind, bot, server, tool, via, request_id`, ms(now))
 	if err != nil {
 		return nil, fmt.Errorf("sweep grants: %w", err)
 	}
-	type ended struct{ kind, bot, server, requestID string }
+	type ended struct{ kind, bot, server, tool, via, requestID string }
 	var gone []ended
 	for rows.Next() {
 		var e ended
-		if err := rows.Scan(&e.kind, &e.bot, &e.server, &e.requestID); err != nil {
+		if err := rows.Scan(&e.kind, &e.bot, &e.server, &e.tool, &e.via, &e.requestID); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("sweep grants: %w", err)
 		}
@@ -625,6 +697,9 @@ func (s *Store) Sweep(ctx context.Context) ([]string, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("sweep: %w", err)
+	}
+	for _, e := range gone {
+		s.notify(GrantEvent{Change: GrantExpired, Kind: e.kind, Bot: e.bot, Server: e.server, Tool: e.tool, Via: e.via, RequestID: e.requestID})
 	}
 	return servers, nil
 }

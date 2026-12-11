@@ -39,6 +39,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/approk` | `Approver` interface, approk client, reconcile, callback receiver |
 | `internal/web` | `/login`, `/unlock`, callback and health handlers, `html/template` |
 | `internal/dockerctl` | client for the Docker socket proxy (container wake, sandbox) |
+| `internal/events` | signed webhook events: dispatcher, per-receiver queue, retries, signing (standard library only, 12.5) |
 | `internal/secretbox` | encryption of the TOTP secret etc. (code copied from approk) |
 
 **Context tree:** `main` → `signal.NotifyContext`; from it a supervisor context; from it one runtime context per server (cancelled on removal/stop); per call a derived context with a timeout. `context.Context` is always the first parameter and never stored in a struct. Background work (wake, pre-warm, reconcile) belongs to the supervisor context or uses `context.WithoutCancel` plus its own timeout, so that a cancelled request cannot leave a half-finished wake. Authentication info (bot name) lives in the context as a request-scoped value (the only allowed context-value use).
@@ -373,12 +374,49 @@ The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` st
 
 **Reuse:** the exporter is the package `internal/metrics` (standard library only, no knowledge of MCPortal: counter, histogram, gauge function, bearer-protected handler). The wiring (names, labels, settings) is in `cmd/mcportal/metrics.go` and `internal/web/health.go`. approk can take the package and the settings (`…_METRICS_TOKEN`, `…_METRICS_LISTEN`) one to one.
 
+### 12.5 Signed events (in v1)
+Optional webhooks about what happens in MCPortal. Off until the top-level `events` object of `mcp.json` has a receiver; the receivers reload with the file.
+
+```json
+{"events": {"ops": {"url": "https://hooks.example.com/mcportal", "secret": "${EVENTS_SECRET}",
+                    "events": ["server_down", "server_up"], "timeoutSeconds": 5, "retries": 3}}}
+```
+
+| Field | Meaning |
+|---|---|
+| key (`ops`) | receiver name, `a-z0-9_-`, at most 32 characters; used in logs and metrics |
+| `url` | `https`; `http` only for `localhost` and loopback addresses; no credentials or fragment; `${VAR}` allowed |
+| `secret` | signing secret, at least 16 characters; `${VAR}` allowed |
+| `events` | optional list of event types; default all |
+| `timeoutSeconds` | per attempt, 1 to 30, default 5 |
+| `retries` | repeats after a failed first attempt, 0 to 5, default 3 |
+
+A problem inside one receiver (unknown field, bad URL, short secret, missing variable) switches only that receiver off with a warning that names no URL or secret; an `events` value that is not an object makes the whole file invalid (a reload keeps the previous config).
+
+| Event | When | `data` |
+|---|---|---|
+| `server_down` | a server failed (connection lost or not startable) | `server`, `status`, `previous` |
+| `server_up` | a server that was down is up again; waking an on-demand server is not a recovery | `server`, `status`, `previous` |
+| `unlock_granted` | a grant was created (decision on the page, approk, or `mcportal unlock`) | `bot`, `server`, `kind` (`window` or `once`), `tool` (once only), `via`, `expires_at` |
+| `unlock_expired` | a grant ran out and was swept | `bot`, `server`, `kind`, `tool` (once only) |
+| `unlock_revoked` | a grant was removed (Lock now, `mcportal lock`, revoked token) | `bot`, `server`, `kind`, `tool` (once only), `revoked_by` |
+
+Only the process that runs `mcportal serve` emits events. Changes the command line makes in its own process (`mcportal unlock`, `mcportal lock`, `mcportal token revoke`) change the database but are not seen by the running server, so they send nothing there; grants that ran out are swept, and reported, by the server.
+
+**Delivery:** `POST` with `Content-Type: application/json` and the body `{"id":"evt_…","type":"…","created_at":"<RFC 3339, UTC>","data":{…}}`. Headers: `X-Mcportal-Event` (type), `X-Mcportal-Delivery` (the `id`, the same for every retry, so a receiver can drop duplicates) and `X-Mcportal-Signature: t=<unix>,v1=<hex>`, with `v1 = HMAC-SHA256(secret, t + "." + body)` - the scheme of the approk callback. A receiver should refuse a timestamp older than 5 minutes and compare in constant time (`approk.Verify` does both). Success is any `2xx`; `408`, `429`, `5xx` and network errors are retried after 1 s, 2 s, 4 s and so on (at most 30 s between attempts); other statuses (including redirects, which are never followed) are final. Delivery is at least once.
+
+**Never in the way:** emitting an event only puts it into a queue (256 per receiver) and returns. A slow or dead receiver fills only its own queue; further events for it are dropped, counted and logged once. On shutdown, queued events get 5 s. Events are not stored: a restart loses what is still queued.
+
+Metric: `mcportal_event_deliveries_total{receiver,outcome}` (`delivered`, `failed`, `dropped`) when metrics are on. URLs, secrets, argument hashes, arguments and results never reach a log line, an error, a metric or a payload.
+
+**Reuse:** `internal/events` imports only the standard library (dispatcher, queue, retries, signing); the wiring is `cmd/mcportal/events.go`, `internal/config/events.go` and the status and grant callbacks (`supervisor.Options.OnStatus`, `store.SetGrantObserver`).
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3) and probes and metrics (12.4).
-**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; own signed events (server down, unlock granted) to other receivers (about 150 lines); shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
+**v1:** everything in 2–12, i.e. packages 1–10, plus the per-bot server lists (12.3), probes and metrics (12.4) and signed events (12.5).
+**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
 

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WackEarl/mcportal/internal/events"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
 
@@ -86,6 +87,8 @@ type Config struct {
 	Servers map[string]*Server
 	// Access is the per-bot server access list ("bots"); never nil.
 	Access *Access
+	// Events are the valid receivers of signed events ("events"), by name.
+	Events []events.Receiver
 	// Warnings are non-fatal findings. They never contain resolved values.
 	Warnings []string
 }
@@ -207,7 +210,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 	}
 	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
 	for k := range top {
-		if k != "mcpServers" && k != "bots" {
+		if k != "mcpServers" && k != "bots" && k != "events" {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
 	}
@@ -231,6 +234,14 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 			return nil, err
 		}
 		cfg.Access = access
+		cfg.Warnings = append(cfg.Warnings, warnings...)
+	}
+	if rawEvents, ok := top["events"]; ok {
+		receivers, warnings, err := parseEvents(rawEvents, lookup)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Events = receivers
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	slices.Sort(cfg.Warnings)

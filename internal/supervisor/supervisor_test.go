@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/config"
@@ -552,5 +553,40 @@ func TestReady(t *testing.T) {
 	h := newHarness(t, stdioCfg)
 	if !h.sv.Ready() {
 		t.Error("Ready() = false after Run created the servers")
+	}
+}
+
+type statusChange struct {
+	server   string
+	from, to Status
+}
+
+func TestOnStatusReportsEveryChangeInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var got []statusChange
+	h := newHarness(t, stdioCfg, func(o *Options) {
+		o.OnStatus = func(server string, from, to Status) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, statusChange{server, from, to})
+		}
+	})
+	if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.last(t).crash()
+	h.waitStatus("s", StatusDown)
+	if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []statusChange{
+		{"s", StatusSleeping, StatusStarting}, {"s", StatusStarting, StatusUp},
+		{"s", StatusUp, StatusDown},
+		{"s", StatusDown, StatusStarting}, {"s", StatusStarting, StatusUp},
+	}
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(statusChange{})); diff != "" {
+		t.Errorf("status changes (-want +got):\n%s", diff)
 	}
 }

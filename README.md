@@ -218,6 +218,7 @@ It works on phones and desktops, in a light and a dark theme, and has a full, pa
 - Container wake for HTTP servers behind a Docker socket proxy
 - Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
 - Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
+- [Signed events](docs/deployment.md#signed-events) (server down/up, unlock granted/expired/revoked) to your own receivers, HMAC-signed, with retries and a queue that never blocks MCPortal
 
 </td>
 </tr>

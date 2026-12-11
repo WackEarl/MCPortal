@@ -97,11 +97,15 @@ func newActor(sv *Supervisor, s *server) *actor {
 func (a *actor) opts() *Options { return &a.sv.opts }
 
 func (a *actor) setStatus(st Status) {
-	if a.status != st {
+	from := a.status
+	if from != st {
 		a.log.Info("status", "status", string(st))
 	}
 	a.status = st
 	a.s.setStatus(st)
+	if from != st && a.opts().OnStatus != nil {
+		a.opts().OnStatus(a.s.name, from, st)
+	}
 }
 
 // run is the actor loop. ctx is the server's runtime context.
