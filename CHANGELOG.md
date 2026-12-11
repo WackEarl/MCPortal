@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Docker Compose example of MCPortal and approk together in [`examples/approk/`](examples/approk), with a walkthrough in [docs/approk.md](docs/approk.md#run-both-with-docker-compose): both services on one network, secrets as files, the unlock action and the optional signed callbacks. A test loads the example's `mcp.json` and environment with the project's loaders and checks that the action file matches the one in the documentation.
+- Mentions of approk that only compared MCPortal with it now describe MCPortal's own behaviour, for example the signature format of the signed events and the health probes.
+
 ### Added
 
 - Servers page: `/servers`, behind the operator login, lists every configured server with its name, kind, status, uptime, memory, CPU use, number of tools and last error. It refreshes itself every few seconds like the unlock overview and says so when no server is configured. The header of the signed-in pages links to Servers and Unlock. Screenshots in light and dark are in the README.

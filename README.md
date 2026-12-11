@@ -327,7 +327,7 @@ MCPortal decides whether a call reaches a server, not what the server does with 
 | --- | --- |
 | [docs/SPEC.md](docs/SPEC.md) | Design, configuration format, meta-tools, unlock state machine |
 | [docs/deployment.md](docs/deployment.md) | Container setup, users and permissions, container wake, reverse proxy |
-| [docs/approk.md](docs/approk.md) | Unlock approvals through approk |
+| [docs/approk.md](docs/approk.md) | Unlock approvals through approk, with a [Docker Compose example](docs/approk.md#run-both-with-docker-compose) of both services ([`examples/approk/`](examples/approk)) |
 | [docs/migration.md](docs/migration.md) | Moving bots from another MCP gateway |
 | [docs/releasing.md](docs/releasing.md) | Release pipeline and how to verify signatures |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |

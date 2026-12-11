@@ -11,7 +11,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// Argon2id parameters for the operator password (the same as approk's).
+// Argon2id parameters for the operator password: 2 passes, 64 MiB, 2 threads.
 const (
 	argonTime    = 2
 	argonMemory  = 64 * 1024 // KiB

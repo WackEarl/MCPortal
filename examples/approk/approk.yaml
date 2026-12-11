@@ -1,0 +1,20 @@
+# approk's server configuration for the Compose example.
+server:
+  listen: ":8080"
+  base_url: "http://localhost:8081"   # your https:// URL behind a reverse proxy
+paths:
+  data: /data
+  actions: /actions
+  archive: /archive
+executors:
+  # The only part of the unlock action: a harmless read-only call to MCPortal.
+  # MCPortal grants access itself after it has checked the run.
+  mcportal:
+    type: http
+    base_url: "http://mcportal:8080"
+    requests:
+      health:
+        method: GET
+        path: /livez
+        read_only: true
+        expect: { status: [200] }

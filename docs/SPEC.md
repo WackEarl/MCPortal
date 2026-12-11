@@ -15,7 +15,7 @@ This is the English repo version of the specification. It is written neutrally a
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
 - **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
-- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), structure and CI modelled on approk, cross-linked with approk. Logo, colour and typeface are chosen: a portal gate in front of the wordmark "MCPortal", with "MCP" highlighted in geometric Poppins and "ortal" styled like "appr" in the approk logo. The gate and "MCP" use violet, `#8250df` on light backgrounds and `#a371f7` on dark backgrounds; "ortal" uses the approk greys (`#565658` light, `#e6e6e6` dark). The square icon is the portal gate in `#8957e5`, which reaches at least 3:1 on light and dark backgrounds. The assets (logo, icon, favicons, README banner and social preview, with light and dark versions) are in `assets/`.
+- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), cross-linked with approk. Logo, colour and typeface are chosen: a portal gate in front of the wordmark "MCPortal", with "MCP" highlighted in geometric Poppins and "ortal" styled like "appr" in the approk logo. The gate and "MCP" use violet, `#8250df` on light backgrounds and `#a371f7` on dark backgrounds; "ortal" uses the approk greys (`#565658` light, `#e6e6e6` dark). The square icon is the portal gate in `#8957e5`, which reaches at least 3:1 on light and dark backgrounds. The assets (logo, icon, favicons, README banner and social preview, with light and dark versions) are in `assets/`.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
 
@@ -43,7 +43,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/packages` | fixed packages of stdio servers: install once at an exact version from a lock file, find the executable (12.7) |
 | `internal/provision` | startup provisioning: the operator password and bot tokens from files (12.6) |
 | `internal/events` | signed webhook events: dispatcher, per-receiver queue, retries, signing (standard library only, 12.5) |
-| `internal/secretbox` | encryption of the TOTP secret etc. (code copied from approk) |
+| `internal/secretbox` | encryption of the TOTP secret etc. |
 
 **Context tree:** `main` → `signal.NotifyContext`; from it a supervisor context; from it one runtime context per server (cancelled on removal/stop); per call a derived context with a timeout. `context.Context` is always the first parameter and never stored in a struct. Background work (wake, pre-warm, reconcile) belongs to the supervisor context or uses `context.WithoutCancel` plus its own timeout, so that a cancelled request cannot leave a half-finished wake. Authentication info (bot name) lives in the context as a request-scoped value (the only allowed context-value use).
 
@@ -244,7 +244,7 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 - Grants require a **fresh login** (≤ 15 min); otherwise password/TOTP again.
 
 ### 9.2 Sessions and security
-Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=Strict`; idle 30 min, absolute 8 h; CSRF token per session; strict CSP, `X-Frame-Options: DENY`; Argon2id parameters as in approk; TOTP secret encrypted with secretbox (`MCPORTAL_SECRET_KEY`); changing password/TOTP ends all sessions.
+Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=Strict`; idle 30 min, absolute 8 h; CSRF token per session; strict CSP, `X-Frame-Options: DENY`; Argon2id (2 passes, 64 MiB, 2 threads); TOTP secret encrypted with secretbox (`MCPORTAL_SECRET_KEY`); changing password/TOTP ends all sessions.
 
 **Details decided during implementation:**
 - **Arguments:** a single-call request keeps its canonical JSON arguments in `unlock_requests.arguments` only while it is pending, up to 8 KiB; a trigger clears them when the request is decided or expires. Larger arguments are not stored, and then "only this call" is not offered. The page escapes them, shows invisible and direction-changing characters as `\uXXXX`, and marks them as written by the model.
@@ -353,7 +353,7 @@ By default every bot reaches every server. The optional top-level object `bots` 
 **Hot reload:** the lists are part of `mcp.json` and follow the file's reload; they take effect for the next request, also on sessions that are already open, and before the servers of the new config are started or stopped.
 
 ### 12.4 Probes and metrics (in v1)
-**Probes**, the same as in approk: open (no sign-in), JSON, `Cache-Control: no-store`, no details.
+**Probes**: open (no sign-in), JSON, `Cache-Control: no-store`, no details.
 
 | Endpoint | Answer |
 |---|---|
@@ -415,7 +415,7 @@ A problem inside one receiver (unknown field, bad URL, short secret, missing var
 
 Only the process that runs `mcportal serve` emits events. Changes the command line makes in its own process (`mcportal unlock`, `mcportal lock`, `mcportal token revoke`) change the database but are not seen by the running server, so they send nothing there; grants that ran out are swept, and reported, by the server.
 
-**Delivery:** `POST` with `Content-Type: application/json` and the body `{"id":"evt_…","type":"…","created_at":"<RFC 3339, UTC>","data":{…}}`. Headers: `X-Mcportal-Event` (type), `X-Mcportal-Delivery` (the `id`, the same for every retry, so a receiver can drop duplicates) and `X-Mcportal-Signature: t=<unix>,v1=<hex>`, with `v1 = HMAC-SHA256(secret, t + "." + body)` - the scheme of the approk callback, which is also the Stripe-style scheme (`t=…,v1=…`) that webhook endpoints of automation and bot platforms verify; a test pins one known vector. A receiver should refuse a timestamp older than 5 minutes and compare in constant time (`approk.Verify` does both). Success is any `2xx`; `408`, `429`, `5xx` and network errors are retried after 1 s, 2 s, 4 s and so on (at most 30 s between attempts); other statuses (including redirects, which are never followed) are final. Delivery is at least once.
+**Delivery:** `POST` with `Content-Type: application/json` and the body `{"id":"evt_…","type":"…","created_at":"<RFC 3339, UTC>","data":{…}}`. Headers: `X-Mcportal-Event` (type), `X-Mcportal-Delivery` (the `id`, the same for every retry, so a receiver can drop duplicates) and `X-Mcportal-Signature: t=<unix>,v1=<hex>`, with `v1 = HMAC-SHA256(secret, t + "." + body)` - a Stripe-style scheme (`t=…,v1=…`) that webhook endpoints of automation and bot platforms verify; a test pins one known vector. A receiver should refuse a timestamp older than 5 minutes and compare in constant time (`approk.Verify` does both). Success is any `2xx`; `408`, `429`, `5xx` and network errors are retried after 1 s, 2 s, 4 s and so on (at most 30 s between attempts); other statuses (including redirects, which are never followed) are final. Delivery is at least once.
 
 **Never in the way:** emitting an event only puts it into a queue (256 per receiver) and returns. A slow or dead receiver fills only its own queue; further events for it are dropped, counted and logged once. On shutdown, queued events get 5 s. Events are not stored: a restart loses what is still queued.
 

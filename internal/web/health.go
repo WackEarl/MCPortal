@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The probes follow approk: they answer without a sign-in, say nothing
+// The probes answer without a sign-in, say nothing
 // about the inside of the process and always use JSON.
 
 func writeProbe(w http.ResponseWriter, code int, body map[string]string) {
