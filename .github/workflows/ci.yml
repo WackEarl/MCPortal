@@ -75,6 +75,32 @@ jobs:
       - name: Contract test
         run: MCPORTAL_APPROK_BIN="$RUNNER_TEMP/approk" go test -race -count=1 -v -run TestContractWithRealApprok ./internal/approk
 
+  # The same tests on arm64 hardware: the images are published for arm64 as
+  # well, and the platform specific parts (process hardening, UID separation,
+  # the sandbox's container options, SQLite) run natively here. The contract
+  # test uses the arm64 build of the pinned approk.
+  test-arm64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      APPROK_VERSION: v1.0.0-rc5
+      APPROK_SHA256: 62b6923faf9c45fe22f9f40687fb6ccd5b6c604d0eebfe643efb5b9a280395ff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Architecture
+        run: test "$(uname -m)" = aarch64 && test "$(go env GOARCH)" = arm64
+      - name: Download approk
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/approk" "https://github.com/WackEarl/approk/releases/download/$APPROK_VERSION/approk-$APPROK_VERSION-linux-arm64"
+          echo "$APPROK_SHA256  $RUNNER_TEMP/approk" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/approk"
+      - name: Tests (race), with the contract test against approk
+        run: MCPORTAL_APPROK_BIN="$RUNNER_TEMP/approk" go test -race -count=1 ./...
+      - name: Child UID separation (as root)
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test -race -count=1 -v -run 'TestChildUIDAndGID' ./internal/upstream
+
   # Builds the image for amd64 and runs contrib/container-test.sh against it:
   # runtimes, Python 3.12/3.13, a uvx --python 3.13 server started by a bot
   # under the servers' UID with the recommended capabilities, the health
