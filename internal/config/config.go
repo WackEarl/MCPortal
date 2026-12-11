@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,8 @@ type Kind string
 const (
 	KindStdio Kind = "stdio"
 	KindHTTP  Kind = "http"
+	// KindDocker is a stdio server in a locked-down container (sandbox).
+	KindDocker Kind = "docker"
 )
 
 // Limits of the unlock settings.
@@ -50,6 +54,19 @@ const (
 	DefaultWakeReadyTimeout = 120 * time.Second
 	// MaxWakeReadySeconds is the largest readyTimeoutSeconds.
 	MaxWakeReadySeconds = 600
+)
+
+// Limits and defaults of the docker sandbox settings.
+const (
+	// DefaultSandboxMemory is the memory limit of a sandbox container.
+	DefaultSandboxMemory = 512 << 20
+	// MinSandboxMemory and MaxSandboxMemory bound the "memory" setting.
+	MinSandboxMemory = 16 << 20
+	MaxSandboxMemory = 16 << 30
+	// SandboxNetworkNone is the default network mode: no network at all.
+	SandboxNetworkNone = "none"
+	// SandboxNetworkBridge is the only other mode: Docker's default bridge.
+	SandboxNetworkBridge = "bridge"
 )
 
 // ErrInvalidConfig is returned when the file as a whole cannot be used.
@@ -83,6 +100,18 @@ type Wake struct {
 	IdleMinutes int
 }
 
+// Sandbox holds the settings of a docker sandbox server. Everything else of
+// the container (read-only root, no capabilities, limits, no mounts) is
+// fixed by MCPortal and not configurable.
+type Sandbox struct {
+	// Image is the image reference, always pinned by digest.
+	Image string
+	// Network is SandboxNetworkNone (default) or SandboxNetworkBridge.
+	Network string
+	// MemoryBytes is the memory limit (swap is off).
+	MemoryBytes int64
+}
+
 // Server is one entry of mcpServers after validation and ${VAR}
 // substitution.
 type Server struct {
@@ -97,7 +126,8 @@ type Server struct {
 	DenyTools   []string
 	Unlock      *Unlock
 	Wake        *Wake
-	IdleMinutes int // 0 means: use the global default
+	Sandbox     *Sandbox // set for KindDocker only
+	IdleMinutes int      // 0 means: use the global default
 	Description string
 
 	// Error is set when the server cannot be served (status config_error).
@@ -143,14 +173,13 @@ var knownFields = map[string]bool{
 	"command": true, "args": true, "env": true, "type": true, "url": true,
 	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
 	"idleMinutes": true, "description": true, "wake": true,
+	"image": true, "network": true, "memory": true,
 }
 
-// Fields that are recognised but only implemented in later packages. They
-// keep the server out of service so that nothing runs with a half-understood
-// configuration.
-var laterFields = map[string]string{
-	"image": "the docker sandbox is not supported yet",
-}
+// sandboxFields are the fields that only make sense for type "docker". On
+// any other server they put it out of service (a typo must never leave a
+// server running without the isolation the operator asked for).
+var sandboxFields = []string{"image", "network", "memory"}
 
 // Parse parses and validates data. Values are substituted from lookup. An
 // unusable top level returns an error wrapping ErrInvalidConfig; problems of a
@@ -249,9 +278,6 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		if knownFields[k] {
 			continue
 		}
-		if msg, ok := laterFields[k]; ok {
-			return fail("%s (field %q)", msg, k)
-		}
 		if k == "oauth" {
 			return fail("upstream OAuth is not supported")
 		}
@@ -283,11 +309,13 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		return nil
 	}
 	var typ string
+	var sbImage, sbNetwork, sbMemory string
 	for _, step := range []error{
 		str("command", &s.Command), strs("args", &s.Args), strMap("env", &s.Env),
 		str("type", &typ), str("url", &s.URL), strMap("headers", &s.Headers),
 		strs("allowTools", &s.AllowTools), strs("denyTools", &s.DenyTools),
 		str("description", &s.Description),
+		str("image", &sbImage), str("network", &sbNetwork), str("memory", &sbMemory),
 	} {
 		if step != nil {
 			return fail("%v", step)
@@ -314,7 +342,13 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	case typ == "sse" || typ == "unix" || typ == "tcp":
 		return fail("type %q is not supported", typ)
 	case typ == "docker":
-		return fail("the docker sandbox is not supported yet")
+		s.Kind = KindDocker
+		if s.Command != "" || s.URL != "" || len(s.Headers) > 0 || s.Wake != nil {
+			return fail("a docker server takes no command, url, headers or wake: the image's entrypoint starts the server, args are passed to it")
+		}
+		if s.Sandbox, err = parseSandbox(fields, sbImage, sbNetwork, sbMemory); err != nil {
+			return fail("%v", err)
+		}
 	case typ == "http" || typ == "streamable-http" || (typ == "" && s.URL != ""):
 		s.Kind = KindHTTP
 		if s.URL == "" {
@@ -343,11 +377,58 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	if s.Wake != nil && s.Kind != KindHTTP {
 		return fail("wake is only supported for http servers")
 	}
+	if s.Kind != KindDocker {
+		for _, k := range sandboxFields {
+			if _, ok := fields[k]; ok {
+				return fail("field %q needs type \"docker\"", k)
+			}
+		}
+	}
 	if s.Kind == KindStdio {
 		warnings = append(warnings, unpinnedWarnings(name, s.Command, s.Args)...)
 	}
 	s.startHash = hashStart(s)
 	return s, warnings
+}
+
+// imageRef matches repository@sha256:<digest>: a repository path with an
+// optional registry host (and port), pinned by digest. Tags are refused
+// because they can be moved.
+var imageRef = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*@sha256:[0-9a-f]{64}$`)
+
+var memoryRe = regexp.MustCompile(`^([1-9][0-9]{0,5})([mMgG])$`)
+
+func parseSandbox(fields map[string]json.RawMessage, image, network, memory string) (*Sandbox, error) {
+	if _, ok := fields["image"]; !ok || image == "" {
+		return nil, errors.New("a docker server needs \"image\", pinned by digest (repository@sha256:...)")
+	}
+	if !imageRef.MatchString(image) || len(image) > 255 {
+		return nil, errors.New("\"image\" must be repository@sha256:<64 hex digits>: only digests are accepted, no tags")
+	}
+	sb := &Sandbox{Image: image, Network: SandboxNetworkNone, MemoryBytes: DefaultSandboxMemory}
+	if _, ok := fields["network"]; ok {
+		if network != SandboxNetworkNone && network != SandboxNetworkBridge {
+			return nil, fmt.Errorf("\"network\" must be %q (default) or %q", SandboxNetworkNone, SandboxNetworkBridge)
+		}
+		sb.Network = network
+	}
+	if _, ok := fields["memory"]; ok {
+		m := memoryRe.FindStringSubmatch(memory)
+		if m == nil {
+			return nil, errors.New("\"memory\" must be a size like \"256m\" or \"1g\"")
+		}
+		n, _ := strconv.ParseInt(m[1], 10, 64) // at most 6 digits, checked by the pattern
+		if m[2] == "g" || m[2] == "G" {
+			n <<= 30
+		} else {
+			n <<= 20
+		}
+		if n < MinSandboxMemory || n > MaxSandboxMemory {
+			return nil, fmt.Errorf("\"memory\" must be between %dm and %dg", MinSandboxMemory>>20, MaxSandboxMemory>>30)
+		}
+		sb.MemoryBytes = n
+	}
+	return sb, nil
 }
 
 func parseUnlock(raw json.RawMessage) (*Unlock, error) {
@@ -481,9 +562,10 @@ func hashStart(s *Server) string {
 		Env     map[string]string
 		URL     string
 		Headers map[string]string
-		// Omitted without wake, so existing hashes stay the same.
-		Wake []string `json:",omitempty"`
-	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s)})
+		// Omitted without wake or sandbox, so existing hashes stay the same.
+		Wake    []string `json:",omitempty"`
+		Sandbox *Sandbox `json:",omitempty"`
+	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s), s.Sandbox})
 	h.Write(enc)
 	return hex.EncodeToString(h.Sum(nil))
 }

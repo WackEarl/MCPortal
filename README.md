@@ -170,6 +170,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
+| `MCPORTAL_DOCKER_SANDBOX_URL` | Separate Docker socket proxy for the [Docker sandbox](docs/deployment.md#docker-sandbox) (`type: "docker"`) |
 | `MCPORTAL_APPROK_*` | [Approvals through approk](docs/approk.md) (optional) |
 | `MCPORTAL_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 
@@ -212,6 +213,7 @@ It works on phones and desktops, in a light and a dark theme, and has a full, pa
 - Start on demand, idle sleep, reconnects with backoff, clean process groups
 - Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
 - Container wake for HTTP servers behind a Docker socket proxy
+- Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
 
 </td>
 </tr>

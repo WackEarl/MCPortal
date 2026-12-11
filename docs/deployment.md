@@ -118,9 +118,33 @@ networks:
 
 The proxy cannot limit these endpoints to the containers named in `mcp.json`: anyone who can reach it can start and stop every container on the host. Keep it on an internal network that only MCPortal joins. Without `MCPORTAL_DOCKER_URL`, servers with `wake` are logged at start and answer with `config_error`; `mcportal doctor` checks that the proxy answers.
 
+## Docker sandbox
+
+A stdio server of `"type": "docker"` runs in a locked-down container instead of a process next to MCPortal:
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "type": "docker",
+      "image": "ghcr.io/example/notes-mcp@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "args": ["--stdio"],
+      "env": { "NOTES_TOKEN": "${NOTES_TOKEN}" },
+      "network": "none",
+      "memory": "256m"
+    }
+  }
+}
+```
+
+- `image` must be pinned by digest; a tag is rejected, because a tag can move. `network` is `none` (default) or `bridge`; `memory` is `16m` to `16g` (default `512m`). `env` is the only environment the container gets.
+- MCPortal fixes the rest: read-only root with a small `noexec` tmpfs at `/tmp`, no capabilities, `no-new-privileges`, no swap, 256 processes, no mounts, no ports, no log driver. The container is named `mcportal-sandbox-<server>`, is created on the first call and removed when the server sleeps. A container of that name that MCPortal did not create is never touched.
+- Docker access is its **own** socket proxy, `MCPORTAL_DOCKER_SANDBOX_URL` (`http://`, `https://` or `unix:///path`), never the one for container wake. It must be allowed to create, attach to, start, stop and delete containers and to pull images. With [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy): `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` and, if MCPortal should pull the image itself, `IMAGES=1`. Otherwise pull the digest on the host once.
+- **A proxy that can create containers is root on the host.** The stdio servers run next to MCPortal in the same network namespace, so they could reach a proxy on a TCP port as well. Prefer a `unix://` socket with mode `0600` owned by root (the servers run under another UID, see [Users and permissions](#users-and-permissions)); `mcportal doctor` checks the socket and warns about a proxy reached over the network. Do not run untrusted stdio servers on an instance whose sandbox proxy they can reach.
+
 ## Checks
 
-- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
+- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 

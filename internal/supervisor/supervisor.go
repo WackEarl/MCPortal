@@ -47,6 +47,10 @@ var (
 	// ErrNoDocker is returned when a server has "wake" but no Docker socket
 	// proxy is configured (MCPORTAL_DOCKER_URL). It wraps ErrConfig.
 	ErrNoDocker = fmt.Errorf("%w: container wake needs MCPORTAL_DOCKER_URL", ErrConfig)
+	// ErrNoSandbox is returned when a docker server is started without a
+	// Docker socket proxy for the sandbox (MCPORTAL_DOCKER_SANDBOX_URL). It
+	// wraps ErrConfig.
+	ErrNoSandbox = fmt.Errorf("%w: the docker sandbox needs MCPORTAL_DOCKER_SANDBOX_URL", ErrConfig)
 	// ErrCallInterrupted: the connection failed after the call was sent and
 	// the tool is not read-only, so it was not retried.
 	ErrCallInterrupted = errors.New("connection failed during the call")

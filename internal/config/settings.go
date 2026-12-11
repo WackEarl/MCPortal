@@ -41,6 +41,11 @@ type Settings struct {
 	// DockerURL (MCPORTAL_DOCKER_URL) is the Docker socket proxy for
 	// container wake and the sandbox; empty means both are off.
 	DockerURL string
+	// DockerSandboxURL (MCPORTAL_DOCKER_SANDBOX_URL) is the Docker socket
+	// proxy of the docker sandbox. It needs create rights and is always a
+	// separate instance from DockerURL. http://, https:// or
+	// unix:///absolute/path.
+	DockerSandboxURL string
 }
 
 // GetenvFunc reads one environment variable.
@@ -117,6 +122,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&level, "MCPORTAL_LOG_LEVEL", "info")
 	str(&s.TrustedProxies, "MCPORTAL_TRUSTED_PROXIES", "")
 	str(&s.DockerURL, "MCPORTAL_DOCKER_URL", "")
+	str(&s.DockerSandboxURL, "MCPORTAL_DOCKER_SANDBOX_URL", "")
 	str(&s.SecretKey, "MCPORTAL_SECRET_KEY", "")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
@@ -141,6 +147,16 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 		return nil, errors.New("MCPORTAL_DOCKER_URL must start with http:// or https:// (the address of the Docker socket proxy)")
 	}
 	s.DockerURL = strings.TrimRight(s.DockerURL, "/")
+	if u := s.DockerSandboxURL; u != "" {
+		unix := strings.HasPrefix(u, "unix:///") && len(u) > len("unix:///")
+		if !unix && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return nil, errors.New("MCPORTAL_DOCKER_SANDBOX_URL must start with http://, https:// or unix:/// (the address of the Docker socket proxy for the sandbox)")
+		}
+		s.DockerSandboxURL = strings.TrimRight(u, "/")
+		if s.DockerSandboxURL == s.DockerURL {
+			return nil, errors.New("MCPORTAL_DOCKER_SANDBOX_URL must not be the same proxy as MCPORTAL_DOCKER_URL: the sandbox proxy may create containers, the wake proxy must not")
+		}
+	}
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}
