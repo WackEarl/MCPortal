@@ -29,6 +29,8 @@ import (
 type Backend interface {
 	List() []supervisor.Info
 	Info(name string) (supervisor.Info, error)
+	// Lookup is Info without memory and CPU use: it is no status request.
+	Lookup(name string) (supervisor.Info, error)
 	Tools(ctx context.Context, name string) ([]*mcp.Tool, error)
 	Prewarm(ctx context.Context, name string) error
 	Wake(ctx context.Context, name string) error
@@ -273,7 +275,10 @@ func (h *Hub) serverInfo(ctx context.Context, name string) (supervisor.Info, err
 		h.log.Info("server is not on the bot's list", "bot", bot, "server", name)
 		return supervisor.Info{}, supervisor.ErrUnknownServer
 	}
-	info, err := h.b.Info(name)
+	// A lookup, not a status request: wake_server and sleep_server read the
+	// status again for their answer, and a sample here would make that
+	// second reading less than half a second later, without cpuPercent.
+	info, err := h.b.Lookup(name)
 	if err != nil {
 		return info, err
 	}
@@ -465,7 +470,7 @@ func (h *Hub) callEvent(ctx context.Context, req *mcp.CallToolRequest, res *mcp.
 	if te != nil {
 		return ev
 	}
-	info, infoErr := h.b.Info(a.Server)
+	info, infoErr := h.b.Lookup(a.Server)
 	if infoErr != nil {
 		return ev
 	}

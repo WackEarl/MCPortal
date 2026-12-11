@@ -12,7 +12,7 @@
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
 - **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
-- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), cross-linked with approk. The logo, icon, favicons, README banner and social preview (light and dark versions) are in `assets/`.
+- **Repository:** `WackEarl/MCPortal`, MIT license, cross-linked with approk. The logo, icon, favicons, README banner and social preview (light and dark versions) are in `assets/`.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
 
