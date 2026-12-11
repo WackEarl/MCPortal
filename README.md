@@ -167,6 +167,19 @@ Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substituti
 }
 ```
 
+A server can start from a **fixed package** instead of `npx` or `uvx`: MCPortal installs it once at the exact version, from a lock file, and starts the executable directly (no download at a start, no wrapper process, no drift of the dependencies):
+
+```json
+{
+  "mcpServers": {
+    "everything": {"package": "npm:@modelcontextprotocol/server-everything@2.4.1"},
+    "fetch": {"package": "pypi:mcp-server-fetch==2025.4.7", "python": "3.13"}
+  }
+}
+```
+
+`bin` picks the executable of a package that has several. `mcportal packages install` installs ahead of time, `mcportal update` shows newer versions, and the install directory and the lock file are described in [Fixed packages](docs/deployment.md#fixed-packages).
+
 To keep a bot away from some servers, add a `bots` object: `"bots": {"researcher": {"servers": ["everything"]}}`. A bot with an entry sees and reaches only the listed servers (the others look like they do not exist); bots without an entry are not restricted. The lists reload with the file.
 
 `mcportal validate --config mcp.json` lists errors and warns about unpinned packages and about a config file that the stdio servers could read (keep it at mode `0600`, owned by root; `serve` and `mcportal doctor` warn about it too). It also reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` and a server with `wake` without `MCPORTAL_DOCKER_URL` as errors, because calls to them fail with `config_error`. Its exit code is `0` when every server is usable (warnings are fine), `1` when a server has an error or the file cannot be read, and `2` for a usage error or unusable settings, so it can gate a deployment in a script. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
@@ -182,6 +195,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_TRUSTED_PROXIES` | Comma-separated CIDRs of your reverse proxy, so that clients are told apart behind it |
 | `MCPORTAL_SECRET_KEY` | 32 bytes (`openssl rand -hex 32`) that encrypt the TOTP secret |
 | `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
+| `MCPORTAL_PACKAGES`, `MCPORTAL_PACKAGES_LOCK` | Directory of the installed [fixed packages](docs/deployment.md#fixed-packages) (default `/packages`) and their lock file (default `lock.json` in it) |
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
@@ -244,6 +258,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 - stdio and Streamable HTTP servers
 - Start on demand, idle sleep, reconnects with backoff, clean process groups
 - Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
+- Fixed packages: servers start from `npm:` and `pypi:` packages that are installed once at an exact version from a lock file (hash-checked), without `npx` or `uvx`
 - Container wake for HTTP servers behind a Docker socket proxy
 - Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
 - Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)

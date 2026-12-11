@@ -49,7 +49,11 @@ grep -q '^ok    data directory: /data is private' "$work/doctor"
 
 step "serve with the recommended hardening and the health check"
 cat >"$work/mcp.json" <<'JSON'
-{"mcpServers": {"time": {"command": "uvx", "args": ["--python", "3.13", "mcp-server-time==2026.12.5", "--local-timezone", "UTC"]}}}
+{"mcpServers": {
+  "time": {"command": "uvx", "args": ["--python", "3.13", "mcp-server-time==2026.12.5", "--local-timezone", "UTC"]},
+  "time-pkg": {"package": "pypi:mcp-server-time==2026.12.5", "python": "3.13", "args": ["--local-timezone", "UTC"]},
+  "everything-pkg": {"package": "npm:@modelcontextprotocol/server-everything@2.4.1"}
+}}
 JSON
 chmod 0644 "$work/mcp.json"
 docker run -d --name "$name" -p 127.0.0.1::8080 -v "$work/mcp.json:/config/mcp.json:ro" \
@@ -78,6 +82,28 @@ grep -q '"status":"up"' "$work/wake"
 call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"server":"time","tool":"get_current_time","arguments":{"timezone":"UTC"}}}}' | tee "$work/call"
 echo
 grep -q '"day_of_week"' "$work/call"
+
+step "servers from fixed packages: installed once, started without npx and uvx"
+call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_tool","arguments":{"server":"time-pkg","tool":"get_current_time","arguments":{"timezone":"UTC"}}}}' | tee "$work/call-pkg"
+echo
+grep -q '"day_of_week"' "$work/call-pkg"
+call '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call_tool","arguments":{"server":"everything-pkg","tool":"echo","arguments":{"message":"hi"}}}}' | tee "$work/call-npm"
+echo
+grep -q 'hi' "$work/call-npm"
+docker exec "$name" mcportal packages list | tee "$work/packages"
+[ "$(grep -c ' installed$' "$work/packages")" = "2" ]
+if grep -q 'not installed' "$work/packages"; then
+  echo "a package is not installed"; exit 1
+fi
+docker exec "$name" test -f /packages/lock.json
+# The servers' processes are the executables of the packages themselves.
+for exe in '/packages/pypi/.*/venv/bin/[m]cp-server-time' '/packages/npm/.*[s]erver-everything.*/dist/index.js'; do
+  docker exec "$name" sh -c "grep -la '${exe}' /proc/[0-9]*/cmdline" | grep -q . || { echo "no process runs ${exe}"; exit 1; }
+done
+if docker exec -u "$child" "$name" touch /packages/changed; then
+  echo "the servers' user can write to /packages"; exit 1
+fi
+docker exec "$name" mcportal doctor | grep -q '^ok    packages directory:'
 
 step "the server runs as the servers' user"
 uids="$(for pid in $(docker exec "$name" sh -c 'grep -la "[m]cp-server-time" /proc/[0-9]*/cmdline' | cut -d/ -f3); do

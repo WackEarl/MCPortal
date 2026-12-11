@@ -27,6 +27,8 @@ commands:
   serve                     run the server
   validate [--config FILE]  check the config and list warnings
   doctor                    check the installation (separation, permissions, runtimes, Docker, kernel)
+  packages install|list|prune  install, list or clean up the packages of servers (see "mcportal packages")
+  update [--install] [server...]  show newer versions of the servers' packages
   healthcheck               ask the running server for /livez (the image's health check)
   parity --previous URL --next URL  compare the previous hub with MCPortal (migration)
   unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
@@ -54,6 +56,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return validate(ctx, args[1:], stdout, stderr, getenv)
 	case "doctor":
 		return doctorCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "packages":
+		return packagesCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "update":
+		return updateCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "healthcheck":
 		return healthcheckCmd(ctx, args[1:], stderr, getenv)
 	case "parity":

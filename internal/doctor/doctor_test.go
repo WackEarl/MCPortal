@@ -136,6 +136,52 @@ func TestSeparationProblems(t *testing.T) {
 	}
 }
 
+func TestPackagesDirectory(t *testing.T) {
+	t.Run("not used yet", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = filepath.Join(t.TempDir(), "nope")
+		wantLevel(t, Run(t.Context(), env), "packages directory", Info, "does not exist yet")
+	})
+	t.Run("readable, not writable for the servers", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = t.TempDir()
+		if err := os.Chmod(env.Settings.PackagesDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wantLevel(t, Run(t.Context(), env), "packages directory", OK, "not writable for the servers")
+	})
+	t.Run("writable for everyone", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = t.TempDir()
+		if err := os.Chmod(env.Settings.PackagesDir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		wantLevel(t, Run(t.Context(), env), "packages directory", Warn, "writable for the servers")
+	})
+	t.Run("owned by the servers", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = t.TempDir()
+		env.Settings.ChildUID = new(uint32(os.Geteuid())) // the test's own files belong to this UID
+		wantLevel(t, Run(t.Context(), env), "packages directory", Warn, "writable for the servers")
+	})
+	t.Run("not readable for the servers", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = t.TempDir()
+		if err := os.Chmod(env.Settings.PackagesDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		wantLevel(t, Run(t.Context(), env), "packages directory", Warn, "not readable")
+	})
+	t.Run("a file", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(env.Settings.PackagesDir, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantLevel(t, Run(t.Context(), env), "packages directory", Fail, "not a directory")
+	})
+}
+
 func TestDataDirectory(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
 		env := baseEnv(t)

@@ -115,6 +115,7 @@ func Run(ctx context.Context, env Env) []Result {
 	out = append(out, configFile(&env)...)
 	out = append(out, provisioning(&env)...)
 	out = append(out, childDirs(&env)...)
+	out = append(out, packagesDir(&env)...)
 	out = append(out, runtimes(ctx, &env)...)
 	out = append(out, docker(ctx, &env)...)
 	out = append(out, sandbox(ctx, &env)...)
@@ -351,6 +352,45 @@ func childDirs(env *Env) []Result {
 	}
 	if len(good) > 0 {
 		out = append(out, Result{OK, check, "writable for the children: " + strings.Join(good, ", ")})
+	}
+	return out
+}
+
+// packagesDir checks the directory of the installed packages: MCPortal must
+// be able to write it, the servers must be able to read it and must not be
+// able to write it, or a server could change the code that the next start
+// runs.
+func packagesDir(env *Env) []Result {
+	const check = "packages directory"
+	dir := env.Settings.PackagesDir
+	if dir == "" {
+		return nil
+	}
+	fi, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return []Result{{Info, check, dir + " does not exist yet; it is created at the first install of a server with \"package\""}}
+	case err != nil:
+		return []Result{{Warn, check, err.Error()}}
+	case !fi.IsDir():
+		return []Result{{Fail, check, dir + " is not a directory"}}
+	}
+	var out []Result
+	perm := fi.Mode().Perm()
+	own, _ := owner(fi)
+	if env.Euid != 0 && own != int64(env.Euid) {
+		out = append(out, Result{Warn, check, fmt.Sprintf("%s belongs to UID %d, MCPortal runs as UID %d and cannot install packages into it", dir, own, env.Euid)})
+	}
+	if uid := env.Settings.ChildUID; uid != nil {
+		switch {
+		case own == int64(*uid) || perm&0o002 != 0:
+			out = append(out, Result{Warn, check, fmt.Sprintf("%s is writable for the servers (UID %d): a server could change installed code; use owner root and mode 0755", dir, *uid)})
+		case perm&0o005 == 0:
+			out = append(out, Result{Warn, check, fmt.Sprintf("%s (mode %04o) is not readable for the servers (UID %d): packages cannot start; use mode 0755", dir, perm, *uid)})
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, Result{OK, check, dir + " is readable, not writable for the servers"})
 	}
 	return out
 }

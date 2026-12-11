@@ -48,6 +48,47 @@ exit codes:
   1  at least one check failed
   2  usage error or unusable settings
 `,
+	"packages": packagesUsage + `
+Servers with "package" in mcp.json start from a package that is installed once
+into MCPORTAL_PACKAGES, at the exact version of the config and from the hashes
+in the lock file. MCPortal installs them by itself at start; these commands do
+it ahead of time (for an image build or a deployment), show the state and
+remove versions that no server uses any more.
+
+install: install the packages of the named servers (default: all) and check
+that each has an executable to start.
+prune: remove the install directories that no server of the config uses. Lock
+entries stay, so that a removed version can be installed again from the same
+hashes.
+
+flags:
+  --config FILE  config file (default: MCPORTAL_CONFIG or /config/mcp.json)
+  --dry-run      (prune) only list what would be removed
+
+exit codes:
+  0  done
+  1  an install failed, or the config is unusable
+  2  usage error or unknown server
+`,
+	"update": `usage: mcportal update [--config FILE] [--install] [server...]
+
+Ask the registries for the newest stable version of the packages of the named
+servers (default: all servers with "package") and show it next to the version
+in the config, with the line to change. The config is never changed.
+
+With --install the new versions are installed next to the current ones, so that
+switching (one edited line) needs no download and going back is the same edit:
+the old version stays until "mcportal packages prune".
+
+flags:
+  --config FILE  config file (default: MCPORTAL_CONFIG or /config/mcp.json)
+  --install      install the newer versions
+
+exit codes:
+  0  done (also when updates are available)
+  1  a lookup or an install failed, or the config is unusable
+  2  usage error or unknown server
+`,
 	"healthcheck": `usage: mcportal healthcheck
 
 Ask the running server on MCPORTAL_LISTEN for /livez. It is the health check

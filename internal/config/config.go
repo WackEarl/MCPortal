@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/events"
+	"github.com/WackEarl/mcportal/internal/packages"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
 
@@ -136,9 +137,12 @@ type Sandbox struct {
 // Server is one entry of mcpServers after validation and ${VAR}
 // substitution.
 type Server struct {
-	Name        string
-	Kind        Kind
-	Command     string
+	Name    string
+	Kind    Kind
+	Command string
+	// Package is the fixed package of a stdio server that is started from
+	// an installed package instead of Command. Command stays empty.
+	Package     *packages.Ref
 	Args        []string
 	Env         map[string]string
 	URL         string
@@ -196,6 +200,7 @@ var knownFields = map[string]bool{
 	"idleMinutes": true, "description": true, "wake": true,
 	"image": true, "network": true, "memory": true,
 	"user": true, "cpus": true,
+	"package": true, "bin": true, "python": true,
 }
 
 // sandboxFields are the fields that only make sense for type "docker". On
@@ -356,12 +361,14 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	}
 	var typ string
 	var sbImage, sbNetwork, sbMemory, sbUser string
+	var pkgSpec, pkgBin, pkgPython string
 	for _, step := range []error{
 		str("command", &s.Command), strs("args", &s.Args), strMap("env", &s.Env),
 		str("type", &typ), str("url", &s.URL), strMap("headers", &s.Headers),
 		strs("allowTools", &s.AllowTools), strs("denyTools", &s.DenyTools),
 		str("description", &s.Description),
 		str("image", &sbImage), str("network", &sbNetwork), str("memory", &sbMemory), str("user", &sbUser),
+		str("package", &pkgSpec), str("bin", &pkgBin), str("python", &pkgPython),
 	} {
 		if step != nil {
 			return fail("%v", step)
@@ -403,9 +410,9 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		if s.Command != "" {
 			return fail("both command and url are set")
 		}
-	case typ == "stdio" || (typ == "" && s.Command != ""):
+	case typ == "stdio" || (typ == "" && (s.Command != "" || pkgSpec != "")):
 		s.Kind = KindStdio
-		if s.Command == "" {
+		if s.Command == "" && pkgSpec == "" {
 			return fail("stdio server without command")
 		}
 	case typ == "":
@@ -414,6 +421,15 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		return fail("type %q is not supported", typ)
 	}
 
+	if s.Kind != KindStdio {
+		for _, k := range packageFields {
+			if _, ok := fields[k]; ok {
+				return fail("field %q is only for stdio servers started from a package", k)
+			}
+		}
+	} else if s.Package, err = parsePackage(fields, s.Command, pkgSpec, pkgBin, pkgPython); err != nil {
+		return fail("%v", err)
+	}
 	if err := s.substitute(lookup); err != nil {
 		return fail("%v", err)
 	}
@@ -430,7 +446,7 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 			}
 		}
 	}
-	if s.Kind == KindStdio {
+	if s.Kind == KindStdio && s.Package == nil {
 		warnings = append(warnings, unpinnedWarnings(name, s.Command, s.Args)...)
 	}
 	s.startHash = hashStart(s)
@@ -443,6 +459,48 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 var imageRef = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*@sha256:[0-9a-f]{64}$`)
 
 var memoryRe = regexp.MustCompile(`^([1-9][0-9]{0,5})([mMgG])$`)
+
+// packageFields are the fields of a server that is started from a package.
+var packageFields = []string{"package", "bin", "python"}
+
+var pythonRe = regexp.MustCompile(`^3\.[0-9]{1,2}(?:\.[0-9]{1,2})?$`)
+
+// parsePackage reads "package", "bin" and "python" of a stdio server. It
+// returns nil for a server that has a command.
+func parsePackage(fields map[string]json.RawMessage, command, spec, bin, python string) (*packages.Ref, error) {
+	if _, ok := fields["package"]; !ok {
+		for _, k := range []string{"bin", "python"} {
+			if _, ok := fields[k]; ok {
+				return nil, fmt.Errorf("field %q needs \"package\"", k)
+			}
+		}
+		return nil, nil
+	}
+	if command != "" {
+		return nil, errors.New("both command and package are set: the package's executable is the command")
+	}
+	sp, err := packages.ParseSpec(spec)
+	if err != nil {
+		return nil, fmt.Errorf("package: %w", err)
+	}
+	ref := &packages.Ref{Spec: sp}
+	if _, ok := fields["bin"]; ok {
+		if !packages.ValidBin(bin) {
+			return nil, errors.New("\"bin\" must be a file name of the package's executables, without a path")
+		}
+		ref.Bin = bin
+	}
+	if _, ok := fields["python"]; ok {
+		if sp.Ecosystem != packages.PyPI {
+			return nil, errors.New("\"python\" is only for pypi: packages")
+		}
+		if !pythonRe.MatchString(python) {
+			return nil, errors.New("\"python\" must be a version like \"3.12\" or \"3.13\"")
+		}
+		ref.Python = python
+	}
+	return ref, nil
+}
 
 func parseSandbox(fields map[string]json.RawMessage, image, network, memory, user string) (*Sandbox, error) {
 	if _, ok := fields["image"]; !ok || image == "" {
@@ -638,7 +696,9 @@ func hashStart(s *Server) string {
 		// Omitted without wake or sandbox, so existing hashes stay the same.
 		Wake    []string `json:",omitempty"`
 		Sandbox *Sandbox `json:",omitempty"`
-	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s), s.Sandbox})
+		// Omitted for servers with a command, for the same reason.
+		Package *packages.Ref `json:",omitempty"`
+	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s), s.Sandbox, s.Package})
 	h.Write(enc)
 	return hex.EncodeToString(h.Sum(nil))
 }

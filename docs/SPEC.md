@@ -39,6 +39,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/approk` | `Approver` interface, approk client, reconcile, callback receiver |
 | `internal/web` | `/login`, `/unlock`, callback and health handlers, `html/template` |
 | `internal/dockerctl` | client for the Docker socket proxy (container wake, sandbox) |
+| `internal/packages` | fixed packages of stdio servers: install once at an exact version from a lock file, find the executable (12.7) |
 | `internal/provision` | startup provisioning: the operator password and bot tokens from files (12.6) |
 | `internal/events` | signed webhook events: dispatcher, per-receiver queue, retries, signing (standard library only, 12.5) |
 | `internal/secretbox` | encryption of the TOTP secret etc. (code copied from approk) |
@@ -66,6 +67,7 @@ File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and 
 | `idleMinutes` | Idle sleep per stdio server; otherwise `MCPORTAL_IDLE_MINUTES`, default 60. |
 | `description` | Shown in `list_servers`. |
 | `wake` | Container wake for HTTP servers: `containers` (1–8 names), `readyTimeoutSeconds` (1–600, default 120), `idleMinutes` (see 12.1). Unknown fields or a stdio server → `config_error`. |
+| `package`, `bin`, `python` | stdio server started from a fixed, installed package instead of `command` (see 12.7). `package` is `npm:<name>@<version>` or `pypi:<name>==<version>`, always an exact version; `bin` names the executable when the package has several; `python` (`3.12`, `3.13`) the interpreter of a `pypi:` package. Exclusive with `command`; `args` and `env` apply as for any stdio server. |
 | `type: "docker"`, `image`, `args`, `env`, `network`, `memory`, `user`, `cpus` | Docker sandbox: stdio server in a locked-down container (see 12.2). |
 
 **Strict / fail-closed:** unknown fields inside `unlock` → the server is **not** served (`config_error`), so that a typo can never leave a server unlocked. Other unknown fields (`hub`, `oauth`, `keepAlive`, `subscriptions`, …): warning at load; for `oauth`/`type: sse`/`type: unix|tcp` additionally `config_error` for that one server (it is missing, the others run). Invalid JSON at top level: start aborts; on reload the old config stays active and `/health` shows the error.
@@ -76,13 +78,13 @@ In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `
 
 ### 3.3 Settings (env, with `_FILE` variant for secrets)
 
-`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy for container wake, 12.1) and `MCPORTAL_DOCKER_SANDBOX_URL` (separate socket proxy for the sandbox, 12.2), `MCPORTAL_LOG_LEVEL`. `MCPORTAL_OPERATOR_PASSWORD_FILE` (path of a file with the operator password, see 12.6). Password hash, TOTP and bot tokens are **not** in env but in SQLite; they are set via CLI, or created at start from files (12.6).
+`MCPORTAL_CONFIG`, `MCPORTAL_DATA` (SQLite, caches), `MCPORTAL_LISTEN` (default `:8080`), `MCPORTAL_PUBLIC_URL` (for links handed to bots), `MCPORTAL_IDLE_MINUTES`, `MCPORTAL_MAX_BODY_MB` (default 64, because binary files pass through as Base64), `MCPORTAL_TRUSTED_PROXIES` (CIDR; only from there `X-Forwarded-For` is trusted), `MCPORTAL_BOT_RATE`/`MCPORTAL_BOT_BURST`/`MCPORTAL_BOT_CONCURRENCY` (per-bot limits, defaults 50/s, 200, 64), `MCPORTAL_SECRET_KEY` (32 bytes, secretbox), `MCPORTAL_CHILD_UID/GID` (see 4.5), `MCPORTAL_APPROK_URL`, `MCPORTAL_APPROK_TOKEN`, `MCPORTAL_APPROK_CALLBACK_SECRET`, `MCPORTAL_APPROK_ACTION` (default `mcportal-unlock`), `MCPORTAL_DOCKER_URL` (socket proxy for container wake, 12.1) and `MCPORTAL_DOCKER_SANDBOX_URL` (separate socket proxy for the sandbox, 12.2), `MCPORTAL_LOG_LEVEL`. `MCPORTAL_OPERATOR_PASSWORD_FILE` (path of a file with the operator password, see 12.6). `MCPORTAL_PACKAGES` (directory of the installed packages, default `/packages`) and `MCPORTAL_PACKAGES_LOCK` (the lock file, default `lock.json` in that directory), both absolute paths (12.7). Password hash, TOTP and bot tokens are **not** in env but in SQLite; they are set via CLI, or created at start from files (12.6).
 
 ### 3.4 Hot reload
 
 Poll every 2 s on size/mtime/hash (no fsnotify; unreliable with Docker bind mounts of single files). The whole file is parsed and validated, then **compared per server**:
 - unchanged → untouched;
-- changed start parameters (`command`, `args`, `env`, `url`, `headers`, `image`) → the server is restarted (stdio: sleeps, next call starts with the new config; HTTP: reconnects);
+- changed start parameters (`command`, `package`, `bin`, `python`, `args`, `env`, `url`, `headers`, `image`) → the server is restarted (stdio: sleeps, next call starts with the new config; HTTP: reconnects);
 - `allowTools`, `denyTools`, `unlock`, `idleMinutes`, `description` take effect **immediately without restart** (including adding/removing `unlock`);
 - removed → stop; new → create.
 
@@ -96,7 +98,7 @@ Every change is logged with server name and field names (without values).
 `starting`, `up`, `down`, `sleeping`, `stopped` (internal/removed only) and `config_error`. These status words are part of the public behaviour, because bots and skills check them.
 
 ### 4.2 Behaviour
-- **stdio (on-demand):** no start at boot. The first call/wake starts the child (budget 120 s, covers `npx -y` cold starts), then an idle timer (`idleMinutes`, otherwise default 60). The timer is reset only by real calls, not by pings. When sleeping: wait up to 30 s for running calls, then abort; child gets SIGTERM to its process group, after 5 s SIGKILL.
+- **stdio (on-demand):** no start at boot. The first call/wake starts the child (budget 120 s, covers `npx -y` cold starts and, for a server with `package`, waiting for its install, 12.7), then an idle timer (`idleMinutes`, otherwise default 60). The timer is reset only by real calls, not by pings. When sleeping: wait up to 30 s for running calls, then abort; child gets SIGTERM to its process group, after 5 s SIGKILL.
 - **HTTP (always connected):** connected at boot, ping every 60 s (two failures → `down`).
 - **Crash of a stdio child:** state `down`, **no** background restart; the next call starts it (on-demand principle).
 - **Tool snapshot:** after every successful `tools/list`, stored in SQLite (key: server name + hash of the start parameters). `list_tools`/`toolCount` answer from the snapshot for sleeping servers and pre-warm them in the background (prewarm, `singleflight`). Without a snapshot `list_tools` wakes the server and blocks.
@@ -258,7 +260,7 @@ Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=S
 SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `clients`, `operator`, `sessions`, `unlock_requests`, `grants`, `approk_deliveries`, `tool_snapshots`, `audit`.
 
 ### 9.4 CLI (`mcportal …`)
-`serve`, `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
+`serve`, `packages install|list|prune`, `update [--install]` (fixed packages, 12.7), `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
 `/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
@@ -275,7 +277,7 @@ Multi-stage: Go builder (Go 1.27.x) → slim Debian base image (current stable v
 - Caches (`NPM_CONFIG_CACHE`, `UV_CACHE_DIR`, `HOME` of the children) on a persistent volume, so on-demand starts are fast and restarts reload nothing.
 - **Server-specific files and data directories** (e.g. local server scripts, prebuilt binaries, local Python wheels, data of file-system servers) come via volume or image layer and must sit at the **same absolute paths** that the config expects, otherwise the config cannot be reused unchanged.
 - Runs as root with privilege separation towards the children (4.5), optionally `cap_drop: ALL` except `SETUID`, `SETGID`, `KILL`; healthcheck `mcportal healthcheck`; multi-arch image `ghcr.io/wackearl/mcportal`, signed releases as with approk.
-- Unpinned packages remain possible, `validate` warns; pinning is up to ops. Offline/lockfile mode is v2.
+- Unpinned packages (`npx`, `uvx`) remain possible and `validate` warns about them. The alternative is `package` (12.7): installed once into `/packages` (a volume, root-owned, read-only for the servers) at an exact version from a lock file, started without `npx`, `uvx` or a shell.
 
 ### 10.2 Migration
 1. New hostname (e.g. `mcportal.example.com`; DNS/proxy by ops), **parallel operation** with the existing hub; the same `mcp.json` mounted read-only in both (note: stdio children then run separately per hub; watch exclusive resources).
@@ -445,12 +447,39 @@ Only the `_FILE` form exists: there is no variable that takes the value itself, 
 
 **Reuse:** the wiring is `cmd/mcportal/serve.go`; `internal/provision` imports `internal/auth` (password and token format) and `internal/store` (`InitPassword`, `EnsureClient`), and the config shape is `internal/config/provision.go`.
 
+### 12.7 Fixed packages (in v1)
+`npx -y pkg@1.2.3` and `uvx pkg==1.2.3` fetch at every start (the first one after a restart, or whenever the cache is gone), start a wrapper process in front of the server, and resolve the dependencies of the package anew each time: two starts can run different code, a start needs the network, and every server carries an `npm` or `uv` process on top of its own. A server with `package` is installed once and started directly.
+
+**Config.**
+```json
+"github": {"package": "npm:@modelcontextprotocol/server-github@2025.4.8", "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}},
+"fetch":  {"package": "pypi:mcp-server-fetch==2025.4.7", "python": "3.13", "args": ["--ignore-robots-txt"]},
+"files":  {"package": "npm:@scope/cli-tool@1.0.0", "bin": "tool-mcp"}
+```
+- `package` is `npm:<name>@<version>` or `pypi:<name>==<version>`. The version is exact: a range, a tag (`latest`), no version or build metadata is a `config_error`. No `command` next to it (`config_error`); `args` and `env` (with `${VAR}`, 3.2) work as for a stdio server and `args` follow the executable.
+- `bin` picks the executable when there are several. Without it: the one named like the package (for `@scope/name` the part after the slash), else the only one, else `config_error` at the first start that lists the choices. `python` is only for `pypi:` and is `3.x` or `3.x.y`; without it `UV_PYTHON` of MCPortal's environment, else `3.12`.
+- Changing `package`, `bin` or `python` restarts the server on reload (3.4). The tool snapshot is keyed by the start parameters like for any server.
+
+**Where.** `MCPORTAL_PACKAGES` (default `/packages`), one directory per package, version and, for PyPI, interpreter: `npm/<name>@<version>/` (`/` in a scoped name becomes `+`) with `node_modules`, `pypi/<name>==<version>-python<x.y>/` with a virtual environment. Servers with the same package (and interpreter) share one install; two versions of a package can be installed side by side. The directory is written by MCPortal and handed over to root after each install, with the write bits of group and others removed: a server can read and run it but cannot change the code that its next start runs (4.5). A file `.mcportal-installed` is written last; a directory without it is an interrupted install and is deleted and redone.
+
+**Installing.** At `serve` start, and after each reload, MCPortal installs the packages of all served servers one after the other in the background, so that the first call does not wait. A start that needs a package waits for its install, within the start budget (4.2); an install that takes longer carries on and the start fails with `server_down` and the cause "still being installed, try again in a moment". An install belongs to MCPortal, not to the caller: it ends at shutdown or after 10 minutes, not when a call gives up. A failed install is logged (the tail of the installer's output, never the environment) and tried again at the next start of a server that needs it. Only one install runs at a time, between the server and the command line as well (a lock file in the directory).
+- npm: `npm install` with a `package.json` that names the package, or `npm ci` when the lock has an entry. Install scripts of the package and its dependencies run, as with `npx`, but as the servers' UID, with the same restricted environment plus proxy and registry settings; no secret of MCPortal or of a server's `env` is in it.
+- PyPI: `uv venv --python <x.y>`, then the requirements are resolved for all platforms with every file hash (`uv pip compile --universal --generate-hashes`), or taken from the lock, and installed with `uv pip install --require-hashes --no-deps --compile-bytecode`. The interpreter must exist (`UV_PYTHON_DOWNLOADS=never`, so a start never depends on a download that would land in a directory that is gone after a restart): the image has 3.12 and 3.13 with their standard library compiled; another one fails with a message that says so. The bytecode of the package is compiled at install, so the first start does not.
+
+**Lock file.** `MCPORTAL_PACKAGES_LOCK`, JSON `{"version": 1, "packages": {<key>: {"resolved", "sha256"}}}` with the key `npm:<name>@<version>` or `pypi:<name>==<version>@python<x.y>`. `resolved` is the whole dependency tree as the installer pinned it: the `package-lock.json` (every dependency with its integrity hash) or the requirements with all file hashes; `sha256` is the hash of that text. The first install of a package resolves it and records the entry (trust on first use); every later install of it, on this or another host, installs exactly that tree and checks every hash (`npm ci`, `--require-hashes`), and refuses when the result differs from the entry. A lock file that was changed by hand or damaged is refused (`package lock`, naming the entry) rather than used. An install without a lock entry whose files are present (the lock file was lost) is recorded from those files instead of downloaded again. Put the lock file under version control or into the backup next to `mcp.json`; the install directories can always be rebuilt from it.
+
+**Commands.** `mcportal packages install [server...]` installs ahead of time (an image build, a deployment) and checks that the executable resolves; `packages list` shows the state per server; `packages prune [--dry-run]` removes install directories that no server of the config uses (lock entries stay, so that a removed version can be installed again from the same hashes). `mcportal update [--install] [server...]` asks the registries for the newest stable version and prints it next to the configured one together with the line to change; with `--install` it installs the new version next to the old one. MCPortal never edits `mcp.json`: to switch, change the line, and the reload restarts the server on files that are already there; to go back, change it back, because the old version stays installed until `prune`.
+
+**Doctor and validate.** `mcportal doctor` reports the packages directory (missing: info; writable for the servers or not readable for them: warning). `mcportal validate` reports an invalid `package`, `bin` or `python` as the error of the server.
+
+**Tests.** The spec parser (exact versions only), the config fields and their errors, the installer with fake `npm` and `uv` runners (install once, shared by concurrent callers, from the lock, a result that differs from the lock, a hand-edited lock, an interrupted install, a caller that gives up, cancellation), executable selection, the hand-over, the connector, and `serve` with a package server that is started from the installed files. The container test installs a PyPI and an npm package in the image and checks that the servers run as the servers' UID as the packages' own executables and that `/packages` is not writable for them.
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5) and startup provisioning (12.6).
-**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; offline/lockfile mode for `npx`/`uvx`; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
+**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5), startup provisioning (12.6) and fixed packages (12.7).
+**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
 
@@ -486,5 +515,5 @@ Approved on 2026-12-10 (all points accepted, following the recommendations):
 6. **Docker sandbox:** in v1 (design in 12.2).
 7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
 8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
-9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration.
+9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration. Superseded for those who want it by `package` (12.7): fixed versions, one lock file, no download at a start.
 10. **Repository:** approved and created. Logo/colour/typeface: chosen (portal gate, Poppins "MCP" in violet `#8250df`/`#a371f7`, "ortal" like approk's "appr"; see section 1).

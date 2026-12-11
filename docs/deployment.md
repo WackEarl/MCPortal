@@ -6,7 +6,7 @@ MCPortal runs as a container. The image `ghcr.io/wackearl/mcportal` contains the
 | --- | --- |
 | Node.js with npm and npx | current LTS (26) |
 | uv and uvx | current release |
-| CPython (managed by uv, in `/opt/uv-python`) | 3.12 (default for servers without `--python`) and 3.13 |
+| CPython (managed by uv, in `/opt/uv-python`, standard library compiled) | 3.12 (default for servers without `--python`) and 3.13 |
 | git (for `git+https` packages), CA certificates, tzdata | Debian 13 |
 | tini (PID 1) | Debian 13 |
 
@@ -29,6 +29,7 @@ services:
       - ./mcp.json:/config/mcp.json:ro
       - mcportal-data:/data     # database, private to MCPortal
       - mcportal-cache:/cache   # home and package caches of the stdio servers
+      - mcportal-packages:/packages   # installed fixed packages and their lock file
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL]
     security_opt:
@@ -37,6 +38,7 @@ services:
 volumes:
   mcportal-data:
   mcportal-cache:
+  mcportal-packages:
 
 secrets:
   mcportal_secret_key:
@@ -109,19 +111,56 @@ MCPortal itself runs as root inside the container, but only with `SETUID`, `SETG
 | --- | --- | --- |
 | `/config/mcp.json` | read-only mount | the configuration (hot reload) |
 | `/data` | root, 0700 | SQLite database: tokens, grants, requests, audit, password hash |
+| `/packages` | root, 0755 | installed [fixed packages](#fixed-packages) and the lock file: MCPortal writes it, the servers can read and run it but not change it |
 | `/cache` | 10001 | `HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR` and `XDG_CACHE_HOME` of the servers, so that restarts and on-demand starts do not download everything again |
 
 Without `DAC_OVERRIDE` even root can only read files that its mode allows: `mcp.json` must be owned by root (then 0600 is enough) or readable for others. Prefer the first. The values behind `${VAR}` come from MCPortal's environment, but the file still lists every server, its unlock rules and whatever you wrote into it directly, and MCPortal reloads it when it changes. The stdio servers are third-party code, so keep them away from it: **mode 0600, owned by root** (`chown root:root mcp.json && chmod 600 mcp.json` on the host, before you mount it). `serve` logs a warning at start, and `mcportal validate` and `mcportal doctor` report the same, when the file is readable by every user (for example mode 0444 or 0644), readable by the servers' UID or GID (`MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID`), or writable by them. The warning does not stop anything: MCPortal still starts.
 
-A named volume takes the owner and mode from the image. A bind mount does not: create the directories with `chown 10001:10001` for `/cache` and `chmod 700` for `/data` first. Data of file-system servers and other files the servers write must be writable for UID 10001.
+A named volume takes the owner and mode from the image. A bind mount does not: create the directories with `chown 10001:10001` for `/cache`, `chmod 700` for `/data` and `chmod 755` (owner root) for `/packages` first. Data of file-system servers and other files the servers write must be writable for UID 10001.
 
 The servers receive only a few variables of MCPortal's environment (`PATH`, `HOME`, locale and time zone, the cache and uv variables, CA certificate paths) plus their own `env` from `mcp.json`. Secrets that MCPortal itself uses (`MCPORTAL_*`, the values behind `${VAR}`) are never passed on.
 
 ## Server-specific files
 
-Local server scripts, prebuilt binaries, wheels or data directories come in as volumes (or an image layer on top of this image) and must sit at the **same absolute paths** that `mcp.json` uses. Packages started with `npx` or `uvx` should be pinned to a version; `mcportal validate` warns about unpinned ones.
+Local server scripts, prebuilt binaries, wheels or data directories come in as volumes (or an image layer on top of this image) and must sit at the **same absolute paths** that `mcp.json` uses. Packages started with `npx` or `uvx` should be pinned to a version; `mcportal validate` warns about unpinned ones. Better still, let MCPortal install them once with [fixed packages](#fixed-packages).
 
-A server that needs another Python version than 3.12 or 3.13 cannot download it at runtime (`/opt/uv-python` is read-only for the servers); build an image on top of this one with `uv python install`.
+A server that needs another Python version than 3.12 or 3.13 cannot download it at runtime (`/opt/uv-python` is read-only for the servers); build an image on top of this one with `uv python install`. The same holds for the `python` of a [fixed package](#fixed-packages): MCPortal never downloads an interpreter.
+
+## Fixed packages
+
+`npx -y pkg@1.2.3` and `uvx pkg==1.2.3` download at every start that finds no cache, run a wrapper process in front of the server and resolve the dependencies of the package again each time. A server with `package` is installed once and started directly:
+
+```json
+{
+  "mcpServers": {
+    "github": {"package": "npm:@modelcontextprotocol/server-github@2025.4.8", "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}},
+    "fetch": {"package": "pypi:mcp-server-fetch==2025.4.7", "python": "3.13", "args": ["--ignore-robots-txt"]},
+    "files": {"package": "npm:@scope/cli-tool@1.0.0", "bin": "tool-mcp"}
+  }
+}
+```
+
+- `package` is `npm:<name>@<version>` or `pypi:<name>==<version>` with an **exact** version. A range, `latest` or a missing version is an error of that server, and there is no `command` next to it. `args` and `env` (with `${VAR}`) work as for any stdio server; `args` follow the executable.
+- `bin` is needed only when the package has several executables and none is named like the package: the name from `bin` in its `package.json` (npm) or its console scripts (PyPI). The executable can be a script or a native binary. `python` (`3.12`, `3.13`) is the interpreter of a `pypi:` package; the default is `3.12`.
+- Servers with the same package share one install. A change of `package`, `bin` or `python` restarts the server on reload.
+
+**What happens.** At start, and after each reload, MCPortal installs the packages of all servers one after the other in the background (`installing package` and `package installed` in the log), so that the first call does not wait. A server that starts before its package is there waits for the install within the start budget of 120 s; if it takes longer, the call fails with `server_down`, the install carries on, and the next call finds it done. A failed install is logged with the installer's last output and tried again at the next start of the server. Installs run as the servers' UID (install scripts of a package are third-party code, as they are with `npx`), with the restricted environment of the servers plus `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` and the registry settings (`NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_EXTRA_INDEX_URL`); your servers' `env` and MCPortal's secrets are not in it. When an install is done, the directory is handed to root and its write bits are removed: a server can run its code but not change it. After that a start needs no network, no `npm` and no `uv`.
+
+**The lock file** (`lock.json` in `/packages`, or `MCPORTAL_PACKAGES_LOCK`) records, per package, the complete dependency tree as the installer resolved it: for npm the `package-lock.json` (every dependency with its integrity hash), for PyPI the requirements with the hashes of all files, resolved for all platforms, so the same entry works on amd64 and arm64. The first install of a package records it; every later install, on this or another host (a new volume, a rebuilt container), installs exactly that tree and checks every hash, and fails instead of installing something else when the registry serves different content for the same version. A lock file that was edited by hand or damaged is refused with the name of the entry. The first install is trust on first use: you trust what the registry serves at that moment, and from then on only that. Keep the lock file with your `mcp.json` (version control or backup); the install directories can be rebuilt from it at any time.
+
+**Commands** (in the container: `docker exec mcportal mcportal ...`):
+
+```sh
+mcportal packages install             # install everything the config needs, now (image build, deployment)
+mcportal packages list                # per server: package and state
+mcportal update                       # newest stable versions next to the configured ones, and the line to change
+mcportal update --install github      # install the newer version next to the old one
+mcportal packages prune --dry-run     # install directories that no server uses (without --dry-run: remove them)
+```
+
+**Updating and going back.** `mcportal update` never edits `mcp.json`. It prints, per package, `update  npm:x@1.2.3 -> 1.4.0` and the `"package": "npm:x@1.4.0"` line. With `--install` the new version is installed first (and recorded in the lock file), so switching is one edited line, the reload restarts the server on files that are already there, and nothing is downloaded at that moment. Going back is the same edit in the other direction: the old version stays installed until `mcportal packages prune`, and even after a prune it is installed again from the lock, with the same hashes.
+
+**Checks.** `mcportal doctor` reports the packages directory: it must be writable for MCPortal and readable but not writable for the servers' UID. `mcportal validate` reports an invalid `package`, `bin` or `python` as the error of the server.
 
 ## Container wake
 
@@ -277,7 +316,7 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 ## Checks
 
-- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the secret files of the [provisioning](#provisioning-from-files) (a missing or unusable file fails, a file that every user can read is a warning), the servers' directories (writable for the child UID), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
+- `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the secret files of the [provisioning](#provisioning-from-files) (a missing or unusable file fails, a file that every user can read is a warning), the servers' directories (writable for the child UID), the packages directory (readable, not writable for the servers), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` are open, like approk's.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 

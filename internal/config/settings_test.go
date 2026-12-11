@@ -169,3 +169,22 @@ func TestLoadSettingsOperatorFile(t *testing.T) {
 		t.Errorf("LoadSettings() = %q, %v, want the path unread (the file does not exist)", s.OperatorFile, err)
 	}
 }
+
+func TestLoadSettingsPackages(t *testing.T) {
+	s, err := LoadSettings(getenv(nil))
+	if err != nil || s.PackagesDir != "/packages" || s.PackagesLock != "" {
+		t.Errorf("LoadSettings() = %+v, %v; want /packages and no lock path", s, err)
+	}
+	s, err = LoadSettings(getenv(map[string]string{"MCPORTAL_PACKAGES": "/srv/pkgs", "MCPORTAL_PACKAGES_LOCK": "/config/packages.lock.json"}))
+	if err != nil || s.PackagesDir != "/srv/pkgs" || s.PackagesLock != "/config/packages.lock.json" {
+		t.Errorf("LoadSettings() = %+v, %v; want the values from env", s, err)
+	}
+	for _, m := range []map[string]string{
+		{"MCPORTAL_PACKAGES": "relative/dir"},
+		{"MCPORTAL_PACKAGES_LOCK": "lock.json"},
+	} {
+		if _, err := LoadSettings(getenv(m)); err == nil {
+			t.Errorf("LoadSettings(%v) error = nil, want an error for a relative path", m)
+		}
+	}
+}

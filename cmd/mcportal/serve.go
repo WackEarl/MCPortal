@@ -160,11 +160,14 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if docker.sandbox {
 		sandbox = dockerctl.New(settings.DockerSandboxURL, nil)
 	}
+	// Closed last: the installs of packages end with the process.
+	pkgs := newPackageManager(log, settings)
+	defer pkgs.Close()
 	sv := supervisor.New(supervisor.Options{
 		Containers: containers,
 		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
-			Sandbox: sandbox,
+			Sandbox: sandbox, Packages: pkgs,
 		})),
 		Store:       db,
 		Logger:      log,
@@ -177,6 +180,14 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	defer stopSupervisor()
 	supDone := make(chan error, 1)
 	go func() { supDone <- sv.Run(supCtx, cfg) }()
+	// Packages are installed ahead of the first call, so that it does not
+	// wait for them.
+	var installs sync.WaitGroup
+	defer func() { // stop first: an install waits for its context
+		stopSupervisor()
+		installs.Wait()
+	}()
+	installs.Go(func() { preinstall(supCtx, log, pkgs, cfg) })
 
 	us := unlock.New(unlock.Options{
 		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv),
@@ -264,6 +275,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			if _, err := sv.Reload(ctx, c); err != nil {
 				log.Warn("config reload interrupted", "error", err.Error())
 			}
+			installs.Go(func() { preinstall(supCtx, log, pkgs, c) })
 			hb.SetUnlockVisible(c.HasUnlock())
 		}, func(_ context.Context, err error) {
 			log.Error("config reload failed, keeping the previous config", "error", err.Error())

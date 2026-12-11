@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -62,6 +63,11 @@ type Settings struct {
 	// content here, without the permission check and the checks of the
 	// provisioning).
 	OperatorFile string
+	// PackagesDir (MCPORTAL_PACKAGES) is where the packages of servers with
+	// "package" are installed; PackagesLock (MCPORTAL_PACKAGES_LOCK) is the
+	// lock file, default lock.json inside PackagesDir.
+	PackagesDir  string
+	PackagesLock string
 }
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
@@ -149,6 +155,8 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.MetricsToken, "MCPORTAL_METRICS_TOKEN", "")
 	str(&s.MetricsListen, "MCPORTAL_METRICS_LISTEN", "")
 	s.OperatorFile = getenv("MCPORTAL_OPERATOR_PASSWORD_FILE")
+	str(&s.PackagesDir, "MCPORTAL_PACKAGES", "/packages")
+	str(&s.PackagesLock, "MCPORTAL_PACKAGES_LOCK", "")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
@@ -184,6 +192,12 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	}
 	if err := checkMetrics(s); err != nil {
 		return nil, err
+	}
+	if !filepath.IsAbs(s.PackagesDir) {
+		return nil, errors.New("MCPORTAL_PACKAGES must be an absolute path")
+	}
+	if s.PackagesLock != "" && !filepath.IsAbs(s.PackagesLock) {
+		return nil, errors.New("MCPORTAL_PACKAGES_LOCK must be an absolute path")
 	}
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)

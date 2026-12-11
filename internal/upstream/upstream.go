@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/packages"
 )
 
 // Errors returned by Session methods.
@@ -30,6 +32,9 @@ var (
 	// ErrNoSandbox: a docker server was started without a Docker socket
 	// proxy for the sandbox (MCPORTAL_DOCKER_SANDBOX_URL).
 	ErrNoSandbox = errors.New("the docker sandbox needs MCPORTAL_DOCKER_SANDBOX_URL")
+	// ErrNoPackages: a server with "package" was started without a package
+	// manager.
+	ErrNoPackages = errors.New("packages are not available")
 	// ErrProtocol: the upstream answered with a JSON-RPC error; the session
 	// is still usable.
 	ErrProtocol = errors.New("upstream protocol error")
@@ -38,6 +43,12 @@ var (
 // codeRejectedByTransport is the JSON-RPC code the SDK uses when the
 // transport could not deliver a request.
 const codeRejectedByTransport = -32005
+
+// PackageInstaller installs a package once and says how to start it.
+// *packages.Manager implements it.
+type PackageInstaller interface {
+	Ensure(ctx context.Context, ref packages.Ref) (packages.Entry, error)
+}
 
 // Options configure connections.
 type Options struct {
@@ -54,6 +65,10 @@ type Options struct {
 	// when MCPORTAL_DOCKER_SANDBOX_URL is not set: docker servers then fail
 	// with ErrNoSandbox.
 	Sandbox *dockerctl.Client
+	// Packages installs the packages of servers with "package" and says how
+	// to start them. Nil when there is none: such servers then fail with
+	// ErrNoPackages.
+	Packages PackageInstaller
 	// Grace is how long a stdio child may take to exit after its stdin was
 	// closed, and again after SIGTERM, before it is killed. Default 5 s.
 	Grace time.Duration
@@ -126,7 +141,13 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	switch srv.Kind {
 	case config.KindStdio:
 		var proc *process
-		proc, transport, err = startProcess(ctx, srv, c.opts)
+		run := srv
+		if srv.Package != nil {
+			if run, err = c.fromPackage(ctx, srv, handshake); err != nil {
+				return nil, err
+			}
+		}
+		proc, transport, err = startProcess(ctx, run, c.opts)
 		if err != nil {
 			return nil, err
 		}
@@ -172,6 +193,28 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		close(s.done)
 	}()
 	return s, nil
+}
+
+// fromPackage returns a copy of srv that runs the executable of its installed
+// package. Installing is bounded by the start budget; an install that takes
+// longer carries on in the background, so that the next start finds it done.
+func (c *Connector) fromPackage(ctx context.Context, srv *config.Server, budget time.Duration) (*config.Server, error) {
+	if c.opts.Packages == nil {
+		return nil, fmt.Errorf("start %s: %w", srv.Name, ErrNoPackages)
+	}
+	ictx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	entry, err := c.opts.Packages.Ensure(ictx, *srv.Package)
+	if err != nil {
+		if ictx.Err() != nil && ctx.Err() == nil {
+			return nil, fmt.Errorf("start %s: package %s is still being installed, try again in a moment: %w", srv.Name, srv.Package.Spec, context.DeadlineExceeded)
+		}
+		return nil, fmt.Errorf("start %s: %w", srv.Name, err)
+	}
+	run := *srv
+	run.Command = entry.Command
+	run.Args = append(slices.Clone(entry.Args), srv.Args...)
+	return &run, nil
 }
 
 // Done is closed when the session has ended (closed, connection lost or

@@ -1,0 +1,92 @@
+package packages
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Cmd is one command of an installer (npm or uv).
+type Cmd struct {
+	Dir   string
+	Name  string
+	Args  []string
+	Env   []string
+	Stdin string
+}
+
+// Runner runs the installer commands. It returns the tail of their output,
+// also on failure.
+type Runner interface {
+	Run(ctx context.Context, c Cmd) (output string, err error)
+}
+
+// outputLimit bounds the kept output of a command.
+const outputLimit = 8 << 10
+
+// execRunner runs commands in their own process group, under the children's
+// UID/GID when set: the installers run third-party code (install scripts), so
+// they get no more rights than the servers themselves.
+type execRunner struct {
+	uid, gid *uint32
+}
+
+func (r execRunner) Run(ctx context.Context, c Cmd) (string, error) {
+	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // G204: fixed installer commands; the arguments are validated package names and versions
+	cmd.Dir = c.Dir
+	cmd.Env = c.Env
+	if c.Stdin != "" {
+		cmd.Stdin = strings.NewReader(c.Stdin)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if r.uid != nil && r.gid != nil {
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: *r.uid, Gid: *r.gid, Groups: []uint32{}}
+	}
+	// On cancellation the whole group dies: npm starts shells and scripts.
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return err
+	}
+	cmd.WaitDelay = 5 * time.Second
+	tail := &tailBuffer{limit: outputLimit}
+	cmd.Stdout, cmd.Stderr = tail, tail
+	if err := cmd.Run(); err != nil {
+		return tail.String(), fmt.Errorf("%s: %w", c.Name, err)
+	}
+	return tail.String(), nil
+}
+
+// tailBuffer keeps the last limit bytes written to it.
+type tailBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   bytes.Buffer
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf.Write(p)
+	if over := t.buf.Len() - t.limit; over > 0 {
+		t.buf.Next(over)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.ToValidUTF8(strings.TrimSpace(t.buf.String()), "")
+}
