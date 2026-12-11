@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strconv"
+	"unicode/utf8"
 )
 
 // codeAlphabet has no characters that are easy to confuse (no I, O, 0, 1).
@@ -40,6 +43,121 @@ func ArgHash(args json.RawMessage) (string, error) {
 	return hash, err
 }
 
+// ErrAmbiguousArgs marks arguments that different JSON parsers read
+// differently: a repeated object key, invalid UTF-8 or an unpaired
+// surrogate escape. They are refused, so that what an operator approves is
+// what the server receives.
+var ErrAmbiguousArgs = errors.New("ambiguous arguments")
+
+// Canonical returns the canonical JSON of tool arguments (see ArgHash). It
+// is what MCPortal shows to the operator, hashes and forwards. Ambiguous
+// arguments (ErrAmbiguousArgs) and invalid JSON are errors. Empty and null
+// arguments give {}.
+func Canonical(args json.RawMessage) (json.RawMessage, error) {
+	canon, _, err := canonicalArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(canon), nil
+}
+
+// checkStrict rejects what json.Unmarshal would silently repair or resolve:
+// invalid UTF-8, lone surrogate escapes and repeated object keys (at any
+// depth). raw must already be known to be valid JSON.
+func checkStrict(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return fmt.Errorf("%w: invalid UTF-8", ErrAmbiguousArgs)
+	}
+	if err := checkSurrogates(raw); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return checkKeys(dec)
+}
+
+// checkSurrogates walks the strings of raw and checks that every \uD800-\uDBFF
+// escape is followed by a \uDC00-\uDFFF escape and that no low one stands
+// alone.
+func checkSurrogates(raw []byte) error {
+	hex4 := func(i int) (int, bool) {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		return int(n), err == nil
+	}
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case !inString:
+			inString = c == '"'
+		case c == '"':
+			inString = false
+		case c == '\\':
+			if i+1 < len(raw) && raw[i+1] == 'u' {
+				r, ok := hex4(i)
+				switch {
+				case !ok:
+					return fmt.Errorf("%w: bad \\u escape", ErrAmbiguousArgs)
+				case r >= 0xD800 && r <= 0xDBFF:
+					lo, ok := hex4(i + 6)
+					if !ok || lo < 0xDC00 || lo > 0xDFFF {
+						return fmt.Errorf("%w: unpaired surrogate escape", ErrAmbiguousArgs)
+					}
+					i += 6
+				case r >= 0xDC00 && r <= 0xDFFF:
+					return fmt.Errorf("%w: unpaired surrogate escape", ErrAmbiguousArgs)
+				}
+				i += 5
+				continue
+			}
+			i++ // the escaped character
+		}
+	}
+	return nil
+}
+
+// checkKeys consumes one JSON value from dec and fails on a repeated key.
+func checkKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{':
+		seen := map[string]struct{}{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			if _, dup := seen[key]; dup {
+				return fmt.Errorf("%w: repeated key", ErrAmbiguousArgs)
+			}
+			seen[key] = struct{}{}
+			if err := checkKeys(dec); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := checkKeys(dec); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil && !errors.Is(err, io.EOF) { // the closing delimiter
+		return err
+	}
+	return nil
+}
+
 // canonicalArgs returns the canonical JSON of args (sorted keys, numbers
 // unchanged, no HTML escaping; empty or null as {}) and its SHA-256.
 func canonicalArgs(args json.RawMessage) (canon, hash string, _ error) {
@@ -50,8 +168,13 @@ func canonicalArgs(args json.RawMessage) (canon, hash string, _ error) {
 		if err := dec.Decode(&v); err != nil {
 			return "", "", fmt.Errorf("arguments are not valid JSON: %w", err)
 		}
-		if dec.More() {
+		// More() is false before a stray closing bracket, so ask for the
+		// next token: only the end of the input is acceptable.
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return "", "", errors.New("arguments are not a single JSON value")
+		}
+		if err := checkStrict(trimmed); err != nil {
+			return "", "", err
 		}
 	}
 	var buf bytes.Buffer

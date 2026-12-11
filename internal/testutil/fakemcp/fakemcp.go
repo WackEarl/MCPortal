@@ -128,6 +128,11 @@ func NewServer() *mcp.Server {
 			}
 			return text(fmt.Sprintf("ALLOWED %d bytes", len(b))), nil, nil
 		})
+	// raw_args answers with the argument bytes exactly as they arrived.
+	s.AddTool(&mcp.Tool{Name: "raw_args", Description: "Raw arguments.", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return text(string(req.Params.Arguments)), nil
+		})
 	mcp.AddTool(s, &mcp.Tool{Name: "spawn", Description: "Start a grandchild."},
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			// The grandchild must outlive this call; it ends with its

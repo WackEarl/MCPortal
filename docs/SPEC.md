@@ -162,6 +162,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 ### 7.2 Grants and binding
 - **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers the locked tools of the server; fixed expiry, use does not extend it.
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
+- **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
 - The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
 - Denial → `deny_cooldown` of 2 min for the same bot+server combination.
 - All data in SQLite; grants survive restarts; **no in-memory cache**, the gate reads per call (local, indexed), so CLI changes take effect immediately.

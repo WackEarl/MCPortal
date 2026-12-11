@@ -38,6 +38,7 @@ type env struct {
 	sv     *supervisor.Supervisor
 	hub    *Hub
 	unlock *unlock.Service
+	store  *store.Store
 	url    string
 	client *mcp.ClientSession // bot "alpha"
 }
@@ -130,7 +131,7 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		t.Fatalf("connect to /hub: %v", err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return &env{t: t, sv: sv, hub: h, unlock: us, url: ts.URL, client: cs}
+	return &env{t: t, sv: sv, hub: h, unlock: us, store: st, url: ts.URL, client: cs}
 }
 
 func (e *env) call(name string, args map[string]any) *mcp.CallToolResult {
@@ -797,3 +798,67 @@ func TestOnCallLabels(t *testing.T) {
 		t.Errorf("list_servers produced events: %+v", got)
 	}
 }
+
+// The server must receive exactly the canonical bytes that the gate hashes
+// and the operator sees, and arguments that parsers read differently are
+// refused before anything reaches the server.
+func TestCallToolForwardsCanonicalArguments(t *testing.T) {
+	e := newEnv(t, nil)
+	res := e.call(ToolCallTool, map[string]any{
+		"server": "local", "tool": "raw_args",
+		"arguments": json.RawMessage(`{ "b": 1.50, "a": {"z": "x", "y": [1, 2]} }`),
+	})
+	if res.IsError {
+		t.Fatalf("call failed: %s", text(res))
+	}
+	if got, want := text(res), `{"a":{"y":[1,2],"z":"x"},"b":1.50}`; got != want {
+		t.Errorf("server received %s, want %s", got, want)
+	}
+}
+
+func TestCallToolRefusesAmbiguousArguments(t *testing.T) {
+	for name, raw := range map[string]string{
+		"repeated key":           `{"path":"/etc/shadow","path":"/tmp/x"}`,
+		"repeated nested key":    `{"a":{"k":1,"k":2}}`,
+		"repeated key in list":   `{"a":[{"k":1,"k":2}]}`,
+		"invalid UTF-8":          "{\"a\":\"\xff\"}",
+		"lone high surrogate":    `{"a":"\ud800"}`,
+		"lone low surrogate":     `{"a":"\udc00x"}`,
+		"high then non-low":      `{"a":"\ud800\u0041"}`,
+		"surrogate in a key":     `{"\ud800":1}`,
+		"repeated key by escape": `{"a":1,"\u0061":2}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, nil)
+			msg := e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "raw_args", "arguments": rawJSON(raw)}, CodeInvalidArguments)
+			if strings.Contains(msg, "shadow") || strings.Contains(msg, "/tmp/x") {
+				t.Errorf("the error repeats the arguments: %s", msg)
+			}
+		})
+	}
+}
+
+// Valid pairs, escapes and a literal U+FFFD are not ambiguous.
+func TestCallToolAcceptsEscapesAndSurrogatePairs(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, raw := range []string{`{"a":"\ud83d\ude00"}`, `{"a":"\\ud800"}`, `{"a":"\u00e9 \n \" \\"}`, "{\"a\":\"\uFFFD\"}"} {
+		if res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "raw_args", "arguments": rawJSON(raw)}); res.IsError {
+			t.Errorf("arguments %s refused: %s", raw, text(res))
+		}
+	}
+}
+
+// A repeated key must not slip past the gate of a locked tool either.
+func TestLockedCallRefusesAmbiguousArgumentsBeforeRequest(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail", "arguments": rawJSON(`{"to":"a","to":"b"}`)}, CodeInvalidArguments)
+	reqs, err := e.store.ListRequests(t.Context(), false)
+	if err != nil || len(reqs) != 0 {
+		t.Errorf("requests = %v, %v; want none", reqs, err)
+	}
+}
+
+// rawJSON passes raw bytes through the client unchanged.
+type rawJSON string
+
+func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
