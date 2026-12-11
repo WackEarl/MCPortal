@@ -1,0 +1,62 @@
+# Builds and pushes the sandbox probe image (contrib/sandbox-probe) for
+# linux/amd64 and linux/arm64. Run by hand; it is a test artifact and not part
+# of a release.
+name: Probe image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag, e.g. 1.0.0-rc2
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless signing
+    env:
+      REGISTRY_IMAGE: ghcr.io/wackearl/mcportal-probe
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: contrib/sandbox-probe/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.REGISTRY_IMAGE }}:${{ inputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Probe MCP server for testing the MCPortal Docker sandbox
+            org.opencontainers.image.licenses=MIT
+          provenance: false
+          sbom: false
+          no-cache: true
+      - name: Check the platforms
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          contrib/check-platforms.sh "${REGISTRY_IMAGE}@${DIGEST}"
+          echo "### ${REGISTRY_IMAGE}:${TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest: \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${REGISTRY_IMAGE}@${DIGEST}"
