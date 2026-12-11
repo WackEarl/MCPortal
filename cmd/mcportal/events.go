@@ -28,10 +28,16 @@ type portalEvents struct {
 	down map[string]bool // servers that went down and have not been up since
 
 	results atomic.Pointer[metrics.Counter]
+
+	// before holds the results reported before attach, which are counted
+	// once the counter exists. pendingMu orders them against attach.
+	pendingMu sync.Mutex
+	pending   map[[2]string]uint64
+	attached  bool
 }
 
 func newPortalEvents(ctx context.Context, log *slog.Logger, version string) *portalEvents {
-	p := &portalEvents{down: map[string]bool{}}
+	p := &portalEvents{down: map[string]bool{}, pending: map[[2]string]uint64{}}
 	p.d = events.New(context.WithoutCancel(ctx), events.Options{Logger: log, Version: version, OnResult: p.onResult})
 	return p
 }
@@ -46,16 +52,42 @@ func (p *portalEvents) close(ctx context.Context) {
 	p.d.Close(ctx)
 }
 
-// attach counts the deliveries in reg.
+// attach counts the deliveries in reg, including those that finished before:
+// the supervisor and the unlock service start before the metrics exist, so a
+// server can go down and its event be delivered before attach.
 func (p *portalEvents) attach(reg *metrics.Registry) {
-	p.results.Store(reg.NewCounter("mcportal_event_deliveries_total",
+	c := reg.NewCounter("mcportal_event_deliveries_total",
 		"Signed events by receiver name and final outcome (delivered, failed after all retries, or dropped).",
-		"receiver", "outcome"))
+		"receiver", "outcome")
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	for k, n := range p.pending {
+		for range n {
+			c.Inc(k[0], k[1])
+		}
+	}
+	p.pending = nil
+	p.attached = true
+	p.results.Store(c)
 }
 
 func (p *portalEvents) onResult(receiver, outcome string) {
 	if c := p.results.Load(); c != nil {
 		c.Inc(receiver, outcome)
+		return
+	}
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	// attach may have stored the counter while this call waited for the lock.
+	if c := p.results.Load(); c != nil {
+		c.Inc(receiver, outcome)
+		return
+	}
+	if !p.attached {
+		if p.pending == nil {
+			p.pending = map[[2]string]uint64{}
+		}
+		p.pending[[2]string{receiver, outcome}]++
 	}
 }
 

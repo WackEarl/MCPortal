@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Metrics: a gauge function that returns more than 1,000 samples writes 1,000 of them (the same ones on every scrape, ordered by label values) and counts the samples it leaves out in `metrics_series_dropped_total`, once per dropped sample and scrape, as the other metrics do.
+- Metrics: `mcportal_event_deliveries_total` also counts deliveries that finished before the metrics were created, for example the `server_down` event of an HTTP server that cannot be reached at start. They were lost because the supervisor and the unlock service start before the metrics counter exists.
+- CPU per server: `cpuPercent` is no longer missing from the answers of `wake_server` and `sleep_server`. These requests looked the server up first, and that lookup took a CPU sample, so the reading for the answer came less than half a second later and had no value. Lookups that only check a server or label a call no longer take CPU samples.
+- CPU per server: a status request for one server (`wake_server`, `sleep_server`) no longer makes the other servers forget their previous CPU sample, so their `cpuPercent` is not missing from the next `list_servers`, `/health` or scrape.
+
 ### Documentation
 
-- Internal design notes removed from the documentation: the logo design remarks in `docs/SPEC.md` and `assets/README.md`, the approval status and the list of decisions in `docs/SPEC.md`, the component size estimates and build order, and notes addressed to the implementer ("sketch; check the syntax before building", "details decided during implementation", "as with approk"). The specification now describes only the behaviour of MCPortal.
+- Internal design notes removed from the documentation: the logo design remarks in `docs/SPEC.md` and `assets/README.md`, the approval status and the list of decisions in `docs/SPEC.md`, the component size estimates and build order, and notes addressed to the implementer ("sketch; check the syntax before building", "details decided during implementation", "as with approk"), and the internal documentation rule (roles instead of names) in the repository line of `docs/SPEC.md`. The specification now describes only the behaviour of MCPortal.
 
 - Docker Compose example of MCPortal and approk together in [`examples/approk/`](examples/approk), with a walkthrough in [docs/approk.md](docs/approk.md#run-both-with-docker-compose): both services on one network, secrets as files, the unlock action and the optional signed callbacks. A test loads the example's `mcp.json` and environment with the project's loaders and checks that the action file matches the one in the documentation.
 - Mentions of approk that only compared MCPortal with it now describe MCPortal's own behaviour, for example the signature format of the signed events and the health probes.

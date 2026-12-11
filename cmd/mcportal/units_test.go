@@ -83,7 +83,7 @@ func TestReceiverNames(t *testing.T) {
 
 func TestPortalEventsCountResults(t *testing.T) {
 	p := &portalEvents{down: map[string]bool{}}
-	p.onResult("wake", "delivered") // before attach: must not panic
+	p.onResult("wake", "delivered") // before attach: counted once attached
 	m := newPortalMetrics("test", supervisor.New(supervisor.Options{}))
 	p.attach(m.reg)
 	p.onResult("wake", "delivered")
@@ -94,7 +94,7 @@ func TestPortalEventsCountResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`mcportal_event_deliveries_total{receiver="wake",outcome="delivered"} 2`,
+		`mcportal_event_deliveries_total{receiver="wake",outcome="delivered"} 3`,
 		`mcportal_event_deliveries_total{receiver="wake",outcome="failed"} 1`,
 	} {
 		if !strings.Contains(buf.String(), want) {

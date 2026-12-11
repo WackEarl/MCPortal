@@ -242,3 +242,28 @@ func TestHandler(t *testing.T) {
 		}
 	})
 }
+
+// A gauge function that returns more than MaxSeries samples writes only
+// MaxSeries of them, and the samples it leaves out are counted in
+// metrics_series_dropped_total, once per dropped sample and scrape, like a
+// dropped counter update.
+func TestGaugeFuncSeriesLimitIsCounted(t *testing.T) {
+	r := New()
+	r.NewGaugeFunc("app_g", "g", []string{"v"}, func() []Sample {
+		out := make([]Sample, MaxSeries+7)
+		for i := range out {
+			out[i] = Sample{Values: []string{strconv.Itoa(i)}, Value: 1}
+		}
+		return out
+	})
+	for scrape := 1; scrape <= 2; scrape++ {
+		got := render(t, r)
+		if n := strings.Count(got, "\napp_g{"); n != MaxSeries {
+			t.Errorf("scrape %d: gauge samples = %d, want %d", scrape, n, MaxSeries)
+		}
+		want := fmt.Sprintf("metrics_series_dropped_total %d\n", 7*scrape)
+		if !strings.Contains(got, want) {
+			t.Errorf("scrape %d: want %q, got:\n%s", scrape, want, got[strings.LastIndex(got, "metrics_series_dropped_total"):])
+		}
+	}
+}

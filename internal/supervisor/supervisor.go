@@ -391,16 +391,28 @@ func (sv *Supervisor) List() []Info {
 	return out
 }
 
-// Info returns one server.
+// Info returns one server, with its memory and CPU use if it runs. It is a
+// status request: it takes a CPU sample of every running server.
 func (sv *Supervisor) Info(name string) (Info, error) {
+	info, err := sv.Lookup(name)
+	if err != nil {
+		return info, err
+	}
+	one := []Info{info}
+	sv.addMemory(one)
+	return one[0], nil
+}
+
+// Lookup returns one server without its memory and CPU use. Unlike [Info] it
+// is no status request and takes no CPU sample, so a check that only needs
+// the configuration or the status does not shorten the interval of the next
+// CPU measurement.
+func (sv *Supervisor) Lookup(name string) (Info, error) {
 	s, err := sv.lookup(name)
 	if err != nil {
 		return Info{}, err
 	}
-	info := s.info()
-	one := []Info{info}
-	sv.addMemory(one)
-	return one[0], nil
+	return s.info(), nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -511,8 +523,16 @@ func readOnly(tools []*mcp.Tool, name string) bool {
 // from one read of /proc, and Since and LastError of every server.
 func (sv *Supervisor) addMemory(infos []Info) {
 	sv.mu.RLock()
-	groups := make([]int, 0, len(infos))
+	// The CPU meter compares with the previous sample of each server and
+	// forgets servers that are not in a reading, so every reading covers all
+	// running servers, even when only one is asked for.
+	groups := make([]int, 0, len(sv.servers))
 	pgids := make(map[string]int, len(infos))
+	for _, s := range sv.servers {
+		if pgid, _, _ := s.state(); pgid > 0 {
+			groups = append(groups, pgid)
+		}
+	}
 	for i, info := range infos {
 		s, ok := sv.servers[info.Name]
 		if !ok {
@@ -522,7 +542,6 @@ func (sv *Supervisor) addMemory(infos []Info) {
 		infos[i].Since, infos[i].LastError = since, lastErr
 		if pgid > 0 {
 			pgids[info.Name] = pgid
-			groups = append(groups, pgid)
 		}
 	}
 	sv.mu.RUnlock()

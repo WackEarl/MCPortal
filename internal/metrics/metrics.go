@@ -340,16 +340,19 @@ type Sample struct {
 
 // GaugeFunc is a gauge whose samples are produced at scrape time.
 type GaugeFunc struct {
+	reg     *Registry
 	n, help string
 	labels  []string
 	fn      func() []Sample
 }
 
 // NewGaugeFunc registers a gauge that calls fn on every scrape. fn must be
-// fast and safe for concurrent use. At most [MaxSeries] samples are written.
+// fast and safe for concurrent use. At most [MaxSeries] samples are written;
+// the samples beyond that are left out and counted in the registry's
+// metrics_series_dropped_total, once per dropped sample and scrape.
 func (r *Registry) NewGaugeFunc(name, help string, labels []string, fn func() []Sample) *GaugeFunc {
 	checkNames(name, labels)
-	g := &GaugeFunc{n: name, help: help, labels: labels, fn: fn}
+	g := &GaugeFunc{reg: r, n: name, help: help, labels: labels, fn: fn}
 	r.register(g)
 	return g
 }
@@ -358,15 +361,19 @@ func (g *GaugeFunc) name() string { return g.n }
 
 func (g *GaugeFunc) write(w io.Writer) {
 	header(w, g.n, g.help, "gauge")
-	samples := g.fn()
+	samples := slices.Clone(g.fn()) // fn may return a slice it keeps
+	// Samples whose labels do not fit the metric are a bug in fn; they are
+	// left out without counting, because nothing was dropped for the limit.
+	samples = slices.DeleteFunc(samples, func(s Sample) bool { return len(s.Values) != len(g.labels) })
+	slices.SortFunc(samples, func(a, b Sample) int { return slices.Compare(a.Values, b.Values) })
 	if len(samples) > MaxSeries {
+		// Sorted first, so that the same samples are kept on every scrape.
+		for range len(samples) - MaxSeries {
+			g.reg.overflow.Add(1)
+		}
 		samples = samples[:MaxSeries]
 	}
-	slices.SortFunc(samples, func(a, b Sample) int { return slices.Compare(a.Values, b.Values) })
 	for _, s := range samples {
-		if len(s.Values) != len(g.labels) {
-			continue // a bug in fn must not break the page
-		}
 		fmt.Fprintf(w, "%s%s %s\n", g.n, labelString(g.labels, s.Values), formatFloat(s.Value))
 	}
 }
