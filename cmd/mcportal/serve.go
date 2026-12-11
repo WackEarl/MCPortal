@@ -217,7 +217,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
-	mux.HandleFunc("GET /healthz", web.Livez) // deprecated alias of /livez, like approk
+	mux.HandleFunc("GET /healthz", web.Livez) // deprecated alias of /livez
 	mux.Handle("GET /readyz", web.Readyz(func(ctx context.Context) bool { return sv.Ready() && db.Ping(ctx) == nil }))
 	mux.Handle("GET /version", web.Version(version))
 	mux.Handle("GET /health", healthHandler(authn, sv, version))

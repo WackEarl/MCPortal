@@ -89,3 +89,94 @@ The request fails closed: the bot gets the code and the hint that the approval s
 ```sh
 MCPORTAL_APPROK_BIN=/path/to/approk go test -race -count=1 -run TestContractWithRealApprok -v ./internal/approk
 ```
+
+## Run both with Docker Compose
+
+A complete setup of MCPortal and approk side by side is in [`examples/approk/`](../examples/approk):
+
+| File | Content |
+|---|---|
+| [`docker-compose.yml`](../examples/approk/docker-compose.yml) | Both services on one network, their volumes, the secrets as files and the published ports |
+| [`mcp.json`](../examples/approk/mcp.json) | MCPortal's servers: `everything` (open) and `files` (locked until approved) |
+| [`approk.yaml`](../examples/approk/approk.yaml) | approk's server configuration with the `http` executor `mcportal` that calls `http://mcportal:8080/livez` |
+| [`actions/mcportal-unlock.yaml`](../examples/approk/actions/mcportal-unlock.yaml) | The unlock action from [Setup in approk](#setup-in-approk) |
+
+### 1. Prepare the files
+
+```sh
+git clone https://github.com/WackEarl/MCPortal.git
+cd MCPortal/examples/approk
+mkdir secrets
+(umask 077
+ openssl rand -hex 32 > secrets/mcportal_secret_key
+ openssl rand -hex 32 > secrets/approk_secret_key
+ printf '%s' 'choose a long admin password' > secrets/approk_bootstrap_password)
+: > secrets/approk_client_token     # filled in step 2, must exist before MCPortal starts
+
+# approk runs as the user 65532 and has to be able to read its files.
+sudo chown 65532:65532 secrets/approk_secret_key secrets/approk_bootstrap_password approk.yaml
+sudo chown -R 65532:65532 actions
+sudo chmod 400 secrets/approk_secret_key secrets/approk_bootstrap_password
+# MCPortal reads its files as root, but without DAC_OVERRIDE: root can only
+# read files it owns or that others may read.
+sudo chown root:root secrets/mcportal_secret_key secrets/approk_client_token mcp.json
+sudo chmod 400 secrets/mcportal_secret_key secrets/approk_client_token
+sudo chmod 600 mcp.json
+
+export MCPORTAL_VERSION=<VERSION>   # a tag from https://github.com/WackEarl/MCPortal/releases
+export APPROK_VERSION=<VERSION>     # a tag from https://github.com/WackEarl/approk/releases
+```
+
+Permissions: the secret files have mode `0400`, so no other user of the host and none of the stdio servers can read them. Without `sudo`, make the directories searchable and the files readable by everyone instead (`chmod 755 . secrets actions && chmod 644 secrets/* approk.yaml actions/* mcp.json`). That works, but every user of the host can read the secrets, so only do it on a machine that you alone use; MCPortal also warns about a config file or secret file that every user can read. The named volumes get their owner from the images.
+
+### 2. Start approk and create its API client
+
+MCPortal needs the token of approk's API client `mcportal` before it starts, and approk prints that token only when the client is created. So start approk first:
+
+```sh
+docker compose up -d approk
+docker compose exec approk approk validate
+docker compose exec approk approk client add mcportal --actions mcportal-unlock --cancel \
+  | sudo tee secrets/approk_client_token >/dev/null
+sudo chown root:root secrets/approk_client_token && sudo chmod 400 secrets/approk_client_token
+```
+
+`--cancel` lets MCPortal cancel the run when it ends a request itself (see [Setup in approk](#setup-in-approk)). `tee` keeps the token out of the terminal and the shell history.
+
+### 3. Start MCPortal and create a bot
+
+```sh
+docker compose up -d
+docker compose exec mcportal mcportal token create alpha   # prints the bot's token once
+docker compose exec -it mcportal mcportal passwd           # password for the password page /unlock
+docker compose exec mcportal mcportal doctor
+docker compose logs mcportal | grep approk                 # "approk binding on"
+```
+
+### 4. The flow
+
+Both web UIs are published on `127.0.0.1` only: MCPortal on <http://localhost:8080> (bots use `/hub`, the operator `/unlock`) and approk on <http://localhost:8081>. Between the containers, MCPortal reaches approk as `http://approk:8080` and approk reaches MCPortal as `http://mcportal:8080`. For real use, put a reverse proxy with HTTPS in front of both and set `MCPORTAL_PUBLIC_URL` and approk's `server.base_url` to the public addresses.
+
+1. The bot `alpha` calls a tool of the locked server `files`, for example `call_tool` with `{"server": "files", "tool": "list_directory", "arguments": {"path": "/files"}}`, or asks for a time window with `request_unlock`.
+2. MCPortal answers with `locked`, a 6-character `code`, the `requestId` and an `approvalUrl` in approk, and creates a run of `mcportal-unlock` in approk with the server, the minutes, the tool, the code and the bot. Tool arguments stay in MCPortal.
+3. The bot tells the operator the code. The operator opens the `approvalUrl` (or the list of open approvals in approk), signs in as `admin` with the password from `secrets/approk_bootstrap_password`, compares the code and approves.
+4. approk runs the action, whose only part is the harmless `GET /livez` on MCPortal. MCPortal reads the run back from approk (every 5 seconds, or at once when a callback arrives), checks that it belongs to its own request and grants the unlock (`unlock granted via=approk` in the log, `granted_via_approk` in `mcportal audit --bot alpha`).
+5. The bot repeats the same call and it goes through.
+
+The password page `/unlock` and `docker compose exec mcportal mcportal unlock grant <request-id>` keep working as well.
+
+### Optional: signed callbacks
+
+Without a callback URL, MCPortal learns about a decision by polling approk every 5 seconds. To be told at once, set the callback URL of the client and keep the signing secret that approk prints once:
+
+```sh
+docker compose exec approk approk client callback mcportal http://mcportal:8080/approk/callback \
+  | sudo tee secrets/approk_callback_secret >/dev/null
+sudo chown root:root secrets/approk_callback_secret && sudo chmod 400 secrets/approk_callback_secret
+```
+
+Then uncomment the three `approk_callback_secret` lines and the line `MCPORTAL_APPROK_CALLBACK_SECRET_FILE` in `docker-compose.yml` and restart MCPortal with `docker compose up -d mcportal`. The log then shows `approk callbacks enabled`. Polling stays on as a fallback. Callbacks need `APPROK_SECRET_KEY`, which the example sets.
+
+### Accounts from files
+
+Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They are not in MCPortal v1.0.0-rc5 and approk v1.0.0-rc8, the releases the example was checked with, but on the development branches after them; see the changelogs. The callback URL and its signing secret are set with `approk client callback` in any case.

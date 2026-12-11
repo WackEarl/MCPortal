@@ -1,0 +1,85 @@
+# MCPortal with approk: see docs/approk.md, "Run both with Docker Compose".
+#
+# approk runs as the non-root user 65532:65532, so the files it reads must be
+# readable by that user. MCPortal runs as root, but without DAC_OVERRIDE, so
+# the files it reads must be readable by root as well (owned by root, or
+# readable by others). See the permissions in docs/approk.md.
+name: mcportal-approk
+
+services:
+  mcportal:
+    image: ghcr.io/wackearl/mcportal:${MCPORTAL_VERSION:?set MCPORTAL_VERSION to a release tag from https://github.com/WackEarl/MCPortal/releases}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # bots (/hub) and the operator (/unlock); a reverse proxy with HTTPS goes in front
+    environment:
+      MCPORTAL_PUBLIC_URL: http://localhost:8080
+      MCPORTAL_SECRET_KEY_FILE: /run/secrets/mcportal_secret_key
+      # The approk binding: approk's address on the shared network and the
+      # token of approk's API client "mcportal" (created once, see docs/approk.md).
+      MCPORTAL_APPROK_URL: http://approk:8080
+      MCPORTAL_APPROK_TOKEN_FILE: /run/secrets/approk_client_token
+      # Optional, for signed callbacks from approk:
+      # MCPORTAL_APPROK_CALLBACK_SECRET_FILE: /run/secrets/approk_callback_secret
+    secrets:
+      - mcportal_secret_key
+      - approk_client_token
+      # - approk_callback_secret
+    volumes:
+      - ./mcp.json:/config/mcp.json:ro
+      - mcportal-data:/data
+      - mcportal-cache:/cache
+      - mcportal-packages:/packages
+    networks: [backend]
+    # MCPortal starts as root so that it can run the stdio servers under their
+    # own UID; it needs only these capabilities.
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+
+  approk:
+    image: ghcr.io/wackearl/approk:${APPROK_VERSION:?set APPROK_VERSION to a release tag from https://github.com/WackEarl/approk/releases}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8080"   # the approver's web UI; a reverse proxy with HTTPS goes in front
+    environment:
+      APPROK_SECRET_KEY_FILE: /run/secrets/approk_secret_key
+      APPROK_BOOTSTRAP_USER: admin
+      APPROK_BOOTSTRAP_PASSWORD_FILE: /run/secrets/approk_bootstrap_password
+    secrets:
+      - approk_secret_key
+      - approk_bootstrap_password
+    volumes:
+      - ./approk.yaml:/config/config.yaml:ro
+      - ./actions:/actions:ro            # the unlock action mcportal-unlock
+      - approk-data:/data
+      - approk-archive:/archive
+    networks: [backend]
+    # The image runs approk as the non-root user 65532:65532, which needs no
+    # capabilities.
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  backend:
+
+volumes:
+  mcportal-data:
+  mcportal-cache:
+  mcportal-packages:
+  approk-data:
+  approk-archive:
+
+secrets:
+  mcportal_secret_key:
+    file: ./secrets/mcportal_secret_key
+  approk_client_token:
+    file: ./secrets/approk_client_token
+  # approk_callback_secret:
+  #   file: ./secrets/approk_callback_secret
+  approk_secret_key:
+    file: ./secrets/approk_secret_key
+  approk_bootstrap_password:
+    file: ./secrets/approk_bootstrap_password

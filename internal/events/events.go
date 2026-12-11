@@ -9,8 +9,8 @@
 //     receiver can therefore never slow down a request or a supervisor.
 //   - Deliveries run on their own goroutines, with a timeout per attempt and a
 //     bounded number of retries with growing waits.
-//   - Every attempt is signed with the scheme approk uses for its callbacks:
-//     X-Mcportal-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>.
+//   - Every attempt is signed with HMAC-SHA256 over the timestamp and the
+//     body: X-Mcportal-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>.
 //   - Redirects are not followed, and receiver URLs and secrets never reach
 //     a log line or an error.
 //
@@ -413,8 +413,7 @@ func (d *Dispatcher) attempt(r Receiver, ev Event, body []byte) error {
 }
 
 // Sign returns the signature header value for body at t:
-// "t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>", the scheme of the
-// approk callbacks.
+// "t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>".
 func Sign(secret string, t time.Time, body []byte) string {
 	ts := strconv.FormatInt(t.Unix(), 10)
 	m := hmac.New(sha256.New, []byte(secret))
