@@ -79,7 +79,7 @@ flowchart LR
 Container images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry for every version tag. Final releases get the tags `1.2.3`, `1.2`, `1` and `latest`; pre-releases only their own tag, so pick the tag you want from the [releases](https://github.com/WackEarl/MCPortal/releases):
 
 ```sh
-docker pull ghcr.io/wackearl/mcportal:<VERSION>   # e.g. 1.0.0-rc1
+docker pull ghcr.io/wackearl/mcportal:<VERSION>   # e.g. 1.0.0-rc2
 ```
 
 Images, binaries and checksums are signed (keyless, with Sigstore) and come with an SBOM and a build provenance attestation; [docs/releasing.md](docs/releasing.md) shows how to verify them.
@@ -91,7 +91,7 @@ mkdir mcportal && cd mcportal
 curl -fsSLO https://raw.githubusercontent.com/WackEarl/MCPortal/main/examples/compose.yaml
 curl -fsSLO https://raw.githubusercontent.com/WackEarl/MCPortal/main/examples/mcp.json
 openssl rand -hex 32 > secret_key
-export MCPORTAL_VERSION=1.0.0-rc1   # a tag from the releases page
+export MCPORTAL_VERSION=1.0.0-rc2   # a tag from the releases page
 docker compose up -d
 ```
 

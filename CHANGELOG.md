@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc2] - 2026-12-11
+
+Second release candidate, with the fixes from the first review of rc1, signed events, per-bot server lists, the Docker sandbox, metrics and a much larger test suite (the approk contract test now runs against a real approk, fuzz tests, upgrades from every earlier database version, arm64 tests). Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 ### Security
 
 - Tool arguments are checked strictly and forwarded in their canonical form. Repeated object keys, invalid UTF-8 and unpaired surrogate escapes are refused (`invalid_arguments`), and trailing garbage such as `{} }` no longer passes. Before, the operator was shown and the hash was computed from a canonical form while the server received the raw bytes, so a server that resolves a repeated key differently ran something other than what was approved.
@@ -17,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `/livez` and `/health` (without a token) answer `{"status":"ok"}` as JSON instead of the text `ok`; the status code is unchanged.
+
+### Fixed
+
+- A callback delivery that arrives twice at the same time is read back from approk once; the concurrent copy gets `503` and approk retries it, instead of both racing to grant.
 
 ### Added
 
@@ -57,4 +65,5 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.0-rc2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc1
