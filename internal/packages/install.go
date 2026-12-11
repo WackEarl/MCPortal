@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,10 +16,26 @@ import (
 // (which run as that user) can write into it. Without a separate UID there is
 // nothing to do.
 func (m *Manager) chownChild(path string) error {
-	if m.uid == nil || m.gid == nil || os.Geteuid() != 0 {
+	if m.uid == nil || m.gid == nil {
 		return nil
 	}
-	return os.Lchown(path, int(*m.uid), int(*m.gid))
+	uid, gid, err := childIDs(*m.uid, *m.gid)
+	if err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	return os.Lchown(path, uid, gid)
+}
+
+// childIDs converts the configured IDs for the chown calls; an ID that does
+// not fit is refused instead of wrapping around.
+func childIDs(uid, gid uint32) (int, int, error) {
+	if uid > math.MaxInt32 || gid > math.MaxInt32 {
+		return 0, 0, fmt.Errorf("child uid/gid %d/%d out of range", uid, gid)
+	}
+	return int(uid), int(gid), nil
 }
 
 // writeOwned writes a file that the installer (running as the child user)

@@ -86,8 +86,9 @@ type flight struct {
 	err  error
 }
 
-// New returns a Manager. Nothing is created until the first install.
-func New(opts Options) *Manager {
+// New returns a Manager. Nothing is created until the first install. Running
+// installs end when ctx ends or Close is called.
+func New(ctx context.Context, opts Options) *Manager {
 	m := &Manager{
 		dir: opts.Dir, lockPath: opts.LockPath, log: opts.Logger, lookup: opts.Lookup,
 		uid: opts.ChildUID, gid: opts.ChildGID, defPython: opts.Python, run: opts.Runner, timeout: opts.Timeout,
@@ -111,7 +112,7 @@ func New(opts Options) *Manager {
 	if m.timeout <= 0 {
 		m.timeout = DefaultTimeout
 	}
-	m.base, m.cancel = context.WithCancel(context.Background())
+	m.base, m.cancel = context.WithCancel(ctx)
 	return m
 }
 

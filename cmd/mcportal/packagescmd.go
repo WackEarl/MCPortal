@@ -23,9 +23,9 @@ const packagesUsage = `usage:
 `
 
 // newPackageManager returns the manager of the settings' packages directory.
-func newPackageManager(log *slog.Logger, settings *config.Settings) *packages.Manager {
+func newPackageManager(ctx context.Context, log *slog.Logger, settings *config.Settings) *packages.Manager {
 	python, _ := os.LookupEnv("UV_PYTHON")
-	return packages.New(packages.Options{
+	return packages.New(ctx, packages.Options{
 		Dir: settings.PackagesDir, LockPath: settings.PackagesLock, Logger: log,
 		ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 		Python: python,
@@ -102,7 +102,7 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	m := newPackageManager(logging.New(stderr, slog.LevelInfo), settings)
+	m := newPackageManager(ctx, logging.New(stderr, slog.LevelInfo), settings)
 	defer m.Close()
 	switch sub {
 	case "list":
@@ -210,7 +210,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	m := newPackageManager(logging.New(stderr, slog.LevelInfo), settings)
+	m := newPackageManager(ctx, logging.New(stderr, slog.LevelInfo), settings)
 	defer m.Close()
 	code = 0
 	newer := 0

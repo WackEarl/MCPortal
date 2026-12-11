@@ -161,7 +161,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		sandbox = dockerctl.New(settings.DockerSandboxURL, nil)
 	}
 	// Closed last: the installs of packages end with the process.
-	pkgs := newPackageManager(log, settings)
+	pkgs := newPackageManager(ctx, log, settings)
 	defer pkgs.Close()
 	sv := supervisor.New(supervisor.Options{
 		Containers: containers,

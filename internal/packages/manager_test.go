@@ -3,6 +3,7 @@ package packages
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 func newTestManager(t *testing.T, f *fakeRunner) *Manager {
 	t.Helper()
-	m := New(Options{Dir: filepath.Join(t.TempDir(), "packages"), Runner: f, Timeout: 20 * time.Second})
+	m := New(t.Context(), Options{Dir: filepath.Join(t.TempDir(), "packages"), Runner: f, Timeout: 20 * time.Second})
 	t.Cleanup(m.Close)
 	return m
 }
@@ -140,7 +141,7 @@ func TestEnsureRejectsAHandEditedLock(t *testing.T) {
 	if err := os.RemoveAll(m.Dir(ref)); err != nil {
 		t.Fatal(err)
 	}
-	m2 := New(Options{Dir: m.dir, Runner: f})
+	m2 := New(t.Context(), Options{Dir: m.dir, Runner: f})
 	t.Cleanup(m2.Close)
 	if _, err := m2.Ensure(t.Context(), ref); !errors.Is(err, ErrLock) {
 		t.Errorf("Ensure with an edited lock error = %v, want ErrLock", err)
@@ -157,7 +158,7 @@ func TestEnsureAdoptsAnInstallWhoseLockEntryIsLost(t *testing.T) {
 	if err := os.Remove(m.lockPath); err != nil {
 		t.Fatal(err)
 	}
-	m2 := New(Options{Dir: m.dir, Runner: f})
+	m2 := New(t.Context(), Options{Dir: m.dir, Runner: f})
 	t.Cleanup(m2.Close)
 	if _, err := m2.Ensure(t.Context(), ref); err != nil {
 		t.Fatalf("Ensure without a lock file error = %v", err)
@@ -575,5 +576,29 @@ func TestExecRunnerReturnsOutputAndKillsTheGroup(t *testing.T) {
 	_, err = execRunner{}.Run(ctx, Cmd{Name: "sh", Args: []string{"-c", "sleep 30 & sleep 30"}})
 	if err == nil || time.Since(start) > 10*time.Second {
 		t.Errorf("Run with an expiring context = %v after %v, want a quick error", err, time.Since(start))
+	}
+}
+
+func TestChildIDsRefusesIDsThatDoNotFit(t *testing.T) {
+	tests := []struct {
+		name     string
+		uid, gid uint32
+		wantErr  bool
+	}{
+		{"typical", 10001, 10001, false},
+		{"largest that fits", math.MaxInt32, math.MaxInt32, false},
+		{"uid too large", math.MaxInt32 + 1, 1, true},
+		{"gid too large", 1, math.MaxUint32, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uid, gid, err := childIDs(tt.uid, tt.gid)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("childIDs(%d, %d) error = %v, wantErr %v", tt.uid, tt.gid, err, tt.wantErr)
+			}
+			if err == nil && (uid != int(tt.uid) || gid != int(tt.gid)) {
+				t.Errorf("childIDs(%d, %d) = %d, %d", tt.uid, tt.gid, uid, gid)
+			}
+		})
 	}
 }
