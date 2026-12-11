@@ -260,6 +260,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 - Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
 - Fixed packages: servers start from `npm:` and `pypi:` packages that are installed once at an exact version from a lock file (hash-checked), without `npx` or `uvx`
 - Container wake for HTTP servers behind a Docker socket proxy
+- Memory per server: `list_servers`, `wake_server`, `/health` (with a bot token) and `/metrics` show the resident memory of each running stdio server
 - Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
 - Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
 - [Signed events](docs/deployment.md#signed-events) (server down/up, unlock granted/expired/revoked) to your own receivers, HMAC-signed, filterable by event type, bot and server (for example to wake a bot when its unlock is approved), with retries and a queue that never blocks MCPortal

@@ -248,7 +248,7 @@ scrape_configs:
       - targets: ["mcportal:8080"]
 ```
 
-The metrics are `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`. They never contain tokens, bot names, arguments or results, and what a bot invents (server or tool names that do not exist) is counted as `unknown`.
+The metrics are `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}`, `mcportal_server_memory_bytes{server}` and `mcportal_build_info{version}`. `mcportal_server_memory_bytes` is the resident memory of the process tree of a running stdio server (Linux, read from `/proc` when the metrics are scraped); HTTP servers, docker servers and servers that are not running have no sample. The same value is `memoryBytes` in `list_servers`, in the answers of `wake_server` and in `GET /health` with a bot token. They never contain tokens, bot names, arguments or results, and what a bot invents (server or tool names that do not exist) is counted as `unknown`.
 
 ## Signed events
 

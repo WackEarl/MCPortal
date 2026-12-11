@@ -39,6 +39,7 @@ Module `github.com/WackEarl/mcportal`, one binary `mcportal` (subcommands in 9.4
 | `internal/approk` | `Approver` interface, approk client, reconcile, callback receiver |
 | `internal/web` | `/login`, `/unlock`, callback and health handlers, `html/template` |
 | `internal/dockerctl` | client for the Docker socket proxy (container wake, sandbox) |
+| `internal/procmem` | resident memory of a process tree from `/proc` (12.8) |
 | `internal/packages` | fixed packages of stdio servers: install once at an exact version from a lock file, find the executable (12.7) |
 | `internal/provision` | startup provisioning: the operator password and bot tokens from files (12.6) |
 | `internal/events` | signed webhook events: dispatcher, per-receiver queue, retries, signing (standard library only, 12.5) |
@@ -127,12 +128,12 @@ Streamable HTTP via the go-sdk, **stateless** (every request authenticated on it
 ### 5.1 Tools
 | Tool | Arguments | Answer / behaviour |
 |---|---|---|
-| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`; for locks additionally `locked`, `lockedTools`, `unlockedUntil` (for the calling bot). Never wakes anything. |
+| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8); for locks additionally `locked`, `lockedTools`, `unlockedUntil` (for the calling bot). Never wakes anything. |
 | `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`. Filters applied. |
 | `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations. |
 | `call_tool` | `server`, `tool`, `arguments?` | Gate → filter → wake if needed → call. Upstream result unchanged (content, `structuredContent`, `_meta`, `isError`). |
-| `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. |
-| `sleep_server` | `server` | Stops immediately; restarted on the next call. |
+| `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. The answer has `server`, `status` and, for a running stdio server, `memoryBytes` (12.8). |
+| `sleep_server` | `server` | Stops immediately; restarted on the next call. The answer has `server` and `status`. |
 | `request_unlock` | `server`, `minutes?`, `tool?` | see 7. Visible only if at least one server has `unlock`. |
 | `lock_server` | `server` | Ends the bot's own grants for the server; can never unlock anything. |
 
@@ -263,7 +264,7 @@ SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `client
 `serve`, `packages install|list|prune`, `update [--install]` (fixed packages, 12.7), `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
-`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
+`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, `memoryBytes` of running stdio servers (12.8), version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
 
 ---
 
@@ -371,6 +372,7 @@ The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` st
 | `mcportal_tool_calls_total` | counter | `server`, `tool`, `outcome` |
 | `mcportal_tool_call_duration_seconds` | histogram | `server` |
 | `mcportal_server_status` | gauge (1 for the current status) | `server`, `status` |
+| `mcportal_server_memory_bytes` | gauge (resident memory of the process tree of a running stdio server; absent otherwise, 12.8) | `server` |
 | `mcportal_build_info` | gauge (always 1) | `version` |
 | `metrics_series_dropped_total` | counter | none |
 
@@ -474,11 +476,21 @@ Only the `_FILE` form exists: there is no variable that takes the value itself, 
 
 **Tests.** The spec parser (exact versions only), the config fields and their errors, the installer with fake `npm` and `uv` runners (install once, shared by concurrent callers, from the lock, a result that differs from the lock, a hand-edited lock, an interrupted install, a caller that gives up, cancellation), executable selection, the hand-over, the connector, and `serve` with a package server that is started from the installed files. The container test installs a PyPI and an npm package in the image and checks that the servers run as the servers' UID as the packages' own executables and that `/packages` is not writable for them.
 
+
+### 12.8 Memory per server (in v1)
+The status shows how much memory a running stdio server uses, so that the effect of fixed packages (12.7) and of servers that stay awake can be seen without logging in to the host.
+
+- **What.** `memoryBytes`: the resident set size (RSS) of the server's process and of all its descendants, in bytes. Descendants are found through the parent links in `/proc/<pid>/stat` and through the process group that the child was started in (it is its own group leader), so that a process whose parent exited and that was reparented is still counted while it stays in the group. Shared pages are counted for every process that maps them, as with `ps`.
+- **When it is there.** Only for a stdio server that is running (`up`, or `starting` once the child exists), and only on Linux with a readable `/proc`. HTTP servers, docker servers (they run in another container), sleeping, stopped and failed servers, and platforms without `/proc` have no value: the field is absent, never `0` and never an error.
+- **Where.** `list_servers` (per server), the answers of `wake_server` and `sleep_server`, `GET /health` with a bot token (per server; without a token `/health` stays `{"status":"ok"}`), and `/metrics` as `mcportal_server_memory_bytes{server}`. The web UI shows no server status and gets nothing new.
+- **Cost.** Nothing is polled or cached: `/proc` is read only when one of these is asked for, one directory listing plus two small files per process, and the result is dropped afterwards.
+- **Tests.** The tree sum on a made-up `/proc` (children, grandchildren, reparented members of the group, a descendant in its own group, unrelated processes, names with spaces and parentheses), a real process, the supervisor with a real stdio child (memory while it runs, none while it sleeps, none for HTTP), `list_servers`, `wake_server` and `sleep_server`, and `/health` and `/metrics` through `serve`.
+
 ---
 
 ## 13. v1 scope versus v2
 
-**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5), startup provisioning (12.6) and fixed packages (12.7).
+**v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5), startup provisioning (12.6), fixed packages (12.7) and the memory per server (12.8).
 **v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
 
 ---
