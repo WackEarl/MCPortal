@@ -93,6 +93,9 @@ type apConfig struct {
 	Script string
 	// Other adds a second action, "other-action", with the same parameters.
 	Other bool
+	// Addr is the address to try first (default: a free one); only the test
+	// of the address collision sets it.
+	Addr string
 }
 
 func (c apConfig) config(addr, dir, target string) string {
@@ -158,7 +161,10 @@ func startApprok(t *testing.T, bin, targetURL string, opts ...apConfig) *approkP
 			t.Fatal(err)
 		}
 	}
-	addr := freeAddr(t)
+	addr := c.Addr
+	if addr == "" {
+		addr = freeAddr(t)
+	}
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	p := &approkProcess{t: t, bin: bin, dir: dir, addr: addr, target: targetURL, config: filepath.Join(dir, "config.yaml"), base: "http://" + addr, log: &bytes.Buffer{},
@@ -183,7 +189,7 @@ func startApprok(t *testing.T, bin, targetURL string, opts ...apConfig) *approkP
 			p.mu.Unlock()
 		}
 	})
-	p.launch()
+	p.launchOnFreeAddr(c)
 	return p
 }
 
@@ -195,34 +201,107 @@ func (p *approkProcess) configure(c apConfig) {
 	}
 }
 
+// errAddrInUse means another process (usually another parallel test) took
+// the address between freeAddr and approk's bind.
+var errAddrInUse = errors.New("approk: address already in use")
+
 // launch starts approk and waits until it is ready.
 func (p *approkProcess) launch() {
 	p.t.Helper()
+	if err := p.tryLaunch(); err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
+	}
+}
+
+// launchOnFreeAddr is launch for a fresh approk: it picks another address
+// and tries again when the one it got was taken in the meantime (an address
+// cannot be handed over to the child process, so picking and binding are two
+// steps and parallel tests can collide in between).
+func (p *approkProcess) launchOnFreeAddr(c apConfig) {
+	p.t.Helper()
+	var err error
+	for range 8 {
+		if err = p.tryLaunch(); !errors.Is(err, errAddrInUse) {
+			break
+		}
+		p.stop()
+		p.mu.Lock()
+		p.log.Reset()
+		p.mu.Unlock()
+		p.addr = freeAddr(p.t)
+		p.base = "http://" + p.addr
+		p.configure(c)
+	}
+	if err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
+	}
+}
+
+// startupGrace is how long approk has to stay up after it logged that it
+// listens before a successful /readyz is believed: when the address was
+// taken, approk logs, fails to bind and exits right after, and the answer
+// came from whoever owns the address.
+const startupGrace = 400 * time.Millisecond
+
+func (p *approkProcess) tryLaunch() error {
 	cmd := exec.Command(p.bin, "-config", p.config, "serve")
 	cmd.Env = append(slices.Clone(p.env), "APPROK_BOOTSTRAP_USER=admin", "APPROK_BOOTSTRAP_PASSWORD="+contractPassword)
 	lw := &lockedWriter{mu: &p.mu, b: p.log}
 	cmd.Stdout, cmd.Stderr = lw, lw
 	if err := cmd.Start(); err != nil {
-		p.t.Fatal(err)
+		return err
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	p.mu.Lock()
 	p.cmd, p.done = cmd, done
 	p.mu.Unlock()
+	logged := func(s string) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return strings.Contains(p.log.String(), s)
+	}
+	exited := func() error {
+		select {
+		case <-done:
+			if logged("address already in use") {
+				return errAddrInUse
+			}
+			return errors.New("approk exited while starting")
+		default:
+			return nil
+		}
+	}
 	deadline := time.Now().Add(20 * time.Second)
+	var listening time.Time
+	var lastErr error
 	for {
-		resp, err := http.Get(p.base + "/readyz")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
+		if err := exited(); err != nil {
+			return err
+		}
+		if listening.IsZero() && logged("approk listening") {
+			listening = time.Now()
+		}
+		if !listening.IsZero() && time.Since(listening) >= startupGrace {
+			resp, err := http.Get(p.base + "/readyz")
+			lastErr = err
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					// Still up after the grace: the address is ours.
+					return exited()
+				}
 			}
 		}
 		if time.Now().After(deadline) {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			p.t.Fatalf("approk did not get ready: %v\n%s", err, p.log.String())
+			if lastErr == nil {
+				lastErr = errors.New("not ready")
+			}
+			return lastErr
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
