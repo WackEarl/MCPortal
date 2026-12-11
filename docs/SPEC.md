@@ -1,8 +1,5 @@
 # MCPortal – Specification v1
 
-Status: approved on 2026-12-10 (see section 15).
-This is the English repo version of the specification. It is written neutrally as MCPortal's own design.
-
 ---
 
 ## 1. Goal and scope
@@ -10,12 +7,12 @@ This is the English repo version of the specification. It is written neutrally a
 **What MCPortal is:** An MCP gateway written in Go. One binary bundles many MCP servers (stdio and HTTP) behind **one** endpoint `/hub`, with meta-tools, on-demand start/sleep, tool filters and locked servers (unlock). It works together with **approk**, which then handles unlock approvals, but MCPortal also works **standalone** (its own password page, admin CLI).
 
 **Design principles:**
-- The meaning of the meta-tools is stable; wording and format are chosen for clarity. The design follows Go idioms.
+- The meaning of the meta-tools is stable; wording and format are chosen for clarity.
 - **Config:** MCPortal reads a Claude-style `mcp.json` (`mcpServers`). Features that are not supported do not work, but say so clearly.
 - **Authentication:** fixed Bearer token **per bot**, no OAuth server.
 - **Unlock approvals through approk without changes to approk** (generic action `mcportal-unlock`).
 - **Latest stable versions:** Go 1.27.5, MCP go-sdk v1.9.1, `modernc.org/sqlite`, golangci-lint 2.16.0, current base images and Actions.
-- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), cross-linked with approk. Logo, colour and typeface are chosen: a portal gate in front of the wordmark "MCPortal", with "MCP" highlighted in geometric Poppins and "ortal" styled like "appr" in the approk logo. The gate and "MCP" use violet, `#8250df` on light backgrounds and `#a371f7` on dark backgrounds; "ortal" uses the approk greys (`#565658` light, `#e6e6e6` dark). The square icon is the portal gate in `#8957e5`, which reaches at least 3:1 on light and dark backgrounds. The assets (logo, icon, favicons, README banner and social preview, with light and dark versions) are in `assets/`.
+- **Repository:** `WackEarl/MCPortal`, MIT license, documentation without bot or person names (roles instead of names), cross-linked with approk. The logo, icon, favicons, README banner and social preview (light and dark versions) are in `assets/`.
 
 **Non-goals for v1:** OAuth server for clients, upstream OAuth, elicitation/subscriptions, per-server endpoints `/<name>/mcp`, `--stdio` mode, `type: sse`, container wake or sandbox for multi-stage container chains (see 12 and 13).
 
@@ -117,7 +114,7 @@ Every change is logged with server name and field names (without values).
 See 12 (v1 extensions).
 
 ### 4.5 Trust boundary of the children
-stdio children are third-party code with access to shell, mail or DNS. If a child runs under the same UID as MCPortal, it can read and write the SQLite file (grants!) and keys, i.e. **set grants itself**. To keep it away from `/proc/<ppid>/environ` (where the secrets of `${VAR}` substitution live), MCPortal makes itself non-dumpable (`PR_SET_DUMPABLE 0`) before it starts the first child, so that `/proc/<pid>/environ` and `/proc/<pid>/mem` are no longer readable for the same UID; if that fails, the child is not started. This does not replace the UID separation, because the files stay readable. Therefore MCPortal starts children via `SysProcAttr.Credential` under a **different, unprivileged UID/GID** (`MCPORTAL_CHILD_UID/GID`); the data directory is `0700` and owned by MCPortal. If the setting is missing, `mcportal doctor` and the start log warn loudly, whether MCPortal runs as root or not. Landlock remains optional hardening (some kernels do not provide it; `doctor` shows what is enforced). File permissions of the data volumes for the child UID are checked by ops (15.3).
+stdio children are third-party code with access to shell, mail or DNS. If a child runs under the same UID as MCPortal, it can read and write the SQLite file (grants!) and keys, i.e. **set grants itself**. To keep it away from `/proc/<ppid>/environ` (where the secrets of `${VAR}` substitution live), MCPortal makes itself non-dumpable (`PR_SET_DUMPABLE 0`) before it starts the first child, so that `/proc/<pid>/environ` and `/proc/<pid>/mem` are no longer readable for the same UID; if that fails, the child is not started. This does not replace the UID separation, because the files stay readable. Therefore MCPortal starts children via `SysProcAttr.Credential` under a **different, unprivileged UID/GID** (`MCPORTAL_CHILD_UID/GID`); the data directory is `0700` and owned by MCPortal. If the setting is missing, `mcportal doctor` and the start log warn loudly, whether MCPortal runs as root or not. Landlock remains optional hardening (some kernels do not provide it; `doctor` shows what is enforced).
 
 ---
 
@@ -151,7 +148,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 - **Protection:** failed attempts max. 10 per 15 min per IP → 429, log line `authentication failure from <ip>` (for fail2ban); IP from `X-Forwarded-For` only for `MCPORTAL_TRUSTED_PROXIES`. Per-client rate and concurrency limits (configurable, generous defaults), body limit `MCPORTAL_MAX_BODY_MB`, `ReadHeaderTimeout` 10 s, no overall write timeout on `/hub`.
 - **Operator** (web/CLI only, not `/hub`): password with Argon2id, optional TOTP (RFC 6238, ±1 step, reuse of a step forbidden), details in 9.
 - **Without** a password set, `/login` and `/unlock` are disabled (the start log says so); `/hub` still works.
-- No OAuth, no DCR. If a client without fixed header is needed later → v2.
+- No OAuth, no DCR.
 
 ---
 
@@ -186,7 +183,7 @@ MCPortal is an **ordinary API client** of approk; approk stays unchanged. Everyt
 ### 8.1 Setup (config only on the approk side)
 - API client `mcportal` permitted **only** for the action `mcportal-unlock`, for reading its own runs and (right `cancel`) for cancelling them. When MCPortal ends a request itself (expiry, a decision on the password page or CLI, bot token revoked), it cancels the approk run, so that a late approval cannot show `succeeded` without an unlock. This is best effort: a durable flag per request (`approk_cancel_done`, set when approk answered or MCPortal gave up after an hour) makes the sweeper retry; a missing right is logged once and not retried; `404`/`409` mean there is nothing left to cancel. Runs that approk decided are never cancelled.
 - Callback URL on the client: `https://<mcportal-host>/approk/callback` (or http on the LAN); approk generates the signing secret once → `MCPORTAL_APPROK_CALLBACK_SECRET`.
-- Fixed action (sketch; check the syntax against approk 1.0 before building):
+- Fixed action:
 ```yaml
 id: mcportal-unlock
 title: "MCPortal: unlock server"
@@ -202,7 +199,7 @@ parts:
   - {id: confirm, title: "Confirm unlock", purpose: "Harmless read-only access to MCPortal; MCPortal grants access itself after checking the run",
      category: safe, executor: mcportal, language: http, code: "call health"}
 ```
-`server` is a pattern, not an enum: new locked servers need no approk change. approk sees **server, tool, duration, code and bot name** (15.2); **arguments never leave MCPortal**.
+`server` is a pattern, not an enum: new locked servers need no approk change. approk sees **server, tool, duration, code and bot name**; **arguments never leave MCPortal**.
 
 ### 8.2 Flow
 - `POST /api/v1/actions/mcportal-unlock/runs` with `params` and a short `reason` (the text "MCPortal unlock request" plus a short request ID, no arguments) → `run_id`, `approval_url`. `run_id` is stored on the request (`approk_run_id`, unique).
@@ -214,9 +211,9 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 1. **Signature:** timestamp `t` at most 5 min old and at most 1 min in the future; HMAC-SHA256 in constant time (`hmac.Equal`); body ≤ 64 KiB (limited before reading); method POST. Failure → 401, without a reason in the body.
 2. **Replay:** `X-Approk-Delivery` is stored in `approk_deliveries` (kept 24 h, indexed); known ID → 200 without effect.
 3. **Mapping:** `run_id` must belong to one of MCPortal's own requests in state `pending`; unknown → 200, ignored (no retry storms; approk retries only on 5xx/408/429).
-4. **Query back:** `GET /api/v1/runs/{id}` with MCPortal's own token. Grant **only** if action = `mcportal-unlock`, state = `succeeded`, the run's parameters match the request (server, minutes, tool, code, bot; if the run does not expose `params`, see 15.4) and the run started after the request. `denied`/`expired`/`stale`/`cancelled` end the request (denial with cooldown).
+4. **Query back:** `GET /api/v1/runs/{id}` with MCPortal's own token. Grant **only** if action = `mcportal-unlock`, state = `succeeded`, the run's parameters match the request (server, minutes, tool, code, bot) and the run started after the request. `denied`/`expired`/`stale`/`cancelled` end the request (denial with cooldown).
 5. **Exactly once:** state change `pending → granted` is atomic; a second callback or poll for the same `run_id` changes nothing. Duration and binding come **from MCPortal's own request**, never from the callback.
-6. **Details decided during implementation:** the delivery ID is taken from the signed body (`delivery_id`), the header must agree; a failed query back answers `503` and records no delivery, so approk retries; a run counts as "started after the request" if its `created_at` is at most 1 minute (clock tolerance) before the request; only `denied` starts the cooldown, other final states end the request without one; a single-call grant is valid 10 minutes; `request_unlock` without `minutes` asks for 60 minutes (capped to `maxMinutes`); `request_unlock` with `minutes: 0` is refused, single-call requests come from the locked call itself.
+6. **Details:** the delivery ID is taken from the signed body (`delivery_id`), the header must agree; a failed query back answers `503` and records no delivery, so approk retries; a run counts as "started after the request" if its `created_at` is at most 1 minute (clock tolerance) before the request; only `denied` starts the cooldown, other final states end the request without one; a single-call grant is valid 10 minutes; `request_unlock` without `minutes` asks for 60 minutes (capped to `maxMinutes`); `request_unlock` with `minutes: 0` is refused, single-call requests come from the locked call itself.
 7. **Poll as fallback:** while requests are open, MCPortal polls the runs every 5 s. If the callback fails (or no URL/secret is configured) it still works; without a secret MCPortal has **no** inbound endpoint for approk.
 
 ### 8.4 Threat model
@@ -246,7 +243,7 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 ### 9.2 Sessions and security
 Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=Strict`; idle 30 min, absolute 8 h; CSRF token per session; strict CSP, `X-Frame-Options: DENY`; Argon2id (2 passes, 64 MiB, 2 threads); TOTP secret encrypted with secretbox (`MCPORTAL_SECRET_KEY`); changing password/TOTP ends all sessions.
 
-**Details decided during implementation:**
+**Details:**
 - **Arguments:** a single-call request keeps its canonical JSON arguments in `unlock_requests.arguments` only while it is pending, up to 8 KiB; a trigger clears them when the request is decided or expires. Larger arguments are not stored, and then "only this call" is not offered. The page escapes them, shows invisible and direction-changing characters as `\uXXXX`, and marks them as written by the model.
 - **Durations:** the operator may answer a single-call request with a time window instead of the single call; the choice is capped by `maxMinutes`.
 - **Login:**
@@ -273,13 +270,13 @@ SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `client
 ## 10. Operations and migration
 
 ### 10.1 Image (container host; operations and deployment are handled by ops)
-Multi-stage: Go builder (Go 1.27.x) → slim Debian base image (current stable variant). **Includes the runtimes needed by the stdio servers** (example inventory: 19 × node/npx, 9 × python/uvx, 1 × native binary):
+Multi-stage: Go builder (Go 1.27.x) → slim Debian base image (current stable variant). **Includes the runtimes needed by the stdio servers**:
 - `tini` (PID 1), `ca-certificates`, `tzdata`, **`git`** (some uvx servers install via `git+https`).
 - **Node + npm** in the current stable version.
-- **uv** in the current version and **CPython 3.12 and 3.13 pinned in the image** (`UV_PYTHON_INSTALL_DIR`), because some servers require `--python 3.13`. `UV_PYTHON=3.12` as default for servers without pin; this differs for servers without `--python` and belongs in the parity tests (15.7).
+- **uv** in the current version and **CPython 3.12 and 3.13 pinned in the image** (`UV_PYTHON_INSTALL_DIR`), because some servers require `--python 3.13`. `UV_PYTHON=3.12` as default for servers without `--python`.
 - Caches (`NPM_CONFIG_CACHE`, `UV_CACHE_DIR`, `HOME` of the children) on a persistent volume, so on-demand starts are fast and restarts reload nothing.
 - **Server-specific files and data directories** (e.g. local server scripts, prebuilt binaries, local Python wheels, data of file-system servers) come via volume or image layer and must sit at the **same absolute paths** that the config expects, otherwise the config cannot be reused unchanged.
-- Runs as root with privilege separation towards the children (4.5), optionally `cap_drop: ALL` except `SETUID`, `SETGID`, `KILL`; healthcheck `mcportal healthcheck`; multi-arch image `ghcr.io/wackearl/mcportal`, signed releases as with approk.
+- Runs as root with privilege separation towards the children (4.5), optionally `cap_drop: ALL` except `SETUID`, `SETGID`, `KILL`; healthcheck `mcportal healthcheck`; multi-arch image `ghcr.io/wackearl/mcportal`, signed releases.
 - Unpinned packages (`npx`, `uvx`) remain possible and `validate` warns about them. The alternative is `package` (12.7): installed once into `/packages` (a volume, root-owned, not writable for the servers) at an exact version from a lock file, started without `npx`, `uvx` or a shell.
 
 ### 10.2 Migration
@@ -290,17 +287,17 @@ Multi-stage: Go builder (Go 1.27.x) → slim Debian base image (current stable v
 5. Update skills and wiki texts (`request_unlock` gains `minutes`). Open grants are **not** migrated.
 
 ### 10.3 Operating rules
-Logging `log/slog` JSON (server and bot as fields, no secrets/arguments), version at start, one start line per locked server. Releases as with approk: conventions, CHANGELOG, release candidates, final version only with the operator's approval.
+Logging `log/slog` JSON (server and bot as fields, no secrets/arguments), version at start, one start line per locked server. Releases: semantic versioning, CHANGELOG, release candidates, final version only with the operator's approval.
 
 ---
 
 ## 11. Tests
 
-Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.16.0, `govulncheck`, CodeQL as with approk). Every fix gets a regression test (red first, then green).
+Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.16.0, `govulncheck`, CodeQL). Every fix gets a regression test (red first, then green).
 - **Unit:** config (Claude-style format, `${VAR}`, escape, missing variable, strict `unlock` fields, reload diff), tool filter, argument hash (canonical, numbers), unlock state machine (atomic transitions, deny cooldown, dedup, capping), token/password/TOTP/session logic, callback check (time window, replay, wrong signature, unknown run ID, mismatched parameters).
 - **Integration with real transports:** fake MCP servers (stdio via re-exec of the test binary, HTTP via `httptest`), in-process approk fake (signed callbacks, `GET /runs/{id}`), tests for wake/idle/crash/reconnect/backoff with a controllable clock, gate before wake, single-call grant consumption, parallel wakes (`singleflight`), shutdown exit code 0 in < 8 s, also with a running call.
 - **Security:** a child cannot read MCPortal's env and SQLite (UID separation, container test only), body/header limits, CSRF, session fixation, no secrets in logs (log scan in the test), fuzzing for the config parser, the callback body, the signature header, the canonical tool arguments and the client address.
-- **Compatibility:** synthetic fixture with the same field combinations as a real production `mcp.json` (without real values); comparison of the previous setup and MCPortal per meta-tool; contract test against an approk release (load action, create run, callback signature, `GET /runs`); implemented with the pinned, checksum-verified release binary instead of the image, which needs no container runtime in CI (details in [approk.md](approk.md)).
+- **Compatibility:** synthetic fixture with the field combinations of a real `mcp.json`; comparison of the previous setup and MCPortal per meta-tool; contract test against an approk release (load action, create run, callback signature, `GET /runs`); implemented with the pinned, checksum-verified release binary instead of the image, which needs no container runtime in CI (details in [approk.md](approk.md)).
 - **Container tests** (image build in CI): `node`, `npx`, `uvx`, `git`, Python 3.12/3.13 present; one `uvx --python 3.13` start.
 - **Real test before release:** parallel operation on a test host (ops); no emulator/browser needed.
 
@@ -308,12 +305,12 @@ Everything with `go test -race -count=1 ./...` (required in CI, golangci-lint 2.
 
 ## 12. v1 extensions
 
-Required in v1: stdio+HTTP, `env`, `headers` with fixed `Authorization`, `${VAR}`, `allowTools`/`denyTools`, `unlock` with `tools`/`maxMinutes`, on-demand with `idleMinutes`, `wake_server`/`sleep_server`, `description` in `list_servers`, hot reload – all covered in sections 3–5. The optional ideas below are also v1 scope, as separate parts **at the end of the order**:
+Required in v1: stdio+HTTP, `env`, `headers` with fixed `Authorization`, `${VAR}`, `allowTools`/`denyTools`, `unlock` with `tools`/`maxMinutes`, on-demand with `idleMinutes`, `wake_server`/`sleep_server`, `description` in `list_servers`, hot reload – all covered in sections 3–5. The features below are also part of v1:
 
 ### 12.1 Container wake
-For **HTTP** servers whose container is normally stopped (example: a browser automation server). Config: `"wake": {"containers": ["<name>", …], "readyTimeoutSeconds": 120, "idleMinutes": N}`. The first call (or `wake_server`) starts the containers **in the given order**, waits for a successful upstream connection; after idle the connection is closed and the containers are stopped. Access **only via a Docker socket proxy with an allowlist** (`MCPORTAL_DOCKER_URL`); MCPortal never holds the socket; it only uses start, stop and inspect for the names listed in the config. **MCPortal stops only containers it started itself** (if a container is already running, e.g. started manually, it is adopted and not stopped). It does not replace the container itself and does not apply to permanently running wrappers. **Not in v1:** multi-container chains (e.g. emulator + device bridge: ordering, about 80 s until ready, occupancy lock, saving logs before stop) – pre-stop hooks are missing for that; such chains stay with the existing test-container server (15.5).
+For **HTTP** servers whose container is normally stopped (example: a browser automation server). Config: `"wake": {"containers": ["<name>", …], "readyTimeoutSeconds": 120, "idleMinutes": N}`. The first call (or `wake_server`) starts the containers **in the given order**, waits for a successful upstream connection; after idle the connection is closed and the containers are stopped. Access **only via a Docker socket proxy with an allowlist** (`MCPORTAL_DOCKER_URL`); MCPortal never holds the socket; it only uses start, stop and inspect for the names listed in the config. **MCPortal stops only containers it started itself** (if a container is already running, e.g. started manually, it is adopted and not stopped). It does not replace the container itself and does not apply to permanently running wrappers. **Not in v1:** multi-container chains (e.g. emulator + device bridge: ordering, about 80 s until ready, occupancy lock, saving logs before stop) – pre-stop hooks are missing for that.
 
-**Details decided during implementation:** a server with `wake` behaves like a stdio server (no connect at start, no background reconnect after a loss or a failed wake; the next call wakes it). `wake.idleMinutes` wins over the server's `idleMinutes`. The connect is retried every second until `readyTimeoutSeconds`; each attempt gets at most the HTTP connect budget. Containers are stopped in reverse order with a Docker stop timeout of 10 s (on MCPortal's shutdown half of the shutdown budget), after the session was closed; a new wake waits for a running stop so that it never adopts a stopping container. A changed `wake.containers` restarts the server, `readyTimeoutSeconds` and `idleMinutes` apply in place. The start hash covers the container list only when `wake` is set, so tool snapshots of other servers stay valid. Docker socket proxies cannot restrict container names; the deployment guide asks for an internal network instead.
+**Details:** a server with `wake` behaves like a stdio server (no connect at start, no background reconnect after a loss or a failed wake; the next call wakes it). `wake.idleMinutes` wins over the server's `idleMinutes`. The connect is retried every second until `readyTimeoutSeconds`; each attempt gets at most the HTTP connect budget. Containers are stopped in reverse order with a Docker stop timeout of 10 s (on MCPortal's shutdown half of the shutdown budget), after the session was closed; a new wake waits for a running stop so that it never adopts a stopping container. A changed `wake.containers` restarts the server, `readyTimeoutSeconds` and `idleMinutes` apply in place. The start hash covers the container list only when `wake` is set, so tool snapshots of other servers stay valid. Docker socket proxies cannot restrict container names; the deployment guide asks for an internal network instead.
 
 ### 12.2 Docker sandbox for stdio (in v1)
 A third-party stdio server can run in a locked-down container instead of a process on the MCPortal host.
@@ -380,7 +377,7 @@ The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` st
 
 **Labels stay small and safe:** `server` is a server of the config or `unknown`; `tool` is a tool that server really has (and that the filters allow) or `unknown`; `outcome` is `ok`, `tool_error` (the upstream tool reported an error), `denied` (server not on the bot's list, 12.3) or one of the error codes of the meta-tools. Whatever a bot sends (made-up server or tool names, arguments, results), bot names and tokens never become a label value. Each metric keeps at most 1,000 series; the rest is dropped and counted in `metrics_series_dropped_total`.
 
-**Reuse:** the exporter is the package `internal/metrics` (standard library only, no knowledge of MCPortal: counter, histogram, gauge function, bearer-protected handler). The wiring (names, labels, settings) is in `cmd/mcportal/metrics.go` and `internal/web/health.go`. approk can take the package and the settings (`…_METRICS_TOKEN`, `…_METRICS_LISTEN`) one to one.
+**Reuse:** the exporter is the package `internal/metrics` (standard library only, no knowledge of MCPortal: counter, histogram, gauge function, bearer-protected handler). The wiring (names, labels, settings) is in `cmd/mcportal/metrics.go` and `internal/web/health.go`.
 
 ### 12.5 Signed events (in v1)
 Optional webhooks about what happens in MCPortal. Off until the top-level `events` object of `mcp.json` has a receiver; the receivers reload with the file.
@@ -494,41 +491,4 @@ The status shows how much memory a running stdio server uses, so that the effect
 ## 13. v1 scope versus v2
 
 **v1:** everything in 2–12, plus the per-bot server lists (12.3), probes and metrics (12.4) signed events (12.5), startup provisioning (12.6), fixed packages (12.7) and the memory and CPU per server (12.8).
-**v2 (assess individually):** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook; shared module with approk (in v1 code is **copied** with an MIT notice; after approk 1.0 check what is really shared; Landlock only optional).
-
----
-
-## 14. Components by size (rough, Go without tests)
-
-| # | Component | Content | LOC |
-|---|---|---|---|
-| 1 | Core | Config, `${VAR}`, reload, filter, store+migrations, slog, `/livez`, `validate` | 900–1,100 |
-| 2 | Supervisor + upstream | stdio/HTTP, actor, ping, backoff, on-demand, snapshot, process hygiene, UID separation | 1,800–2,200 |
-| 3 | `/hub` | HTTP server, 8 meta-tools, error mapping, limits | 700–900 |
-| 4 | Bot auth | Tokens, rate limits, trusted proxies | 300–400 |
-| 5 | Unlock core | Requests, codes, grants, gate, sweeper, audit | 700–900 |
-| 6 | approk binding | Client, reconcile, callback, poll, dedup | 450–650 |
-| 7 | Password page + CLI | Argon2id, TOTP, sessions, CSRF, pages, CLI | 1,100–1,500 |
-| 8 | Operations | Dockerfile (runtimes), CI, release, docs, `doctor` | about 400 + CI |
-| 9 | Container wake | `dockerctl`, wake policy | 450–650 |
-| 10 | Docker sandbox | Container spec, attach transport | 800–1,100 |
-| 11 | Parity + migration | Tests against real servers, parallel operation | tests about 9–12k |
-
-Sum Go without tests **about 7.6–9.9k lines**, with tests about 17–22k. Order with intermediate states: 1 → 2 → 3 (hub without locks, test only) → 5 → 4 → 7 (usable standalone) → 6 → 8 → 11 (parity, parallel operation) → 9 → 10. Release candidates are made by the developer; the final 1.0.0 only with the operator's approval; the tester tests from intermediate state 3 and receives test instructions.
-
----
-
-## 15. Decided
-
-Approved on 2026-12-10 (all points accepted, following the recommendations):
-
-1. **Grant binding:** time-window grant = bot + server; single-call grant = bot + server + tool + argument hash (7.2).
-2. **Bot name in approk:** yes. The action `mcportal-unlock` gets the parameter `bot` (pattern like `server`); approk shows the bot name (8.1). Arguments stay in MCPortal.
-3. **UID separation:** ops clarifies which UID/GID the stdio children get without failing on write permissions of the data volumes; to be agreed during implementation.
-4. **Does the approk run expose `params`?** Yes (spike against approk 1.0.0-rc4, `api/openapi.yaml`): `GET /api/v1/runs/{id}` returns `run.params` as a map of strings (integers formatted in decimal, secret values masked), plus `run.action_id`, `run.kind`, `run.state` and `run.created_at`. The parameter comparison is kept (details in [approk.md](approk.md)).
-5. **Container wake for the emulator chain** (emulator + device bridge): not in v1, stays with the existing test-container server; v1 covers single containers only (12.1).
-6. **Docker sandbox:** in v1 (design in 12.2).
-7. **Python 3.12 as default** for servers without `--python`: yes, the parity test confirms it; on problems 3.11 is added to the image.
-8. **Hostname and path list:** the concrete hostname (DNS/proxy) and the list of server-specific files and data paths for the image are kept by ops in the migration task.
-9. **Unpinned packages:** up to ops, not MCPortal; decide before the migration. Superseded for those who want it by `package` (12.7): fixed versions, one lock file, no download at a start.
-10. **Repository:** approved and created. Logo/colour/typeface: chosen (portal gate, Poppins "MCP" in violet `#8250df`/`#a371f7`, "ortal" like approk's "appr"; see section 1).
+**Possible later additions:** `unlock.via` per server (approk/password/both); OAuth server for clients without a fixed header; upstream OAuth; per-server endpoints and `--stdio` mode; `type: sse`; elicitation/subscriptions; container chains with pre-stop hook.

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Internal design notes removed from the documentation: the logo design remarks in `docs/SPEC.md` and `assets/README.md`, the approval status and the list of decisions in `docs/SPEC.md`, the component size estimates and build order, and notes addressed to the implementer ("sketch; check the syntax before building", "details decided during implementation", "as with approk"). The specification now describes only the behaviour of MCPortal.
+
 - Docker Compose example of MCPortal and approk together in [`examples/approk/`](examples/approk), with a walkthrough in [docs/approk.md](docs/approk.md#run-both-with-docker-compose): both services on one network, secrets as files, the unlock action and the optional signed callbacks. A test loads the example's `mcp.json` and environment with the project's loaders and checks that the action file matches the one in the documentation.
 - Mentions of approk that only compared MCPortal with it now describe MCPortal's own behaviour, for example the signature format of the signed events and the health probes.
 

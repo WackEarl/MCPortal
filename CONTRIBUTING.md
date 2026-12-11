@@ -6,7 +6,7 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). To
 
 ## Ask first for larger changes
 
-For anything bigger than a small fix, please open an issue first and describe the problem and the idea. MCPortal decides which bot may call which server, so design questions (unlocks, grants, the separation of the servers) are better settled before code is written. [docs/SPEC.md](docs/SPEC.md) describes the design and the decisions made so far.
+For anything bigger than a small fix, please open an issue first and describe the problem and the idea. MCPortal decides which bot may call which server, so design questions (unlocks, grants, the separation of the servers) are better settled before code is written. [docs/SPEC.md](docs/SPEC.md) describes the design.
 
 ## Build and test
 

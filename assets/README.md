@@ -1,6 +1,6 @@
 # MCPortal brand assets
 
-Chosen design: a portal gate in front of the wordmark "MCPortal". "MCP" and the gate are highlighted in violet; "ortal" is styled like "appr" in the [approk](https://github.com/WackEarl/approk) logo, so the two projects look related.
+The logo is a portal gate in front of the wordmark "MCPortal". "MCP" and the gate are highlighted in violet.
 
 | File | Use |
 | --- | --- |
@@ -32,6 +32,5 @@ All text in these files is converted to vector paths; no font files are embedded
 
 - **Poppins SemiBold** for "MCP": Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins), [SIL Open Font License 1.1](https://openfontlicense.org).
 - **Inter Medium** for the tagline: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter), [SIL Open Font License 1.1](https://openfontlicense.org).
-- "ortal" is a custom geometric lettering derived from the approk "appr" letterforms.
 
 The logo assets themselves are covered by the repository's [MIT license](../LICENSE).
