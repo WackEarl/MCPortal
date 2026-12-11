@@ -332,3 +332,96 @@ func TestListCancelable(t *testing.T) {
 		t.Errorf("ListCancelable() after MarkCancelDone = %v, %v; want none", got, err)
 	}
 }
+
+// The observer hears about every way a grant starts and ends, after the
+// change is committed, and about nothing else.
+func TestGrantObserver(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	var got []GrantEvent
+	var stateSeen []int
+	s.SetGrantObserver(func(e GrantEvent) {
+		// Committed already: the grants table shows the new state.
+		g, _ := s.ListGrants(ctx)
+		stateSeen = append(stateSeen, len(g))
+		got = append(got, e)
+	})
+	expires := func(d time.Duration) time.Time { return clk.Now().Add(d) }
+
+	// A single-call request granted via approk, a window granted by hand.
+	if _, _, err := s.CreateRequest(ctx, newReq("r-once", "alpha", "mail", 0, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-once", Grant: true, Duration: 10 * time.Minute, Via: "approk", Actor: "approk"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GrantWindow(ctx, "g-1", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	// A denial and a repeated decision are no grants.
+	if _, _, err := s.CreateRequest(ctx, newReq("r-deny", "gamma", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-deny", Via: "cli", Actor: "op"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r-deny", Grant: true, Duration: time.Hour, Via: "cli", Actor: "op"}); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("second Decide() = %v, want ErrNotPending", err)
+	}
+	want := []GrantEvent{
+		{Change: GrantGranted, Kind: KindOnce, Bot: "alpha", Server: "mail", Tool: "send", Via: "approk", RequestID: "r-once", ExpiresAt: expires(10 * time.Minute)},
+		{Change: GrantGranted, Kind: KindWindow, Bot: "beta", Server: "mail", Via: "cli", ExpiresAt: expires(time.Hour)},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("events after granting (-want +got):\n%s", diff)
+	}
+	if !slices.Equal(stateSeen, []int{1, 2}) {
+		t.Errorf("grants visible to the observer = %v, want [1 2]: it must run after the commit", stateSeen)
+	}
+
+	// Expiry.
+	got = nil
+	clk.Advance(11 * time.Minute)
+	if _, err := s.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Change != GrantExpired || got[0].Kind != KindOnce || got[0].Bot != "alpha" || got[0].Tool != "send" {
+		t.Errorf("events after the sweep = %+v, want the expired single-call grant", got)
+	}
+	got = nil
+	if _, err := s.Sweep(ctx); err != nil || len(got) != 0 {
+		t.Errorf("second sweep: %v, events %+v; want none", err, got)
+	}
+
+	// Revocation by the operator, by lock, and by revoking the token.
+	got = nil
+	if n, err := s.RevokeGrants(ctx, "beta", "mail", "operator"); err != nil || n != 1 {
+		t.Fatalf("RevokeGrants() = %d, %v", n, err)
+	}
+	if len(got) != 1 || got[0].Change != GrantRevoked || got[0].Actor != "operator" || got[0].Bot != "beta" {
+		t.Errorf("events after RevokeGrants = %+v", got)
+	}
+	got = nil
+	if n, err := s.RevokeGrants(ctx, "beta", "mail", "operator"); err != nil || n != 0 || len(got) != 0 {
+		t.Errorf("revoking nothing: %d, %v, events %+v; want none", n, err, got)
+	}
+	if err := s.CreateClient(ctx, "delta", "hash-d", "mcp_d", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GrantWindow(ctx, "g-2", "delta", "files", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := s.RevokeClient(ctx, "delta", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Change != GrantRevoked || got[0].Bot != "delta" || got[0].Server != "files" {
+		t.Errorf("events after RevokeClient = %+v", got)
+	}
+
+	// Without an observer nothing breaks.
+	s.SetGrantObserver(nil)
+	if _, err := s.GrantWindow(ctx, "g-3", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+}

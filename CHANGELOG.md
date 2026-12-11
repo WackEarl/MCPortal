@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Signed events: optional webhook receivers in the `events` object of `mcp.json` get `server_down`, `server_up`, `unlock_granted`, `unlock_expired` and `unlock_revoked` as JSON, signed with HMAC-SHA256 over timestamp and body like the approk callbacks (`X-Mcportal-Signature`). Per-receiver timeout, bounded retries with backoff, a queue of 256 per receiver that never blocks a request, no redirects, and `mcportal_event_deliveries_total{receiver,outcome}` with metrics on. Off until a receiver is configured.
 - Prometheus metrics on `/metrics`, off by default: set `MCPORTAL_METRICS_TOKEN` (Bearer token on the main address) or `MCPORTAL_METRICS_LISTEN` (a separate address). `mcportal_tool_calls_total{server,tool,outcome}`, `mcportal_tool_call_duration_seconds{server}`, `mcportal_server_status{server,status}` and `mcportal_build_info{version}`; no tokens, bot names or arguments, and made-up names count as `unknown`.
 - `GET /readyz` (`200`, or `503` while the servers do not exist or the database does not answer), `GET /version` and `GET /healthz` (deprecated alias of `/livez`), like approk.
 - Releases also publish the build provenance attestation as the asset `provenance.intoto.jsonl`, so it can be verified offline and OpenSSF Scorecard counts it.

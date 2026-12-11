@@ -43,6 +43,14 @@ func Sign(secret string, t time.Time, body []byte) string {
 	return "t=" + ts + ",v1=" + hex.EncodeToString(m.Sum(nil))
 }
 
+// Verify reports whether header is a valid signature of body for secret at
+// now: the scheme of Sign, with the timestamp at most 5 minutes old and at
+// most 1 minute in the future. Receivers of MCPortal's signed events use the
+// same check.
+func Verify(secret, header string, body []byte, now time.Time) bool {
+	return verify(secret, header, body, now)
+}
+
 // verify checks a signature header: timestamp at most 5 min old and at
 // most 1 min in the future, HMAC compared in constant time.
 func verify(secret, header string, body []byte, now time.Time) bool {

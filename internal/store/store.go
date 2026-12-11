@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite" // database/sql driver "sqlite"
 
@@ -30,6 +31,8 @@ var ErrNotFound = errors.New("not found")
 type Store struct {
 	db    *sql.DB
 	clock clock.Clock
+
+	observer atomic.Pointer[GrantObserver]
 }
 
 // FileName is the database file inside the data directory.

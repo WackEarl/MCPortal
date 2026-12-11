@@ -123,6 +123,15 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if err != nil {
 		return err
 	}
+	// Signed events: created before the supervisor and the unlock service,
+	// whose callbacks emit them; closed after both have stopped.
+	pe := newPortalEvents(ctx, log, version)
+	defer pe.close(ctx)
+	pe.setReceivers(cfg.Events) //nolint:contextcheck // the dispatcher owns the lifetime of its deliveries; close ends them
+	if len(cfg.Events) > 0 {
+		log.Info("signed events enabled", "receivers", receiverNames(cfg.Events))
+	}
+	db.SetGrantObserver(pe.onGrant)
 	if settings.ChildUID == nil && os.Geteuid() == 0 {
 		log.Warn("MCPORTAL_CHILD_UID/GID are not set: stdio servers run as root with access to MCPortal's data and grants")
 	}
@@ -145,6 +154,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		Store:       db,
 		Logger:      log,
 		DefaultIdle: time.Duration(settings.IdleMinutes) * time.Minute,
+		OnStatus:    pe.onStatus,
 	})
 	// The supervisor context outlives the signal context: servers are
 	// stopped only after the HTTP server has drained.
@@ -172,6 +182,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var pm *portalMetrics
 	if settings.MetricsEnabled() {
 		pm = newPortalMetrics(version, sv)
+		pe.attach(pm.reg)
 		hubOpts.OnCall = pm.onCall
 	}
 	hb := hub.New(sv, hubOpts)
@@ -232,6 +243,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			// Access lists first: a tightened list must not wait for servers
 			// that are being stopped.
 			hb.SetAccess(c.Access)
+			pe.setReceivers(c.Events) //nolint:contextcheck // as above
 			logConfig(log, c, docker)
 			warnUnknownBots(ctx, log, db, c.Access)
 			if _, err := sv.Reload(ctx, c); err != nil {

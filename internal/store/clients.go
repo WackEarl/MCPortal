@@ -91,7 +91,7 @@ func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
 		return ErrNotFound
 	}
 	now := ms(s.clock.Now())
-	grants, err := tx.ExecContext(ctx, `DELETE FROM grants WHERE bot = ?`, name)
+	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING kind, bot, server, tool, via, request_id`, []any{name}, actor)
 	if err != nil {
 		return fmt.Errorf("token_revoked: end grants: %w", err)
 	}
@@ -99,13 +99,17 @@ func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
 	if err != nil {
 		return fmt.Errorf("token_revoked: end requests: %w", err)
 	}
-	g, _ := grants.RowsAffected()
+	g := len(gone)
 	r, _ := requests.RowsAffected()
 	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "token_revoked", Bot: name,
 		Detail: fmt.Sprintf("grants=%d requests=%d", g, r)}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("token_revoked: %w", err)
+	}
+	s.notify(gone...)
+	return nil
 }
 
 func (s *Store) updateClient(ctx context.Context, name, actor, event, detail, q string, args ...any) error {
