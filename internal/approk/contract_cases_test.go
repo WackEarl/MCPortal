@@ -538,3 +538,32 @@ func TestContractApprokRestartsWhileOpen(t *testing.T) {
 		t.Errorf("approval link %q does not point at approk", req.ApprovalURL)
 	}
 }
+
+// The address that was free a moment ago can be taken when approk binds
+// (parallel tests): approk must be started again on another address, and a
+// /readyz answer from the new owner of the first address must not count.
+func TestContractStartSurvivesATakenAddress(t *testing.T) {
+	bin := os.Getenv("MCPORTAL_APPROK_BIN")
+	if bin == "" {
+		t.Skip("MCPORTAL_APPROK_BIN is not set; the contract test needs an approk binary")
+	}
+	// Answers every request, /readyz included, with 200 like a ready approk.
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer other.Close()
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer target.Close()
+
+	taken := other.Listener.Addr().String()
+	ap := startApprok(t, bin, target.URL, apConfig{Addr: taken})
+	if ap.addr == taken {
+		t.Fatalf("approk was declared ready on %s, which belongs to another server", taken)
+	}
+	resp, err := http.Get(ap.base + "/version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET %s/version = %d", ap.base, resp.StatusCode)
+	}
+}

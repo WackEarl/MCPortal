@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The approk contract test no longer fails now and then when a parallel test takes the address between picking it and approk's bind: approk is started again on another address, and a `/readyz` answer only counts when approk stayed up after it logged that it listens.
+
 ## [1.0.0-rc3] - 2026-12-11
 
 Third release candidate, with the low findings of the rc2 retest fixed. Please report what you find. How to verify the release: [docs/releasing.md](docs/releasing.md).
