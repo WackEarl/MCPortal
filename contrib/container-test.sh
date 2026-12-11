@@ -103,12 +103,16 @@ fi
 docker exec "$name" test -f /packages/lock.json
 # The servers' processes are the executables of the packages themselves.
 for exe in '/packages/pypi/.*/venv/bin/[m]cp-server-time' '/packages/npm/.*[s]erver-everything.*/dist/index.js'; do
-  docker exec "$name" sh -c "grep -la '${exe}' /proc/[0-9]*/cmdline" | grep -q . || { echo "no process runs ${exe}"; exit 1; }
+  # Output goes to a file first: with pipefail, grep -q can close the pipe
+  # early and make the writer fail with SIGPIPE (exit 141).
+  docker exec "$name" sh -c "grep -la '${exe}' /proc/[0-9]*/cmdline" > "$work/procs" || true
+  grep -q . "$work/procs" || { echo "no process runs ${exe}"; exit 1; }
 done
 if docker exec -u "$child" "$name" touch /packages/changed; then
   echo "the servers' user can write to /packages"; exit 1
 fi
-docker exec "$name" mcportal doctor | grep -q '^ok    packages directory:'
+docker exec "$name" mcportal doctor > "$work/doctor-packages"
+grep -q '^ok    packages directory:' "$work/doctor-packages"
 
 step "the server runs as the servers' user"
 uids="$(for pid in $(docker exec "$name" sh -c 'grep -la "[m]cp-server-time" /proc/[0-9]*/cmdline' | cut -d/ -f3); do
