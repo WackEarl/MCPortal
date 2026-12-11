@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Tool arguments are checked strictly and forwarded in their canonical form. Repeated object keys, invalid UTF-8 and unpaired surrogate escapes are refused (`invalid_arguments`), and trailing garbage such as `{} }` no longer passes. Before, the operator was shown and the hash was computed from a canonical form while the server received the raw bytes, so a server that resolves a repeated key differently ran something other than what was approved.
+- Docker sandbox containers no longer run as the image's own user, which is often root: they run as `65534:65534` unless the server sets a numeric `"user"` (root is refused). They also get a CPU limit, one CPU unless `"cpus"` says otherwise.
 - stdio servers that run under MCPortal's own UID (no `MCPORTAL_CHILD_UID`) could read MCPortal's environment, and with it the secrets used for `${VAR}`, through `/proc/<ppid>/environ`. MCPortal now makes itself non-dumpable before it starts the first child and does not start a child if that fails. The data and config files stay readable without the UID separation, so `mcportal doctor` keeps warning.
 
 ### Changed
