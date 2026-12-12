@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-12
+
+Bugfix release after 1.0.0. It stops a health-check flap of servers that answer the ping with an error, fixes `mcportal parity`, says what a time-window unlock covers, and keeps an approk callback that arrives before its run is recorded. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
+> **Upgrading from 1.0.0:** there is no database migration and nothing in your configuration has to change. `mcportal unlock list` shows an `UNLOCKS` column instead of `TOOL`.
+
 ### Changed
 
 - `mcportal unlock list` has an `UNLOCKS` column instead of `TOOL`. It says what a request or a grant unlocks: `all locked tools` for a time window (a pending request also names the tool the bot asked about) and `one call of <tool>` for a single call.
@@ -186,6 +192,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.1
 [1.0.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0
 [1.0.0-rc6]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc5
