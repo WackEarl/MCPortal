@@ -563,6 +563,21 @@ func (s *Store) LastDenial(ctx context.Context, bot, server string) (time.Time, 
 	return fromMS(at.Int64), true, nil
 }
 
+// LastDeniedCall returns when the latest denial of a request of bot for
+// tool on server was decided.
+func (s *Store) LastDeniedCall(ctx context.Context, bot, server, tool string) (time.Time, bool, error) {
+	var at sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(decided_at) FROM unlock_requests WHERE bot = ? AND server = ? AND tool = ? AND state = 'denied'`,
+		bot, server, tool).Scan(&at)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read denials: %w", err)
+	}
+	if !at.Valid {
+		return time.Time{}, false, nil
+	}
+	return fromMS(at.Int64), true, nil
+}
+
 // RevokeGrants ends all grants of bot for server (all bots if bot is
 // empty) and returns how many there were.
 func (s *Store) RevokeGrants(ctx context.Context, bot, server, actor string) (int, error) {

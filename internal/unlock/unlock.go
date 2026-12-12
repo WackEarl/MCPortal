@@ -53,6 +53,28 @@ func (e *CooldownError) Error() string {
 // Unwrap makes errors.Is(err, ErrDenied) work.
 func (e *CooldownError) Unwrap() error { return ErrDenied }
 
+// DeniedError reports that the operator denied the latest request for
+// exactly this tool and that the bot has not been told so yet. It is
+// returned once per denial, also when the cooldown is over; the next call
+// may create a new request.
+type DeniedError struct{ At time.Time }
+
+func (e *DeniedError) Error() string {
+	return "unlock denied at " + e.At.UTC().Format(time.RFC3339)
+}
+
+// Unwrap makes errors.Is(err, ErrDenied) work.
+func (e *DeniedError) Unwrap() error { return ErrDenied }
+
+// Bounds of the memory of told denials: a denial older than deniedMemory
+// is not reported any more, and at most maxDeniedTold entries are kept.
+const (
+	deniedMemory  = time.Hour
+	maxDeniedTold = 10000
+)
+
+type deniedKey struct{ bot, server, tool string }
+
 // ApprovalRequest is what an approval service learns about a request:
 // server, tool, duration, code and bot name, never arguments.
 type ApprovalRequest struct {
@@ -62,6 +84,9 @@ type ApprovalRequest struct {
 	Minutes   int
 	Code      string
 	Bot       string
+	// TTL is how long the request stays valid in MCPortal, so that the
+	// approval service can end its approval at the same time.
+	TTL time.Duration
 }
 
 // RunRef identifies a request at the approval service.
@@ -182,12 +207,16 @@ type Service struct {
 	cancelWarned atomic.Bool
 	// authWarned limits the "credentials rejected" warning to one.
 	authWarned atomic.Bool
+	// deniedTold holds, per bot, server and tool, the decision time of the
+	// denial the bot was last told about.
+	deniedMu   sync.Mutex
+	deniedTold map[deniedKey]time.Time
 }
 
 // New returns a Service.
 func New(opts Options) *Service {
 	opts.defaults()
-	return &Service{opts: opts, log: opts.Logger}
+	return &Service{opts: opts, log: opts.Logger, deniedTold: map[deniedKey]time.Time{}}
 }
 
 // Call is a call to a locked tool.
@@ -220,7 +249,7 @@ func (s *Service) Gate(ctx context.Context, c Call) error {
 	if err != nil || used {
 		return err
 	}
-	if err := s.cooldown(ctx, c.Bot, c.Server); err != nil {
+	if err := s.denial(ctx, c); err != nil {
 		return err
 	}
 	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
@@ -247,6 +276,56 @@ func (s *Service) cooldown(ctx context.Context, bot, server string) error {
 	return nil
 }
 
+// denial returns a *CooldownError during the cooldown after a denial for
+// bot+server, else a *DeniedError when the latest request for exactly this
+// tool was denied within the last hour and the bot has not been told yet.
+// Either answer counts as telling the bot, so the call after it may create
+// a new request.
+func (s *Service) denial(ctx context.Context, c Call) error {
+	cooldown := s.cooldown(ctx, c.Bot, c.Server)
+	if cooldown != nil && !errors.Is(cooldown, ErrDenied) {
+		return cooldown
+	}
+	at, ok, err := s.opts.Store.LastDeniedCall(ctx, c.Bot, c.Server, c.Tool)
+	if err != nil {
+		return err
+	}
+	now := s.opts.Clock.Now()
+	fresh := ok && now.Sub(at) < deniedMemory && s.markDenialTold(deniedKey{c.Bot, c.Server, c.Tool}, at, now)
+	switch {
+	case cooldown != nil:
+		return cooldown
+	case fresh:
+		return &DeniedError{At: at}
+	}
+	return nil
+}
+
+// markDenialTold records that the bot learns about the denial decided at
+// at and reports whether it had not been told before.
+func (s *Service) markDenialTold(k deniedKey, at, now time.Time) bool {
+	s.deniedMu.Lock()
+	defer s.deniedMu.Unlock()
+	if told, ok := s.deniedTold[k]; ok && !told.Before(at) {
+		return false
+	}
+	if len(s.deniedTold) >= maxDeniedTold {
+		for key, told := range s.deniedTold {
+			if now.Sub(told) >= deniedMemory {
+				delete(s.deniedTold, key)
+			}
+		}
+		for key := range s.deniedTold {
+			if len(s.deniedTold) < maxDeniedTold {
+				break
+			}
+			delete(s.deniedTold, key)
+		}
+	}
+	s.deniedTold[k] = at
+	return true
+}
+
 // submit asks the approval service about a new request, or again about an
 // open one whose submission failed before. The call gets its own timeout
 // and is not cancelled with the bot's request: a half-submitted request
@@ -259,6 +338,7 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
 		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
+		TTL: r.ExpiresAt.Sub(s.opts.Clock.Now()),
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())

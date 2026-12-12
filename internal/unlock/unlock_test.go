@@ -252,6 +252,77 @@ func TestDenialCooldown(t *testing.T) {
 	}
 }
 
+// A bot that repeats a denied call only after the cooldown is told once
+// that it was denied; the call after that creates a new request.
+func TestDeniedCallIsReportedOnceAfterTheCooldown(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{"to":"x"}`)))
+	if _, err := e.svc.Decide(ctx, le.Request.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	decided := e.clk.Now()
+	e.clk.Advance(4 * time.Minute) // past the 2 min cooldown
+
+	err := e.svc.Gate(ctx, call("alpha", "send", `{"to":"x"}`))
+	de, ok := errors.AsType[*DeniedError](err)
+	if !ok || !de.At.Equal(decided) || !errors.Is(err, ErrDenied) {
+		t.Fatalf("Gate(first call after the cooldown) = %v, want *DeniedError at %v", err, decided)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{"to":"x"}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(second call) = %v, want a new pending request (locked)", err)
+	}
+	// Another tool and another bot were not denied.
+	if err := e.svc.Gate(ctx, call("alpha", "read", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(other tool) = %v, want locked", err)
+	}
+	if err := e.svc.Gate(ctx, call("beta", "send", `{"to":"x"}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(other bot) = %v, want locked", err)
+	}
+}
+
+// A bot that was told during the cooldown is not told a second time.
+func TestDeniedCallToldDuringTheCooldownIsNotReportedAgain(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`)))
+	if _, err := e.svc.Decide(ctx, le.Request.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[*CooldownError](e.svc.Gate(ctx, call("alpha", "send", `{}`))); !ok {
+		t.Fatal("Gate(during the cooldown) is not a *CooldownError")
+	}
+	e.clk.Advance(3 * time.Minute)
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(after the cooldown, already told) = %v, want locked", err)
+	}
+}
+
+// A denial older than an hour is not reported any more.
+func TestOldDenialIsNotReported(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	le := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", `{}`)))
+	if _, err := e.svc.Decide(ctx, le.Request.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(deniedMemory)
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(an hour after the denial) = %v, want locked", err)
+	}
+}
+
+func TestMarkDenialToldStaysBounded(t *testing.T) {
+	e := newEnv(t, false)
+	now := e.clk.Now()
+	for i := range maxDeniedTold + 50 {
+		e.svc.markDenialTold(deniedKey{bot: fmt.Sprint("b", i), server: "mail", tool: "send"}, now, now)
+	}
+	if got := len(e.svc.deniedTold); got > maxDeniedTold {
+		t.Errorf("len(deniedTold) = %d, want at most %d", got, maxDeniedTold)
+	}
+}
+
 func TestLockEndsOwnGrantsOnly(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()

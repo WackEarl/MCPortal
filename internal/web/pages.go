@@ -130,6 +130,9 @@ func New(opts Options) *Pages {
 // Register mounts the pages on mux.
 func (p *Pages) Register(mux *http.ServeMux) {
 	mux.Handle("GET /static/", p.secure(http.FileServerFS(assets)))
+	mux.Handle("GET /{$}", p.secure(p.operator(func(w http.ResponseWriter, r *http.Request, _ store.Operator) {
+		http.Redirect(w, r, "/unlock", http.StatusSeeOther)
+	})))
 	mux.Handle("GET /login", p.secure(p.operator(p.loginForm)))
 	mux.Handle("POST /login", p.secure(p.operator(p.login)))
 	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
@@ -298,7 +301,14 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 		return
 	}
 	c, err := r.Cookie(loginCookie)
-	if err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue(csrfField))) != 1 {
+	if err != nil || c.Value == "" {
+		// Most often the browser dropped the Secure cookie on a plain
+		// http:// address because MCPORTAL_PUBLIC_URL is not set to it.
+		p.log.Warn("login without the sign-in cookie: the browser did not send it back; if the pages are opened over http://, set MCPORTAL_PUBLIC_URL to that address", "ip", ip)
+		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Sign-in cookie missing", "Text": "Your browser did not send the sign-in cookie back. Allow cookies for this site and reload the login page. If you open MCPortal over http://, MCPORTAL_PUBLIC_URL must be set to that address."})
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue(csrfField))) != 1 {
 		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "Reload the login page and try again."})
 		return
 	}
@@ -379,6 +389,7 @@ type requestView struct {
 	store.UnlockRequest
 	Arguments string // pretty, with invisible characters made visible
 	Full      bool   // the arguments are shown in full
+	TooLarge  bool   // the arguments were too large to keep
 	Max       int
 	Locked    bool
 }
@@ -389,6 +400,7 @@ func (p *Pages) view(r store.UnlockRequest) requestView {
 	if r.Minutes == 0 && r.ArgsSize <= store.MaxStoredArguments && r.Arguments != "" {
 		v.Arguments, v.Full = prettyArgs(r.Arguments), true
 	}
+	v.TooLarge = r.ArgsSize > store.MaxStoredArguments
 	return v
 }
 

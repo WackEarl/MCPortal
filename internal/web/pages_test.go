@@ -460,6 +460,43 @@ func TestLargeArgumentsOfferNoSingleCall(t *testing.T) {
 	}
 }
 
+// Once a request is decided its arguments are dropped; the page must not
+// then claim that a tiny argument object was too large.
+func TestDecidedRequestDoesNotCallSmallArgumentsTooLarge(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.pendingRequest(`{}`)
+	if _, err := e.svc.Decide(t.Context(), r.ID, false, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.mustLogin()
+	_, body := e.get("/unlock/r/" + r.ID)
+	if strings.Contains(body, "too large") || !strings.Contains(body, "no longer kept") {
+		t.Errorf("decided request page: want \"no longer kept\", got:\n%s", body)
+	}
+}
+
+func TestRootRedirectsToTheUnlockPage(t *testing.T) {
+	e := newEnv(t, true)
+	resp, _ := e.get("/")
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/unlock" {
+		t.Errorf("GET / = %d %q, want 303 to /unlock", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if resp, _ := newEnv(t, false).get("/"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET / without an operator password = %d, want 404 like the other pages", resp.StatusCode)
+	}
+}
+
+func TestLoginWithoutTheCookieSaysSo(t *testing.T) {
+	e := newEnv(t, true)
+	resp, body := e.post("/login", url.Values{"csrf": {"x"}, "password": {"whatever"}})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Sign-in cookie missing") || strings.Contains(body, "Form expired") {
+		t.Errorf("POST /login without the cookie = %d:\n%s", resp.StatusCode, body)
+	}
+	if !strings.Contains(e.logs.String(), "login without the sign-in cookie") {
+		t.Errorf("no warning logged: %s", e.logs.String())
+	}
+}
+
 func TestLoginThrottle(t *testing.T) {
 	e := newEnv(t, true)
 	for i := range freeFailuresPerIP {

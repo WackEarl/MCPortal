@@ -107,8 +107,24 @@ func New(opts Options) (*Client, error) {
 func (c *Client) Action() string { return c.action }
 
 type runRequest struct {
-	Params map[string]any `json:"params"`
-	Reason string         `json:"reason"`
+	Params      map[string]any `json:"params"`
+	Reason      string         `json:"reason"`
+	ApprovalTTL string         `json:"approval_ttl,omitempty"`
+}
+
+// minApprovalTTL is the shortest approval_ttl approk accepts.
+const minApprovalTTL = time.Minute
+
+// approvalTTL is the approval_ttl for a request that stays valid for ttl in
+// MCPortal: whole seconds, rounded up, at least approk's minimum, so the
+// approval page shows MCPortal's deadline instead of approk's default. ""
+// (approk's default) when ttl is unknown.
+func approvalTTL(ttl time.Duration) string {
+	if ttl <= 0 {
+		return ""
+	}
+	ttl = (ttl + time.Second - 1).Truncate(time.Second)
+	return max(ttl, minApprovalTTL).String()
 }
 
 type runResponse struct {
@@ -138,8 +154,9 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 		short = short[:8]
 	}
 	body, err := json.Marshal(runRequest{
-		Params: map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot},
-		Reason: "MCPortal unlock request " + short,
+		Params:      map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot},
+		Reason:      "MCPortal unlock request " + short,
+		ApprovalTTL: approvalTTL(r.TTL),
 	})
 	if err != nil {
 		return unlock.RunRef{}, err

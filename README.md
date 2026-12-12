@@ -207,7 +207,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_CONFIG` | Path of `mcp.json` (default `/config/mcp.json`) |
 | `MCPORTAL_DATA` | Data directory with the SQLite database (default `/data`) |
 | `MCPORTAL_LISTEN` | Listen address (default `:8080`) |
-| `MCPORTAL_PUBLIC_URL` | Public address; bots get a link to their unlock request. Cookies are `Secure` unless it starts with `http://` |
+| `MCPORTAL_PUBLIC_URL` | Public address; bots get a link to their unlock request. Cookies are `Secure` unless it starts with `http://`. Use the address the operator opens: on `localhost`, `127.0.0.1` or `::1` the links only open on the MCPortal host, and `mcportal doctor` warns when it is unset or points there |
 | `MCPORTAL_TRUSTED_PROXIES` | Comma-separated CIDRs of your reverse proxy, so that clients are told apart behind it |
 | `MCPORTAL_SECRET_KEY` | 32 bytes (`openssl rand -hex 32`) that encrypt the TOTP secret |
 | `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
