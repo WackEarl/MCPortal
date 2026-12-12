@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -69,6 +70,39 @@ type Grant struct {
 	ExpiresAt time.Time
 	RequestID string
 	Via       string
+}
+
+// ScopeAllTools says that a time-window grant covers every locked tool of
+// its server, whatever tool its request named.
+const ScopeAllTools = "all locked tools"
+
+// GrantKind returns the kind of grant that approving the request as it
+// stands creates: a request for minutes is a time window, one for a single
+// call is bound to its tool and arguments.
+func (r UnlockRequest) GrantKind() string {
+	if r.Minutes > 0 {
+		return KindWindow
+	}
+	return KindOnce
+}
+
+// Scope describes what approving the request as it stands unlocks. The tool
+// of a time-window request only tells the operator what the bot wanted to
+// call: the window covers every locked tool of the server.
+func (r UnlockRequest) Scope() string {
+	return scope(r.GrantKind(), r.Tool)
+}
+
+// Scope describes what the grant covers.
+func (g Grant) Scope() string {
+	return scope(g.Kind, g.Tool)
+}
+
+func scope(kind, tool string) string {
+	if kind == KindWindow {
+		return ScopeAllTools
+	}
+	return "one call of " + tool
 }
 
 // AuditEntry is one line of the audit log.
@@ -389,7 +423,7 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	if err != nil {
 		return r, err
 	}
-	event := "denied"
+	event, detail := "denied", d.Detail
 	if d.Grant {
 		event = "granted_via_" + d.Via
 		g := Grant{ID: d.RequestID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, RequestID: r.ID, Via: d.Via}
@@ -399,8 +433,11 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 		if err := s.insertGrant(ctx, tx, g, now, now.Add(d.Duration)); err != nil {
 			return r, err
 		}
+		// The tool of the entry is what the request named; the scope says
+		// what the grant covers.
+		detail = strings.TrimSpace(detail + " scope=" + g.Scope())
 	}
-	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: d.Actor, Event: event, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: d.Detail}); err != nil {
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: d.Actor, Event: event, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: detail}); err != nil {
 		return r, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -496,7 +533,7 @@ func (s *Store) GrantWindow(ctx context.Context, id, bot, server string, d time.
 		return g, err
 	}
 	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "granted_via_" + via, Bot: bot, Server: server,
-		Detail: fmt.Sprintf("minutes=%d", int(d/time.Minute))}); err != nil {
+		Detail: fmt.Sprintf("minutes=%d scope=%s", int(d/time.Minute), g.Scope())}); err != nil {
 		return g, err
 	}
 	if err := tx.Commit(); err != nil {

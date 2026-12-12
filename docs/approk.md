@@ -4,7 +4,7 @@ MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval o
 
 ## What approk sees
 
-approk receives exactly five parameters: `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`. **Tool arguments never leave MCPortal**; for single-call requests MCPortal keeps only their SHA-256 hash.
+approk receives exactly five parameters: `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`; for a request for minutes the reason ends with `: all locked tools of <server> for <minutes> minutes`, because a time window covers every locked tool of the server, not only the `tool` parameter. **Tool arguments never leave MCPortal**; for single-call requests MCPortal keeps only their SHA-256 hash.
 
 ## Flow
 
@@ -160,7 +160,7 @@ Both web UIs are published on `127.0.0.1` only: MCPortal on <http://localhost:80
 1. The bot `alpha` calls a tool of the locked server `files`, for example `call_tool` with `{"server": "files", "tool": "list_directory", "arguments": {"path": "/files"}}`, or asks for a time window with `request_unlock`.
 2. MCPortal answers with `locked`, a 6-character `code`, the `requestId` and an `approvalUrl` in approk, and creates a run of `mcportal-unlock` in approk with the server, the minutes, the tool, the code and the bot. Tool arguments stay in MCPortal.
 3. The bot tells the operator the code. The operator opens the `approvalUrl` (or the list of open approvals in approk), signs in as `admin` with the password from `secrets/approk_bootstrap_password`, compares the code and approves.
-4. approk runs the action, whose only part is the harmless `GET /livez` on MCPortal. MCPortal reads the run back from approk (every 5 seconds, or at once when a callback arrives), checks that it belongs to its own request and grants the unlock (`unlock granted via=approk` in the log, `granted_via_approk` in `mcportal audit --bot alpha`).
+4. approk runs the action, whose only part is the harmless `GET /livez` on MCPortal. MCPortal reads the run back from approk (every 5 seconds, or at once when a callback arrives), checks that it belongs to its own request and grants the unlock (`unlock granted via=approk trigger=callback|polling kind=window|once scope=…` in the log, which also says whether a callback or the polling brought the approval, `granted_via_approk` in `mcportal audit --bot alpha`).
 5. The bot repeats the same call and it goes through.
 
 The password page `/unlock` and `docker compose exec mcportal mcportal unlock grant <request-id>` keep working as well.

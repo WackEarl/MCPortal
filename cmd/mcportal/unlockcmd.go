@@ -147,16 +147,26 @@ func listUnlocks(ctx context.Context, env *cliEnv, stdout, stderr io.Writer) int
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "PENDING REQUEST\tCODE\tBOT\tSERVER\tTOOL\tMINUTES\tEXPIRES")
 	for _, r := range reqs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r.ID, r.Code, r.Bot, r.Server, r.Tool, r.Minutes, r.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r.ID, r.Code, r.Bot, r.Server, requestScope(r), r.Minutes, r.ExpiresAt.Format(time.RFC3339))
 	}
 	fmt.Fprintln(tw, "\nGRANT\tKIND\tBOT\tSERVER\tTOOL\tVIA\tEXPIRES")
 	for _, g := range grants {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Kind, g.Bot, g.Server, g.Tool, g.Via, g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Kind, g.Bot, g.Server, g.Scope(), g.Via, g.ExpiresAt.Format(time.RFC3339))
 	}
 	if err := tw.Flush(); err != nil {
 		return 1
 	}
 	return 0
+}
+
+// requestScope says what approving r unlocks. The tool of a request for
+// minutes is only what the bot asked about: the time window covers all
+// locked tools.
+func requestScope(r store.UnlockRequest) string {
+	if r.GrantKind() == store.KindWindow && r.Tool != "" {
+		return r.Scope() + " (asked about " + r.Tool + ")"
+	}
+	return r.Scope()
 }
 
 // auditCmd prints the newest audit entries.

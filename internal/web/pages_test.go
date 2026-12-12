@@ -627,3 +627,55 @@ func TestOverviewShowsOnlyKnownNotices(t *testing.T) {
 		t.Error("the notice for ?done=granted is missing")
 	}
 }
+
+// A time window covers every locked tool of the server, also when the bot
+// named one tool in request_unlock: the pages must not show that tool as the
+// scope of the unlock.
+func TestWindowRequestShowsItUnlocksAllLockedTools(t *testing.T) {
+	e := newEnv(t, true)
+	ctx := t.Context()
+	minutes := 30
+	st, err := e.svc.RequestUnlock(ctx, unlock.Ask{Bot: "alpha", Server: "mail", Tool: "cancel_job", Minutes: &minutes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mustLogin()
+
+	_, body := e.get("/unlock/r/" + st.Request.ID)
+	if !strings.Contains(body, "all locked tools") {
+		t.Errorf("request page of a time window does not say that it unlocks all locked tools:\n%s", body)
+	}
+	if !strings.Contains(body, "asked about") || !strings.Contains(body, "cancel_job") {
+		t.Errorf("request page does not name the tool the bot asked about:\n%s", body)
+	}
+	_, overview := e.get("/unlock")
+	if !strings.Contains(overview, "all locked tools") {
+		t.Errorf("open requests do not say that the time window unlocks all locked tools:\n%s", overview)
+	}
+
+	if resp, _ := e.post("/unlock/r/"+st.Request.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {"15"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("grant = %d", resp.StatusCode)
+	}
+	_, overview = e.get("/unlock")
+	if !strings.Contains(overview, "all locked tools") {
+		t.Errorf("active unlocks do not say that the time window unlocks all locked tools:\n%s", overview)
+	}
+}
+
+// A single-call request is bound to its tool, and the page says what happens
+// when the operator picks a duration instead.
+func TestSingleCallRequestShowsItsToolAndTheEffectOfADuration(t *testing.T) {
+	e := newEnv(t, true)
+	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{Bot: "alpha", Server: "mail", Tool: "cancel_job", Args: []byte("{}")}))
+	if !ok {
+		t.Fatal("Gate() did not create a single-call request")
+	}
+	e.mustLogin()
+	_, body := e.get("/unlock/r/" + le.Request.ID)
+	if !strings.Contains(body, "one call of") || !strings.Contains(body, "cancel_job") {
+		t.Errorf("request page of a single call does not show its tool:\n%s", body)
+	}
+	if !strings.Contains(body, "unlocks all locked tools of mail") {
+		t.Errorf("request page does not say that a duration unlocks all locked tools:\n%s", body)
+	}
+}

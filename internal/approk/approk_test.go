@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,25 @@ type env struct {
 	st     *store.Store
 	clk    *clock.Fake
 	cb     *httptest.Server
+	logs   *logBuffer
+}
+
+// logBuffer collects log output written from several goroutines.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func newEnv(t *testing.T) *env {
@@ -58,14 +78,15 @@ func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Approver: client,
+	logs := &logBuffer{}
+	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Approver: client, Logger: slog.New(slog.NewTextHandler(logs, nil)),
 		Limits: func(server string) (int, bool) { return 60, server == "mail" }})
 	cb := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
 		Secret: secret, Clock: clk, Deliveries: st, Reconciler: svc,
 	}))
 	t.Cleanup(cb.Close)
 	fake.Callback, fake.Secret = cb.URL, secret
-	return &env{fake: fake, client: client, svc: svc, st: st, clk: clk, cb: cb}
+	return &env{fake: fake, client: client, svc: svc, st: st, clk: clk, cb: cb, logs: logs}
 }
 
 func (e *env) request(t *testing.T) store.UnlockRequest {
@@ -154,6 +175,41 @@ func TestCallbackTriggersReadBackAndGrantsOnce(t *testing.T) {
 	got, _ := e.st.GetRequest(ctx, r.ID)
 	if got.State != store.StateGranted || got.DecidedVia != "approk" {
 		t.Errorf("request = %+v", got)
+	}
+}
+
+// The log line of the grant says that a callback brought the approval and
+// that it unlocks every locked tool, although the request named one.
+func TestCallbackGrantIsLoggedWithTriggerAndScope(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	e.fake.SetState(r.RunID, "succeeded")
+	if status, _, err := e.fake.Notify(t.Context(), r.RunID, "run_finished"); err != nil || status != http.StatusOK {
+		t.Fatalf("Notify(run_finished) = %d, %v", status, err)
+	}
+	var line string
+	for l := range strings.SplitSeq(e.logs.String(), "\n") {
+		if strings.Contains(l, "unlock granted") {
+			line = l
+		}
+	}
+	for _, want := range []string{"via=approk", "trigger=callback", "kind=window", `scope="all locked tools"`, "tool=send_mail"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log line %q does not contain %q", line, want)
+		}
+	}
+}
+
+// The approver sees the reason of the run, so it says what a time window
+// unlocks: every locked tool, not only the one the bot asked about.
+func TestRunReasonOfATimeWindowSaysItUnlocksAllLockedTools(t *testing.T) {
+	e := newEnv(t)
+	r := e.request(t)
+	want := `"reason":"MCPortal unlock request `+r.ID[:8]+`: all locked tools of mail for 15 minutes"`
+	for _, body := range e.fake.Bodies() {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("run request = %s, want %s", body, want)
+		}
 	}
 }
 
