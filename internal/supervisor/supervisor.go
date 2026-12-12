@@ -485,8 +485,10 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 
 // Call calls a tool, waking or reconnecting the server first. If the
 // connection fails after the call was sent, the call is repeated once only
-// for tools with readOnlyHint; otherwise ErrCallInterrupted is returned and
-// the server reconnects in the background.
+// for tools with readOnlyHint that are not locked; otherwise
+// ErrCallInterrupted is returned and the server reconnects in the
+// background. A locked tool passed the unlock gate for this one call (an
+// operator approved a single call), so it is never sent a second time.
 func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
 	s, err := sv.lookup(name)
 	if err != nil {
@@ -503,7 +505,7 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && readOnly(r.tools, tool) {
+		if attempt == 0 && readOnly(r.tools, tool) && !s.info().Config.Locked(tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)

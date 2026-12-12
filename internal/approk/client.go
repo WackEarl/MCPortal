@@ -155,7 +155,9 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 		short = short[:8]
 	}
 	reason := "MCPortal unlock request " + short
-	if r.Minutes > 0 {
+	if r.Minutes == 0 {
+		reason += fmt.Sprintf(": one call of %s on %s", r.Tool, r.Server)
+	} else {
 		// The tool of a time-window request is only what the bot asked
 		// about; the approver has to learn what the approval covers.
 		reason += fmt.Sprintf(": %s of %s for %d minutes", store.ScopeAllTools, r.Server, r.Minutes)
@@ -210,11 +212,34 @@ type runEnvelope struct {
 		State     string            `json:"state"`
 		CreatedAt time.Time         `json:"created_at"`
 	} `json:"run"`
+	// Approval is the approval record of the run. A run of an action that
+	// needs no approval has none.
+	Approval *approvalRecord `json:"approval"`
+}
+
+// approvalRecord is the part of approk's approval that MCPortal reads.
+type approvalRecord struct {
+	State     string `json:"state"`
+	DecidedBy string `json:"decided_by"`
+}
+
+// decidedByUser is the prefix of approk's decided_by when a signed-in person
+// decided.
+const decidedByUser = "user:"
+
+// approvedByPerson reports whether the run carries an approval that a person
+// gave. A run can also succeed without one, when the action is set to
+// "approval: none"; that must never unlock anything.
+func approvedByPerson(a *approvalRecord) bool {
+	return a != nil && a.State == "approved" && len(a.DecidedBy) > len(decidedByUser) && strings.HasPrefix(a.DecidedBy, decidedByUser)
 }
 
 // Reconcile reads the run back (GET /api/v1/runs/{id}). Only a fixed run
-// of the unlock action in state "succeeded" counts as approved; its
-// parameters are returned for the comparison with MCPortal's own record.
+// of the unlock action in state "succeeded" that carries an approval given
+// by a person counts as approved; its parameters are returned for the
+// comparison with MCPortal's own record. A run that succeeded without such an
+// approval (an action set to "approval: none") ends the request without a
+// grant.
 func (c *Client) Reconcile(ctx context.Context, run unlock.RunRef) (unlock.Outcome, error) {
 	var env runEnvelope
 	if err := c.do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(run.ID), nil, &env); err != nil {
@@ -227,7 +252,24 @@ func (c *Client) Reconcile(ctx context.Context, run unlock.RunRef) (unlock.Outco
 		return out, nil
 	}
 	out.Decision = decision(r.State)
+	if out.Decision == unlock.Approved && !approvedByPerson(env.Approval) {
+		out.Decision, out.Detail = unlock.Ended, out.Detail+" without an approval by a person"
+	}
 	return out, nil
+}
+
+// ActionApproval returns the approval setting of the unlock action in approk
+// ("required", "none" or "disabled"), read from GET /api/v1/actions/{id}.
+func (c *Client) ActionApproval(ctx context.Context) (string, error) {
+	var env struct {
+		Summary struct {
+			Approval string `json:"approval"`
+		} `json:"summary"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/v1/actions/"+url.PathEscape(c.action), nil, &env); err != nil {
+		return "", err
+	}
+	return env.Summary.Approval, nil
 }
 
 // decision maps approk's run states.

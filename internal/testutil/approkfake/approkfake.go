@@ -30,6 +30,9 @@ type Run struct {
 	Params    map[string]string
 	State     string
 	CreatedAt time.Time
+	// NoApproval marks a run that needs no approval (an action set to
+	// "approval: none"): it has no approval record.
+	NoApproval bool
 }
 
 // Fake is the fake approk server.
@@ -47,6 +50,9 @@ type Fake struct {
 	cancels       []string
 	Callback      string
 	Secret        string
+	// ActionApproval is the approval setting the fake reports for its
+	// action; default "required".
+	ActionApproval string
 }
 
 var (
@@ -61,6 +67,7 @@ func New(action string) *Fake {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/actions/{id}/runs", f.requestRun)
 	mux.HandleFunc("GET /api/v1/runs/{id}", f.getRun)
+	mux.HandleFunc("GET /api/v1/actions/{id}", f.getAction)
 	mux.HandleFunc("POST /api/v1/runs/{id}/cancel", f.cancelRun)
 	f.Server = httptest.NewServer(f.auth(mux))
 	return f
@@ -166,6 +173,9 @@ func (f *Fake) getRun(w http.ResponseWriter, r *http.Request) {
 			"id": run.ID, "action_id": run.Action, "kind": "fixed", "params": run.Params, "state": run.State,
 			"created_at": run.CreatedAt, "started_at": time.Time{}, "finished_at": time.Time{}, "parts": []any{},
 		}}
+		if !run.NoApproval {
+			out["approval"] = approvalOf(run)
+		}
 	}
 	f.mu.Unlock()
 	if !ok {
@@ -173,6 +183,51 @@ func (f *Fake) getRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// approvalOf is the approval record approk keeps for a run: approved by a
+// person once the run is past its approval, denied when it was denied.
+func approvalOf(run *Run) map[string]any {
+	ap := map[string]any{"id": "ap-" + run.ID, "run_id": run.ID, "state": "pending"}
+	switch run.State {
+	case "succeeded", "running", "queued":
+		ap["state"], ap["decided_by"] = "approved", "user:operator"
+	case "denied":
+		ap["state"], ap["decided_by"] = "denied", "user:operator"
+	}
+	return ap
+}
+
+func (f *Fake) getAction(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("id") != f.Action {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such action", "code": "not_found"})
+		return
+	}
+	f.mu.Lock()
+	approval := f.ActionApproval
+	f.mu.Unlock()
+	if approval == "" {
+		approval = "required"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"summary": map[string]any{"id": f.Action, "approval": approval}})
+}
+
+// SetActionApproval changes the approval setting the fake reports for its
+// action.
+func (f *Fake) SetActionApproval(v string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ActionApproval = v
+}
+
+// SetNoApproval makes the run one that needs no approval: it has no
+// approval record, like a run of an action set to "approval: none".
+func (f *Fake) SetNoApproval(runID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.runs[runID]; ok {
+		r.NoApproval = true
+	}
 }
 
 // cancelRun is approk's cancel: open runs become cancelled (202), runs that

@@ -254,6 +254,11 @@ func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.Ca
 // everything.
 func (h *Hub) SetAccess(a *config.Access) { h.access.Store(a) }
 
+// Allows reports whether bot may use server, by the access lists set with
+// SetAccess. Other endpoints that show servers to a bot use it, so that they
+// show what the hub shows.
+func (h *Hub) Allows(bot, server string) bool { return h.access.Load().Allows(bot, server) }
+
 // allowed reports whether the bot of ctx may use server. A request without a
 // bot (which the authentication in front of the hub never lets through) is
 // not restricted.

@@ -265,7 +265,7 @@ type Call struct {
 // *CooldownError after a recent denial or a *LockedError with the pending
 // request, creating a single-call request for this call if none is open.
 func (s *Service) Gate(ctx context.Context, c Call) error {
-	_, window, err := s.opts.Store.WindowUntil(ctx, c.Bot, c.Server)
+	_, window, err := s.windowUntil(ctx, c.Bot, c.Server)
 	if err != nil {
 		return err
 	}
@@ -443,7 +443,7 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if minutes <= 0 {
 		return Status{}, fmt.Errorf("%w: single-call unlocks are requested by calling the tool itself", ErrNotAllowed)
 	}
-	until, ok, err := s.opts.Store.WindowUntil(ctx, a.Bot, a.Server)
+	until, ok, err := s.windowUntil(ctx, a.Bot, a.Server)
 	if err != nil {
 		return Status{}, err
 	}
@@ -480,7 +480,74 @@ func (s *Service) Lock(ctx context.Context, bot, server string) (int, error) {
 
 // UnlockedUntil returns the end of the bot's time-window grant for server.
 func (s *Service) UnlockedUntil(ctx context.Context, bot, server string) (time.Time, bool, error) {
-	return s.opts.Store.WindowUntil(ctx, bot, server)
+	return s.windowUntil(ctx, bot, server)
+}
+
+// windowLimit is the longest a time window of server may last now: the
+// current maxMinutes, or nothing once the server has no unlock settings or
+// allows single calls only.
+func (s *Service) windowLimit(server string) time.Duration {
+	maxMinutes, locked := s.opts.Limits(server)
+	if !locked || maxMinutes <= 0 {
+		return 0
+	}
+	return time.Duration(maxMinutes) * time.Minute
+}
+
+// windowUntil returns the end of the bot's time-window grant for server as
+// the current settings allow it. A window is granted with the maxMinutes of
+// that moment; if the configuration was reloaded with a lower limit (or
+// without unlock settings) since, the window ends at most that limit after
+// it began, so that a lowered limit acts at once.
+func (s *Service) windowUntil(ctx context.Context, bot, server string) (time.Time, bool, error) {
+	windows, err := s.opts.Store.ActiveWindows(ctx, bot, server)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	limit, now := s.windowLimit(server), s.opts.Clock.Now()
+	var until time.Time
+	for _, g := range windows {
+		end := g.ExpiresAt
+		if capped := g.CreatedAt.Add(limit); capped.Before(end) {
+			end = capped
+		}
+		if end.After(now) && end.After(until) {
+			until = end
+		}
+	}
+	return until, !until.IsZero(), nil
+}
+
+// clampWindows applies the current limits to the stored windows, so that the
+// overview shows what is allowed and the sweeper's expiry fires at the right
+// time. It returns the servers that lost a window.
+func (s *Service) clampWindows(ctx context.Context) []string {
+	grants, err := s.opts.Store.ListGrants(ctx)
+	if err != nil {
+		s.log.Error("listing grants to apply the limits failed", "error", err.Error())
+		return nil
+	}
+	seen := map[string]bool{}
+	var ended []string
+	for _, g := range grants {
+		if g.Kind != store.KindWindow || seen[g.Server] {
+			continue
+		}
+		seen[g.Server] = true
+		limit := s.windowLimit(g.Server)
+		n, shortened, err := s.opts.Store.ClampWindows(ctx, g.Server, limit)
+		if err != nil {
+			s.log.Error("applying the limit of a server to its time windows failed", "server", g.Server, "error", err.Error())
+			continue
+		}
+		if n+shortened > 0 {
+			s.log.Info("time windows cut to the current limit of the server", "server", g.Server, "ended", n, "shortened", shortened, "maxMinutes", int(limit/time.Minute))
+		}
+		if n > 0 {
+			ended = append(ended, g.Server)
+		}
+	}
+	return ended
 }
 
 // Decide grants or denies a pending request from the operator (CLI or
@@ -589,6 +656,7 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 	case Rejected:
 		_, err = s.opts.Store.Decide(ctx, store.Decision{RequestID: r.ID, Via: "approk", Actor: "approk", Detail: out.Detail})
 	default:
+		s.log.Info("approval ended without a grant", "bot", r.Bot, "server", r.Server, "request", r.ID, "detail", out.Detail)
 		err = s.opts.Store.EndRequest(ctx, r.ID, "approk", out.Detail)
 	}
 	if errors.Is(err, store.ErrNotPending) {
@@ -640,7 +708,7 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 	if err != nil {
 		s.log.Error("unlock sweep failed", "error", err.Error())
 	}
-	s.grantsEndedAsync(ctx, wg, ended)
+	s.grantsEndedAsync(ctx, wg, append(ended, s.clampWindows(ctx)...))
 	if s.opts.Approver == nil {
 		return
 	}

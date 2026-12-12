@@ -91,6 +91,9 @@ type apConfig struct {
 	// profile is part of what an approval is bound to, so changing it makes
 	// open approvals stale.
 	Script string
+	// NoApproval sets the unlock action to "approval: none": its runs
+	// succeed without anybody approving them.
+	NoApproval bool
 	// Other adds a second action, "other-action", with the same parameters.
 	Other bool
 	// Addr is the address to try first (default: a free one); only the test
@@ -113,6 +116,9 @@ func (c apConfig) config(addr, dir, target string) string {
 
 func (c apConfig) action(id string) string {
 	a := strings.Replace(contractAction, "id: mcportal-unlock", "id: "+id, 1)
+	if c.NoApproval {
+		a = strings.Replace(a, "approval: required", "approval: none", 1)
+	}
 	if c.Script != "" {
 		a = strings.Replace(a, "executor: mcportal\n    language: http\n    code: \"call health\"", "executor: scr\n    language: sh\n    code: \"true\"", 1)
 	}

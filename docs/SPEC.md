@@ -104,7 +104,7 @@ Every change is logged with server name and field names (without values).
 
 ### 4.3 Design choices
 1. **Reconnect on the next call.** If an HTTP server is `down` at call time, MCPortal tries to reconnect **immediately** (10 s) and then runs the call. The background backoff is short and capped: 1 s, doubling, **cap 30 s**, jitter, reset after 60 s stable; continuous, never gives up.
-2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true`; otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
+2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true` and is not locked (a locked tool passed the gate for one approved call); otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
 3. **Clear errors** with a code and a cause (see 5.2).
 4. **Clean process hygiene:** children in their own process group, stderr in a bounded ring buffer plus debug log with server name, zombies handled by a `cmd.Wait` goroutine and `tini` in the image.
 5. **Clean shutdown:** SIGTERM → stop accepting, after 5 s abort running calls, stop children by process group (at most 2 s), close DB, **exit code 0 within 8 s** (CI test). Docker's default stop timeout is 10 s; exceeding it ends in SIGKILL and exit code 137.
@@ -165,7 +165,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 - **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers **all** locked tools of the server; fixed expiry, use does not extend it. The `tool` of a `request_unlock` only tells the operator what the bot wants to call; it does not narrow the window. Every place that shows a time-window request or grant (password page, `mcportal unlock list`, the reason of the approk run, the audit detail `scope=…`, the log line) says "all locked tools".
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
 - **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), keys of one object that differ only in case (`path` and `Path`, which Go's `encoding/json` matches to the same struct field), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
-- The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
+- The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged). The limit also applies to windows that already exist: after a reload with a lower `maxMinutes` a window ends at most that long after it began; with `maxMinutes: 0` or without `unlock` settings it ends at once. The gate computes this per call, the sweeper writes it to the stored grants (audit `grant_shortened` and `grant_revoked`).
 - Denial → `deny_cooldown` of 2 min for the same bot+server combination. The first call of the same bot to the same tool after the cooldown, within an hour of the denial, gets `denied` once (with the time of the denial), unless the bot already got `deny_cooldown` for that tool; only the next call creates a new request. Which bots were told is kept in memory (at most 10,000 entries, each for an hour), so after a restart a recent denial can be reported once more; grants and requests are not affected by it.
 - All data in SQLite; grants survive restarts; **no in-memory cache**, the gate reads per call (local, indexed), so CLI changes take effect immediately.
 - **Sweeper** every 5 s: remove expired grants/requests; when the last grant of an on-demand server ends, put it to sleep.
@@ -263,7 +263,7 @@ SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `client
 `serve`, `packages install|list|prune`, `update [--install]` (fixed packages, 12.7), `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
-`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, `memoryBytes` of running stdio servers (12.8), version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
+`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: the servers of the bot's access list, status, config errors, `memoryBytes` of running stdio servers (12.8), version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
 
 ---
 
@@ -359,7 +359,7 @@ By default every bot reaches every server. The optional top-level object `bots` 
 | `GET /readyz` | `200 {"status":"ok"}` once the servers of the config exist **and** the database answers a ping within 2 s, otherwise `503 {"status":"not ready"}` |
 | `GET /version` | `200 {"version":"<version>"}` |
 
-The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` stays as before (with a bot token it lists the servers).
+The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` stays as before (with a bot token it lists the servers the bot may use).
 
 **Metrics** in the Prometheus text format (0.0.4) on `GET /metrics`, **off by default**:
 - `MCPORTAL_METRICS_TOKEN` (min. 16 printable characters, `_FILE` allowed) turns it on at `/metrics` of the main address; scrapers send `Authorization: Bearer <token>`. Anything else is `401`, compared in constant time.

@@ -558,6 +558,75 @@ func (s *Store) WindowUntil(ctx context.Context, bot, server string) (time.Time,
 	return fromMS(until.Int64), true, nil
 }
 
+// ActiveWindows returns the active time-window grants of bot for server.
+func (s *Store) ActiveWindows(ctx context.Context, bot, server string) ([]Grant, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, bot, server, tool, arg_hash, created_at, expires_at, request_id, via
+		FROM grants WHERE bot = ? AND server = ? AND kind = 'window' AND expires_at > ? ORDER BY expires_at`, bot, server, ms(s.clock.Now()))
+	if err != nil {
+		return nil, fmt.Errorf("read grants: %w", err)
+	}
+	defer rows.Close()
+	var out []Grant
+	for rows.Next() {
+		var g Grant
+		var created, expires int64
+		if err := rows.Scan(&g.ID, &g.Kind, &g.Bot, &g.Server, &g.Tool, &g.ArgHash, &created, &expires, &g.RequestID, &g.Via); err != nil {
+			return nil, fmt.Errorf("read grants: %w", err)
+		}
+		g.CreatedAt, g.ExpiresAt = fromMS(created), fromMS(expires)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// ClampWindows makes the active time-window grants of server fit a limit
+// that was lowered after they were granted: a window ends at most limit after
+// it began. Windows that already lasted the limit are ended; with limit <= 0 (the
+// server allows single calls only, or is not locked any more) all of them
+// end. It returns how many were ended and how many were shortened.
+func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Duration) (ended, shortened int, _ error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+	}
+	defer tx.Rollback()
+	now := ms(s.clock.Now())
+	maxMS := limit.Milliseconds()
+	q, args := `DELETE FROM grants WHERE server = ? AND kind = 'window' AND expires_at > ?`, []any{server, now}
+	if maxMS > 0 {
+		q, args = q+` AND created_at + ? <= ?`, append(args, maxMS, now)
+	}
+	gone, err := deleteReturning(ctx, tx, q+` RETURNING kind, bot, server, tool, via, request_id`, args, "mcportal")
+	if err != nil {
+		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+	}
+	if n := len(gone); n > 0 {
+		if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "grant_revoked", Server: server,
+			Detail: fmt.Sprintf("grants=%d reason=the limit of the server was lowered", n)}); err != nil {
+			return 0, 0, err
+		}
+	}
+	if maxMS > 0 {
+		res, err := tx.ExecContext(ctx, `UPDATE grants SET expires_at = created_at + ? WHERE server = ? AND kind = 'window' AND expires_at > created_at + ?`, maxMS, server, maxMS)
+		if err != nil {
+			return 0, 0, fmt.Errorf("clamp grants: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		shortened = int(n)
+		if shortened > 0 {
+			if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "grant_shortened", Server: server,
+				Detail: fmt.Sprintf("grants=%d maxMinutes=%d", shortened, int(limit/time.Minute))}); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+	}
+	s.notify(gone...)
+	return len(gone), shortened, nil
+}
+
 // ConsumeOnce uses up a matching single-call grant. It reports whether one
 // existed; two concurrent calls never consume the same grant.
 func (s *Store) ConsumeOnce(ctx context.Context, bot, server, tool, argHash string) (bool, error) {

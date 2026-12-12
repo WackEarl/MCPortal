@@ -4,7 +4,7 @@ MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval o
 
 ## What approk sees
 
-approk receives exactly five parameters: `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`; for a request for minutes the reason ends with `: all locked tools of <server> for <minutes> minutes`, because a time window covers every locked tool of the server, not only the `tool` parameter. **Tool arguments never leave MCPortal**; for single-call requests MCPortal keeps only their SHA-256 hash.
+approk receives exactly five parameters: `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`; for a request for a single call the reason ends with `: one call of <tool> on <server>`, and for a request for minutes with `: all locked tools of <server> for <minutes> minutes`, because a time window covers every locked tool of the server, not only the `tool` parameter. **Tool arguments never leave MCPortal**; for single-call requests MCPortal keeps only their SHA-256 hash.
 
 ## Flow
 
@@ -14,10 +14,12 @@ approk receives exactly five parameters: `server`, `minutes` (0 = only this one 
 4. MCPortal learns about it in one of two ways, both ending in the same check:
    - **Callback** (optional): approk posts to `/approk/callback`. MCPortal checks the signature (`X-Approk-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`, compared in constant time; `t` at most 5 minutes old and at most 1 minute in the future; body at most 64 KiB; POST only; any failure is `401` without a reason), drops known delivery IDs (`delivery_id` from the signed body; the `X-Approk-Delivery` header must agree; IDs are kept 24 hours) and ignores runs that do not belong to one of its pending requests (a run that approk reports before MCPortal has recorded it, which can happen within the first moments after a request, is remembered for a minute, at most 128 of them, and read back as soon as it is recorded). **A callback grants nothing itself**: it only triggers the read-back below. If the read-back fails, the answer is `503`, so approk retries.
    - **Polling**: every 5 seconds MCPortal reads back the runs of its pending requests. Unlocks work without a callback URL.
-5. **Read-back** with MCPortal's own token: `GET /api/v1/runs/{id}`. MCPortal grants only if `run.action_id` is the unlock action, `run.kind` is `fixed`, `run.state` is `succeeded`, `run.params` equal its own record (server, minutes, tool, code, bot) and `run.created_at` is not older than the request (1 minute tolerance for clock differences). `denied` ends the request with a 2-minute cooldown for the bot and server; `expired`, `stale`, `cancelled`, failed and other final states end it without a grant; waiting and running states change nothing.
+5. **Read-back** with MCPortal's own token: `GET /api/v1/runs/{id}`. MCPortal grants only if `run.action_id` is the unlock action, `run.kind` is `fixed`, `run.state` is `succeeded`, the run carries an `approval` that a person gave (`approval.state` is `approved` and `approval.decided_by` starts with `user:`), `run.params` equal its own record (server, minutes, tool, code, bot) and `run.created_at` is not older than the request (1 minute tolerance for clock differences). `denied` ends the request with a 2-minute cooldown for the bot and server; `expired`, `stale`, `cancelled`, failed and other final states end it without a grant, and so does a `succeeded` run without an approval by a person (see below); waiting and running states change nothing.
 6. The state change `pending → granted` is atomic, so a run grants at most once, whichever of callback and poll comes first. The duration and the binding come from MCPortal's own request, never from approk; the duration is capped to the server's current `maxMinutes`.
 
 ## Setup in approk
+
+Keep the action on `approval: required`. With `approval: none` approk runs every request by itself, so a run succeeds although nobody decided; MCPortal never unlocks on such a run and ends the request, and it logs a warning at start if the action does not require an approval.
 
 The action (one file in approk's actions directory):
 

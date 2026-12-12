@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,5 +589,30 @@ func TestOnStatusReportsEveryChangeInOrder(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got, cmp.AllowUnexported(statusChange{})); diff != "" {
 		t.Errorf("status changes (-want +got):\n%s", diff)
+	}
+}
+
+// A call to a locked tool passed the unlock gate once, for one call. When the
+// connection breaks after the call was sent, it is not sent again, not even
+// for a tool that the upstream marks as read-only: the approval was for one
+// call.
+func TestLockedToolIsNeverRetried(t *testing.T) {
+	h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "unlock": {"tools": ["read"]}}}}`)
+	var sent atomic.Int32
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		c := newFakeConn()
+		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+			if sent.Add(1) == 1 {
+				return nil, transportErr()
+			}
+			return &mcp.CallToolResult{}, nil
+		}
+		return c, nil
+	})
+	if _, err := h.sv.Call(t.Context(), "s", "read", nil); !errors.Is(err, ErrCallInterrupted) {
+		t.Errorf("Call(locked read-only tool) error = %v, want ErrCallInterrupted", err)
+	}
+	if n := sent.Load(); n != 1 {
+		t.Errorf("the locked call was sent %d times, want 1 (no retry)", n)
 	}
 }

@@ -128,7 +128,7 @@ func TestRunRequestCarriesOnlyTheFiveParameters(t *testing.T) {
 		if bytes.Contains(body, []byte("secret-recipient")) || bytes.Contains(body, []byte("top secret")) {
 			t.Errorf("tool arguments sent to approk: %s", body)
 		}
-		if !bytes.Contains(body, []byte(`"reason":"MCPortal unlock request `+le.Request.ID[:8]+`"`)) {
+		if !bytes.Contains(body, []byte(`"reason":"MCPortal unlock request `+le.Request.ID[:8]+`: one call of send_mail on mail"`)) {
 			t.Errorf("reason missing: %s", body)
 		}
 	}

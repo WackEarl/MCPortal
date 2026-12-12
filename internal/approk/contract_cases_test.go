@@ -593,3 +593,22 @@ func TestContractStartSurvivesATakenAddress(t *testing.T) {
 		t.Errorf("GET %s/version = %d", ap.base, resp.StatusCode)
 	}
 }
+
+// The unlock action in approk is set to "approval: none", so the run succeeds
+// by itself, with nobody approving it: the request ends without a grant, and
+// the action's setting is readable for the start-up warning.
+func TestContractRunWithoutApprovalGrantsNothing(t *testing.T) {
+	r := newRig(t, rigOptions{config: apConfig{NoApproval: true}})
+	if got, err := r.client.ActionApproval(r.ctx); err != nil || got != "none" {
+		t.Errorf("ActionApproval() = %q, %v; want none", got, err)
+	}
+	req := r.request("auto-bot")
+	got := r.waitEnded("MCPortal to end the request of the run without approval", req.ID, 30*time.Second)
+	if out, err := r.client.Reconcile(r.ctx, unlock.RunRef{ID: req.RunID}); err != nil || out.Decision != unlock.Ended || out.Detail != "approk state succeeded without an approval by a person" {
+		t.Errorf("run at approk = %+v, %v; want a succeeded run without approval, ended", out, err)
+	}
+	if got.State == store.StateGranted {
+		t.Errorf("request = %s via %q, want ended without a grant", got.State, got.DecidedVia)
+	}
+	r.noGrant("auto-bot")
+}
