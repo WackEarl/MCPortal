@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,8 +39,12 @@ type callbackProxy struct {
 
 	mu       sync.Mutex
 	failLeft int
-	seen     []capturedCallback
-	failed   int
+	// lateEvent names an event whose callbacks are passed on lateBy later,
+	// as on a slow machine.
+	lateEvent string
+	lateBy    time.Duration
+	seen      []capturedCallback
+	failed    int
 }
 
 func newCallbackProxy(t *testing.T, fail int) *callbackProxy {
@@ -59,6 +64,9 @@ func newCallbackProxy(t *testing.T, fail int) *callbackProxy {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
+		if p.lateEvent != "" && r.Header.Get(approk.HeaderEvent) == p.lateEvent {
+			time.Sleep(p.lateBy)
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		p.to.ServeHTTP(w, r)
 	}))
@@ -70,6 +78,13 @@ func (p *callbackProxy) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.seen)
+}
+
+// has reports whether a callback of the given event (X-Approk-Event) arrived.
+func (p *callbackProxy) has(event string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.seen, func(cb capturedCallback) bool { return cb.header.Get(approk.HeaderEvent) == event })
 }
 
 func (p *callbackProxy) first() capturedCallback {
@@ -101,6 +116,9 @@ type rig struct {
 type rigOptions struct {
 	config        apConfig
 	failCallbacks int
+	// lateEvent and lateBy: see callbackProxy.
+	lateEvent string
+	lateBy    time.Duration
 	// approver wraps the real client (nil: use it as it is).
 	approver func(*approk.Client) unlock.Approver
 }
@@ -129,6 +147,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 		r.approver = o.approver(r.client)
 	}
 	r.proxy = newCallbackProxy(t, o.failCallbacks)
+	r.proxy.lateEvent, r.proxy.lateBy = o.lateEvent, o.lateBy
 	r.secret = firstLine(r.ap.cli("", "client", "callback", "mcportal", r.proxy.srv.URL))
 	if r.token == "" || r.secret == "" {
 		t.Fatal("approk printed no client token or callback secret")
@@ -362,11 +381,18 @@ func TestContractCallbacksRefusedPollingDecides(t *testing.T) {
 // A real callback replayed byte for byte is answered 200 without a read-back;
 // the same body with another signature or another body is refused.
 func TestContractReplayOfRealCallback(t *testing.T) {
-	r := newRig(t, rigOptions{})
+	// run_finished is the last callback of a run and reaches MCPortal after
+	// the others (here a second later, on a slow machine a few milliseconds).
+	r := newRig(t, rigOptions{lateEvent: "run_finished", lateBy: time.Second})
 	req := r.request("replay-bot")
 	r.op.approve(r.ctx, req.ApprovalURL)
 	waitFor(t, "the grant", func() bool { return r.state(req.ID).State == store.StateGranted })
-	waitFor(t, "a delivered callback", func() bool { return r.proxy.count() > 0 && r.rec.seen(req.RunID) })
+	// Count the read-backs only once approk has sent all of its callbacks and
+	// MCPortal has handled each of them; otherwise a late callback of its own
+	// would be taken for the replay.
+	waitFor(t, "all callbacks of the run", func() bool {
+		return r.proxy.has("run_finished") && r.rec.count() == r.proxy.count()
+	})
 	before := r.rec.count()
 	cb := r.proxy.first()
 
