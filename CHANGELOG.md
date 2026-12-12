@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-12
+
+Patch release after 1.0.1: the servers page and the audit log are compact on narrow screens. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 ### Changed
 
 - On narrow screens (phones), the servers page shows one compact card per server instead of one line per column: the name and the status on the first line, kind, uptime, tools, memory and CPU as small inline items, and the last error below in red if there is one. Values that are "-" are left out there. Wide screens keep the table. The full audit log is compact on narrow screens in the same way (time and event on the first line, actor, bot, server and tool as inline items, the detail below), and the recent activity on the unlock page puts time, actor and event on one line on narrow screens.
@@ -207,6 +211,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.2
 [1.0.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.1
 [1.0.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0
 [1.0.0-rc6]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc6
