@@ -29,17 +29,28 @@ type fakeApprover struct {
 
 	cancelCalls []string
 	cancelErr   error
+
+	// afterRequest, if set, runs once a run exists at the approval service
+	// and before Request returns it, like a callback that overtakes the
+	// answer.
+	afterRequest func(ApprovalRequest, RunRef)
 }
 
 func (f *fakeApprover) Request(_ context.Context, r ApprovalRequest) (RunRef, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.fail != nil {
+		f.mu.Unlock()
 		return RunRef{}, f.fail
 	}
 	f.n++
 	f.requests = append(f.requests, r)
-	return RunRef{ID: "run-" + strconv.Itoa(f.n), ApprovalURL: "https://approve.example/" + strconv.Itoa(f.n)}, nil
+	run := RunRef{ID: "run-" + strconv.Itoa(f.n), ApprovalURL: "https://approve.example/" + strconv.Itoa(f.n)}
+	hook := f.afterRequest
+	f.mu.Unlock()
+	if hook != nil {
+		hook(r, run)
+	}
+	return run, nil
 }
 
 func (f *fakeApprover) Reconcile(_ context.Context, run RunRef) (Outcome, error) {

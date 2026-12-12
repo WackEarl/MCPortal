@@ -211,6 +211,9 @@ type Service struct {
 	// denial the bot was last told about.
 	deniedMu   sync.Mutex
 	deniedTold map[deniedKey]time.Time
+	// early holds runs that a callback named before submit had recorded
+	// them.
+	early earlyRuns
 }
 
 // New returns a Service.
@@ -355,7 +358,21 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 	} else {
 		r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
 	}
+	s.reconcileEarly(actx, r.RunID)
 	return r, ""
+}
+
+// reconcileEarly applies the callback that named the run before it was
+// recorded, if there was one. It runs after the run is recorded; see
+// ReconcileRun for why no callback falls between the two. Failing to read
+// the run back is not fatal: polling reads it back at the next sweep.
+func (s *Service) reconcileEarly(ctx context.Context, runID string) {
+	if !s.early.take(runID, s.opts.Clock.Now()) {
+		return
+	}
+	if err := s.ReconcileRun(ctx, runID); err != nil {
+		s.log.Warn("applying an early approval callback failed; polling will retry", "run", runID, "error", err.Error())
+	}
 }
 
 // Ask is a bot's request_unlock.
@@ -484,13 +501,29 @@ func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minute
 }
 
 // ReconcileRun checks the run of a pending request at the approval service
-// and applies its outcome. Unknown runs and runs of requests that are no
-// longer pending are ignored, so every run grants at most once.
+// and applies its outcome. Runs of requests that are no longer pending are
+// ignored, so every run grants at most once.
+//
+// A callback can arrive before submit has recorded the run it belongs to,
+// because the run ID only exists once the approval service has answered.
+// Such an unknown run is remembered briefly (earlyRuns) and applied when
+// submit records it. The run is remembered first and looked up again
+// afterwards: a submit that recorded the run in between is then found by
+// the second lookup, and one that records it later finds the entry. If both
+// read the run back, the second read changes nothing: a request is decided
+// once. A run that is never recorded expires. The entry holds no decision:
+// the outcome always comes from the approval service and is checked against
+// MCPortal's own record.
 func (s *Service) ReconcileRun(ctx context.Context, runID string) error {
 	r, err := s.opts.Store.RequestByRun(ctx, runID)
 	if errors.Is(err, store.ErrNotFound) {
-		s.log.Debug("approval for an unknown run ignored", "run", runID)
-		return nil
+		s.early.add(runID, s.opts.Clock.Now())
+		r, err = s.opts.Store.RequestByRun(ctx, runID)
+		if errors.Is(err, store.ErrNotFound) {
+			s.log.Debug("approval for a run not recorded yet kept for a moment", "run", runID)
+			return nil
+		}
+		s.early.take(runID, s.opts.Clock.Now()) // recorded meanwhile: handled here
 	}
 	if err != nil {
 		return err

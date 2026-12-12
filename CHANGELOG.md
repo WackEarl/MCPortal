@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A callback from approk that arrived before MCPortal had recorded the run it names (the run ID only exists once approk has answered the request) was ignored with "approval for an unknown run ignored", and an approval or denial in it was only noticed at the next poll. Such a run is now remembered for a minute (at most 128 runs) and read back as soon as it is recorded. Nothing is decided by the callback itself: the outcome still comes from approk and is checked against MCPortal's own record, and the signature check and the replay protection are unchanged.
+
 ## [1.0.0] - 2026-12-12
 
 First stable release. Compared with rc6 it brings the approval deadline to approk, a one-time notice after a denial and a few fixes found in a live test. How to verify the release: [docs/releasing.md](docs/releasing.md).
