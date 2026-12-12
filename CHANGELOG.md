@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-12
+
+First stable release. Compared with rc6 it brings the approval deadline to approk, a one-time notice after a denial and a few fixes found in a live test. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
+> **Upgrading from rc6:** there is no database migration and nothing in your configuration has to change. The approk binding is tested against approk v1.0.0. approk's `approvals.ttl` has to be at least 10 minutes (the default is 24 hours), because MCPortal now asks for its request's validity as the approval deadline.
+
+### Added
+
+- approk runs carry `approval_ttl`, the time the unlock request has left (10 minutes for a new request). The approval in approk now ends together with the request, and approk's approval page shows MCPortal's deadline instead of approk's default of 24 hours.
+- `denied`: the first call of a bot to a tool after the denial cooldown, within an hour of the denial, gets the error code `denied` once, with the time of the denial, instead of silently creating a new request; the next call creates one. A bot that already got `deny_cooldown` for that tool is not told again. The notice is kept in memory (bounded, an hour per entry).
+- `mcportal doctor` warns when `MCPORTAL_PUBLIC_URL` is not set: the sign-in cookie is then Secure, so signing in over plain http:// fails, and bots get no link to their request.
+- `GET /` redirects to the unlock page (`/unlock`, and from there to the login) instead of answering 404.
+
+### Fixed
+
+- A sign-in whose cookie the browser did not send back now says "Sign-in cookie missing" with the likely cause, and logs a warning, instead of "Form expired".
+- The page of a decided request said that its arguments were too large to show (for example "2 bytes") although they had only been dropped after the decision; it now says that they are no longer kept.
+- The `wake_server` row in the specification now names `cpuPercent` and explains why it is absent right after a start (there is no earlier reading of the new process yet).
+
 ## [1.0.0-rc6] - 2026-12-12
 
 Sixth release candidate: a servers page with CPU and memory per server, stdio servers from fixed and locked packages, startup provisioning of the operator password and the bots' tokens from files, a Compose example with approk, and fixes in the metrics and the status answers. How to verify the release: [docs/releasing.md](docs/releasing.md).
@@ -154,6 +173,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0
 [1.0.0-rc6]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc5
 [1.0.0-rc4]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc4

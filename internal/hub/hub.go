@@ -691,6 +691,9 @@ func (h *Hub) unlockError(ctx context.Context, tool, server string, err error) *
 		te.unlock = h.newUnlockInfo(ctx, r, le.ApprovalError)
 		return te
 	}
+	if de, ok := errors.AsType[*unlock.DeniedError](err); ok {
+		return errorf(CodeDenied, "the operator denied the unlock request for this call at %s; calling again creates a new request", de.At.UTC().Format(time.RFC3339))
+	}
 	if ce, ok := errors.AsType[*unlock.CooldownError](err); ok {
 		return errorf(CodeDenyCooldown, "the operator denied unlocking server %q; do not ask again before %s", server, ce.Until.UTC().Format(time.RFC3339))
 	}

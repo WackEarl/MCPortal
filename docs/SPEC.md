@@ -129,13 +129,13 @@ Streamable HTTP via the go-sdk, **stateless** (every request authenticated on it
 | `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`. Filters applied. |
 | `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations. |
 | `call_tool` | `server`, `tool`, `arguments?` | Gate → filter → wake if needed → call. Upstream result unchanged (content, `structuredContent`, `_meta`, `isError`). |
-| `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. The answer has `server`, `status` and, for a running stdio server, `memoryBytes` (12.8). |
+| `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. The answer has `server`, `status` and, for a running stdio server, `memoryBytes` and `cpuPercent` (12.8). `cpuPercent` needs an earlier status reading of the running process, so it is absent right after a start (the usual case for a wake) and present when the server was already running. |
 | `sleep_server` | `server` | Stops immediately; restarted on the next call. The answer has `server` and `status`. |
 | `request_unlock` | `server`, `minutes?`, `tool?` | see 7. Visible only if at least one server has `unlock`. |
 | `lock_server` | `server` | Ends the bot's own grants for the server; can never unlock anything. |
 
 ### 5.2 Errors
-Tool errors (`isError: true`) with text `<code>: <message>` and a structured `code`: `unknown_server`, `unknown_tool`, `server_down`, `wake_timeout`, `locked`, `deny_cooldown`, `invalid_arguments`, `upstream_error`, `timeout`, `config_error`. Messages name the state and the next step; never hosts, headers, env values or paths.
+Tool errors (`isError: true`) with text `<code>: <message>` and a structured `code`: `unknown_server`, `unknown_tool`, `server_down`, `wake_timeout`, `locked`, `deny_cooldown`, `denied`, `invalid_arguments`, `upstream_error`, `timeout`, `config_error`. Messages name the state and the next step; never hosts, headers, env values or paths.
 
 ### 5.3 Gate order
 Auth → filter (unknown?) → unlock gate → wake → call. The filter acts before the wake, the gate before every forward.
@@ -166,7 +166,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
 - **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), keys of one object that differ only in case (`path` and `Path`, which Go's `encoding/json` matches to the same struct field), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
 - The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
-- Denial → `deny_cooldown` of 2 min for the same bot+server combination.
+- Denial → `deny_cooldown` of 2 min for the same bot+server combination. The first call of the same bot to the same tool after the cooldown, within an hour of the denial, gets `denied` once (with the time of the denial), unless the bot already got `deny_cooldown` for that tool; only the next call creates a new request. Which bots were told is kept in memory (at most 10,000 entries, each for an hour), so after a restart a recent denial can be reported once more; grants and requests are not affected by it.
 - All data in SQLite; grants survive restarts; **no in-memory cache**, the gate reads per call (local, indexed), so CLI changes take effect immediately.
 - **Sweeper** every 5 s: remove expired grants/requests; when the last grant of an on-demand server ends, put it to sleep.
 - **Gate** acts before every forward to a locked server (with `tools: ["*"]` for all tools; `list_tools`/`get_tool_schema` stay allowed so the bot knows what exists).

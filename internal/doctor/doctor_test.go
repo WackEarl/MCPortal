@@ -88,6 +88,18 @@ func wantLevel(t *testing.T, rs []Result, check string, want Level, detail strin
 	t.Errorf("%s: got %+v, want %s containing %q", check, got, want, detail)
 }
 
+func TestPublicURL(t *testing.T) {
+	var env Env
+	got := publicURL(&env)
+	if len(got) != 1 || got[0].Level != Warn || !strings.Contains(got[0].Detail, "MCPORTAL_PUBLIC_URL is not set") {
+		t.Errorf("publicURL(unset) = %+v, want a warning", got)
+	}
+	env.Settings = &config.Settings{PublicURL: "http://192.0.2.10:8080"}
+	if got := publicURL(&env); len(got) != 1 || got[0].Level != OK {
+		t.Errorf("publicURL(set) = %+v, want ok", got)
+	}
+}
+
 func TestHealthyInstallation(t *testing.T) {
 	env := baseEnv(t)
 	if env.Euid == int(*env.Settings.ChildUID) {

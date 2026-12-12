@@ -23,6 +23,7 @@ const (
 	CodeWakeTimeout      Code = "wake_timeout"
 	CodeLocked           Code = "locked"
 	CodeDenyCooldown     Code = "deny_cooldown"
+	CodeDenied           Code = "denied"
 	CodeInvalidArguments Code = "invalid_arguments"
 	CodeUpstreamError    Code = "upstream_error"
 	CodeTimeout          Code = "timeout"

@@ -113,6 +113,20 @@ func TestRunRequestCarriesOnlyTheFiveParameters(t *testing.T) {
 	}
 }
 
+// The run carries MCPortal's deadline, so approk ends the approval when
+// MCPortal ends the request instead of after its own default.
+func TestRunRequestCarriesTheRequestDeadline(t *testing.T) {
+	e := newEnv(t)
+	e.request(t)
+	bodies := e.fake.Bodies()
+	if len(bodies) == 0 {
+		t.Fatal("no run requested")
+	}
+	if !bytes.Contains(bodies[0], []byte(`"approval_ttl":"10m0s"`)) {
+		t.Errorf("run request = %s, want approval_ttl 10m0s (the request's validity)", bodies[0])
+	}
+}
+
 func TestCallbackTriggersReadBackAndGrantsOnce(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()

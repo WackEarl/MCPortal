@@ -111,6 +111,7 @@ func Run(ctx context.Context, env Env) []Result {
 	proc := readProcStatus(filepath.Join(env.ProcRoot, "self", "status"))
 	var out []Result
 	out = append(out, separation(&env, proc)...)
+	out = append(out, publicURL(&env)...)
 	out = append(out, dataDir(&env)...)
 	out = append(out, configFile(&env)...)
 	out = append(out, provisioning(&env)...)
@@ -121,6 +122,17 @@ func Run(ctx context.Context, env Env) []Result {
 	out = append(out, sandbox(ctx, &env)...)
 	out = append(out, kernel(&env, proc)...)
 	return out
+}
+
+// publicURL warns when MCPORTAL_PUBLIC_URL is not set: the session cookies
+// are then Secure, so a sign-in over plain http:// gets no cookie back, and
+// bots get no link to their unlock request.
+func publicURL(env *Env) []Result {
+	const check = "public URL"
+	if env.Settings == nil || env.Settings.PublicURL == "" {
+		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL is not set: the sign-in cookie is Secure, so signing in over plain http:// fails, and bots get no link to their unlock request; set it to the address the operator opens (an http:// address keeps the cookies usable without TLS)"}}
+	}
+	return []Result{{OK, check, env.Settings.PublicURL}}
 }
 
 // Failed reports whether any result is a failure.

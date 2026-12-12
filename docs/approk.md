@@ -8,7 +8,7 @@ approk receives exactly five parameters: `server`, `minutes` (0 = only this one 
 
 ## Flow
 
-1. A bot calls a locked tool, or calls `request_unlock`. MCPortal stores a request (random ID, 6-character code, valid 10 minutes, one open request per bot and server) and creates a run: `POST /api/v1/actions/mcportal-unlock/runs` with `{"params": {...}, "reason": "..."}`. It stores the `run_id` (unique) and hands `approval_url` and the code to the bot.
+1. A bot calls a locked tool, or calls `request_unlock`. MCPortal stores a request (random ID, 6-character code, valid 10 minutes, one open request per bot and server) and creates a run: `POST /api/v1/actions/mcportal-unlock/runs` with `{"params": {...}, "reason": "...", "approval_ttl": "10m0s"}`: `approval_ttl` is the time the request has left, so the approval in approk ends when the request does and approk shows that deadline instead of its own default (approk's `approvals.ttl` has to be at least 10 minutes, its default is 24 hours). It stores the `run_id` (unique) and hands `approval_url` and the code to the bot.
 2. The bot tells the operator the code; the operator compares it with the code shown in approk and approves (approk requires its own login and TOTP).
 3. approk runs the action. Its only part calls MCPortal's `/livez` (harmless, read-only); the run ends as `succeeded`.
 4. MCPortal learns about it in one of two ways, both ending in the same check:
@@ -124,7 +124,7 @@ sudo chmod 400 secrets/mcportal_secret_key secrets/approk_client_token
 sudo chmod 600 mcp.json
 
 export MCPORTAL_VERSION=<VERSION>   # an image tag, the release version without the leading v (1.0.0-rc6); releases: https://github.com/WackEarl/MCPortal/releases
-export APPROK_VERSION=<VERSION>     # an image tag, the release version without the leading v (1.0.0-rc9); releases: https://github.com/WackEarl/approk/releases
+export APPROK_VERSION=<VERSION>     # an image tag, the release version without the leading v (1.0.0); releases: https://github.com/WackEarl/approk/releases
 ```
 
 Permissions: the secret files have mode `0400`, so no other user of the host and none of the stdio servers can read them. Without `sudo`, make the directories searchable and the files readable by everyone instead (`chmod 755 . secrets actions && chmod 644 secrets/* approk.yaml actions/* mcp.json`). That works, but every user of the host can read the secrets, so only do it on a machine that you alone use; MCPortal also warns about a config file or secret file that every user can read. The named volumes get their owner from the images.
@@ -179,4 +179,4 @@ Then uncomment the three `approk_callback_secret` lines and the line `MCPORTAL_A
 
 ### Accounts from files
 
-Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They need MCPortal v1.0.0-rc6 and approk v1.0.0-rc9 or newer, the releases the example was checked with; see the changelogs. The callback URL and its signing secret are set with `approk client callback` in any case.
+Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They need MCPortal v1.0.0-rc6 and approk v1.0.0-rc9 or newer; the example is checked with MCPortal v1.0.0 and approk v1.0.0. The callback URL and its signing secret are set with `approk client callback` in any case.
