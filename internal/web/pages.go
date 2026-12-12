@@ -20,11 +20,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 //go:embed templates/*.html static/* static/fonts/*
@@ -426,20 +426,12 @@ func minutesFor(v requestView) []int {
 // prettyArgs indents the arguments and escapes invisible and
 // direction-changing characters, so that the text cannot hide anything.
 func prettyArgs(canon string) string {
-	var out strings.Builder
 	var buf bytes.Buffer
 	if err := json.Indent(&buf, []byte(canon), "", "  "); err != nil {
 		buf.Reset()
 		buf.WriteString(canon)
 	}
-	for _, r := range buf.String() {
-		if r != '\n' && (unicode.Is(unicode.Cf, r) || !unicode.IsPrint(r) && r != ' ') {
-			out.WriteString(`\u` + strconv.FormatInt(int64(r), 16))
-			continue
-		}
-		out.WriteRune(r)
-	}
-	return out.String()
+	return unlock.EscapeInvisible(buf.String())
 }
 
 // overviewData reads what the overview and its live fragment show.

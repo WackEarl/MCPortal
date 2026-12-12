@@ -67,7 +67,8 @@ func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
 		fake = approkfake.New(approk.DefaultAction)
 		t.Cleanup(fake.Close)
 	}
-	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token})
+	logs := &logBuffer{}
+	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token, Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,6 @@ func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	logs := &logBuffer{}
 	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Approver: client, Logger: slog.New(slog.NewTextHandler(logs, nil)),
 		Limits: func(server string) (int, bool) { return 60, server == "mail" }})
 	cb := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
@@ -108,28 +108,22 @@ func granted(t *testing.T, e *env) bool {
 	return ok
 }
 
-func TestRunRequestCarriesOnlyTheFiveParameters(t *testing.T) {
+// A time window has no arguments: the run carries the five parameters and
+// leaves "arguments" out.
+func TestRunRequestOfAWindowCarriesNoArguments(t *testing.T) {
 	e := newEnv(t)
-	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{
-		Bot: "alpha", Server: "mail", Tool: "send_mail", Args: []byte(`{"to": "secret-recipient@example.com", "body": "top secret"}`),
-	}))
-	if !ok || le.ApprovalError != "" {
-		t.Fatalf("Gate() = %v", le)
-	}
+	r := e.request(t)
 	runs := e.fake.Runs()
 	if len(runs) != 1 {
 		t.Fatalf("%d runs, want 1", len(runs))
 	}
 	p := runs[0].Params
-	if p["server"] != "mail" || p["minutes"] != "0" || p["tool"] != "send_mail" || p["code"] != le.Request.Code || p["bot"] != "alpha" || len(p) != 5 {
-		t.Errorf("run params = %v", p)
+	if p["server"] != "mail" || p["minutes"] != "15" || p["tool"] != "send_mail" || p["code"] != r.Code || p["bot"] != "alpha" || p["arguments"] != "" || len(p) != 6 {
+		t.Errorf("run params = %v, want the five parameters and an empty default for arguments", p)
 	}
 	for _, body := range e.fake.Bodies() {
-		if bytes.Contains(body, []byte("secret-recipient")) || bytes.Contains(body, []byte("top secret")) {
-			t.Errorf("tool arguments sent to approk: %s", body)
-		}
-		if !bytes.Contains(body, []byte(`"reason":"MCPortal unlock request `+le.Request.ID[:8]+`"`)) {
-			t.Errorf("reason missing: %s", body)
+		if bytes.Contains(body, []byte(`"arguments"`)) {
+			t.Errorf("run request of a time window = %s, want no arguments parameter", body)
 		}
 	}
 }

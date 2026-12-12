@@ -40,7 +40,7 @@ type Backend interface {
 
 // Unlocker is what the hub needs from the unlock service.
 type Unlocker interface {
-	Gate(ctx context.Context, c unlock.Call) error
+	Admit(ctx context.Context, c unlock.Call) (unlock.Admission, error)
 	RequestUnlock(ctx context.Context, a unlock.Ask) (unlock.Status, error)
 	Lock(ctx context.Context, bot, server string) (int, error)
 	Windows(ctx context.Context, bot, server string) ([]store.ToolWindow, error)
@@ -253,6 +253,11 @@ func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.Ca
 // config). It takes effect for the next request; a nil value allows
 // everything.
 func (h *Hub) SetAccess(a *config.Access) { h.access.Store(a) }
+
+// Allows reports whether bot may use server, by the access lists set with
+// SetAccess. Other endpoints that show servers to a bot use it, so that they
+// show what the hub shows.
+func (h *Hub) Allows(bot, server string) bool { return h.access.Load().Allows(bot, server) }
 
 // allowed reports whether the bot of ctx may use server. A request without a
 // bot (which the authentication in front of the hub never lets through) is
@@ -520,8 +525,13 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	}
 	// Gate before every forward to a locked tool (fail closed).
 	if info.Config.Locked(a.Tool) {
-		if te := h.gate(ctx, a); te != nil {
+		via, te := h.gate(ctx, a)
+		if te != nil {
 			return errorResult(te), nil
+		}
+		if via == unlock.ViaSingleCall {
+			// The operator approved this one call: it is never sent twice.
+			ctx = supervisor.WithoutRetry(ctx)
 		}
 	}
 	var callArgs any
@@ -672,17 +682,18 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	return result(map[string]any{"server": a.Server, "status": "locked", "endedGrants": n})
 }
 
-// gate checks a call to a locked tool. nil lets the call pass.
-func (h *Hub) gate(ctx context.Context, a args) *toolError {
+// gate checks a call to a locked tool. A nil error lets the call pass; via
+// says how.
+func (h *Hub) gate(ctx context.Context, a args) (unlock.Admission, *toolError) {
 	bot, ok := auth.Bot(ctx)
 	if !ok || h.opts.Unlocker == nil {
-		return errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", a.Tool, a.Server)
+		return 0, errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", a.Tool, a.Server)
 	}
-	err := h.opts.Unlocker.Gate(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
-	if err == nil {
-		return nil
+	via, err := h.opts.Unlocker.Admit(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
+	if err != nil {
+		return 0, h.unlockError(ctx, ToolCallTool, a.Server, err)
 	}
-	return h.unlockError(ctx, ToolCallTool, a.Server, err)
+	return via, nil
 }
 
 // unlockError maps errors of the unlock service.

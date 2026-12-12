@@ -46,6 +46,7 @@ params:
   - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+  - {name: arguments, type: string, max_len: 8192, default: ""}
 parts:
   - id: confirm
     title: "Confirm unlock"
@@ -91,6 +92,12 @@ type apConfig struct {
 	// profile is part of what an approval is bound to, so changing it makes
 	// open approvals stale.
 	Script string
+	// NoApproval sets the unlock action to "approval: none": its runs
+	// succeed without anybody approving them.
+	NoApproval bool
+	// NoArgumentsParam leaves the "arguments" parameter out of the action, as
+	// an action from before that parameter existed.
+	NoArgumentsParam bool
 	// Other adds a second action, "other-action", with the same parameters.
 	Other bool
 	// Addr is the address to try first (default: a free one); only the test
@@ -113,6 +120,13 @@ func (c apConfig) config(addr, dir, target string) string {
 
 func (c apConfig) action(id string) string {
 	a := strings.Replace(contractAction, "id: mcportal-unlock", "id: "+id, 1)
+	if c.NoApproval {
+		a = strings.Replace(a, "approval: required", "approval: none", 1)
+	}
+	// approk accepts free text in a parameter only if somebody approves the run.
+	if c.NoArgumentsParam || c.NoApproval {
+		a = strings.Replace(a, "  - {name: arguments, type: string, max_len: 8192, default: \"\"}\n", "", 1)
+	}
 	if c.Script != "" {
 		a = strings.Replace(a, "executor: mcportal\n    language: http\n    code: \"call health\"", "executor: scr\n    language: sh\n    code: \"true\"", 1)
 	}
@@ -564,10 +578,8 @@ func TestContractWithRealApprok(t *testing.T) {
 		if err != nil || out.Params["minutes"] != "0" || out.Params["tool"] != "send_mail" {
 			t.Fatalf("single-call run = %+v, %v", out, err)
 		}
-		for _, v := range out.Params {
-			if strings.Contains(v, "private-recipient") {
-				t.Fatal("tool arguments reached approk")
-			}
+		if want := `{"to":"private-recipient"}`; out.Params["arguments"] != want {
+			t.Fatalf("arguments at approk = %q, want %s: the approver is shown what will run", out.Params["arguments"], want)
 		}
 		op.approve(ctx, le.Request.ApprovalURL)
 		waitFor(t, "the single-call grant from polling", func() bool {

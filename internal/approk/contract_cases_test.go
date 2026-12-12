@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -592,4 +593,53 @@ func TestContractStartSurvivesATakenAddress(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET %s/version = %d", ap.base, resp.StatusCode)
 	}
+}
+
+// The unlock action in approk takes the arguments of a single call as an
+// optional parameter and shows them with the approval. An action without the
+// parameter refuses it as an unknown parameter; MCPortal then asks again with
+// the arguments in the reason.
+func TestContractSingleCallArgumentsAtApprok(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		config    apConfig
+		wantParam string
+	}{
+		{name: "action with the parameter", wantParam: `{"to":"x"}`},
+		{name: "action from before the parameter", config: apConfig{NoArgumentsParam: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t, rigOptions{config: tt.config})
+			le, ok := errors.AsType[*unlock.LockedError](r.svc.Gate(r.ctx, unlock.Call{Bot: "args-bot", Server: "mail", Tool: "send_mail", Args: json.RawMessage(`{"to": "x"}`)}))
+			if !ok || le.ApprovalError != "" || le.Request.RunID == "" {
+				t.Fatalf("Gate() = %+v, want a pending request with a run", le)
+			}
+			out, err := r.client.Reconcile(r.ctx, unlock.RunRef{ID: le.Request.RunID})
+			if err != nil || out.Params["tool"] != "send_mail" || out.Params["minutes"] != "0" {
+				t.Fatalf("run at approk = %+v, %v", out, err)
+			}
+			if got, has := out.Params["arguments"]; got != tt.wantParam || has != (tt.wantParam != "") {
+				t.Errorf("arguments = %q (present %v), want %q", got, has, tt.wantParam)
+			}
+		})
+	}
+}
+
+// The unlock action in approk is set to "approval: none", so the run succeeds
+// by itself, with nobody approving it: the request ends without a grant, and
+// the action's setting is readable for the start-up warning.
+func TestContractRunWithoutApprovalGrantsNothing(t *testing.T) {
+	r := newRig(t, rigOptions{config: apConfig{NoApproval: true}})
+	if got, err := r.client.ActionApproval(r.ctx); err != nil || got != "none" {
+		t.Errorf("ActionApproval() = %q, %v; want none", got, err)
+	}
+	req := r.request("auto-bot")
+	got := r.waitEnded("MCPortal to end the request of the run without approval", req.ID, 30*time.Second)
+	if out, err := r.client.Reconcile(r.ctx, unlock.RunRef{ID: req.RunID}); err != nil || out.Decision != unlock.Ended || out.Detail != "approk state succeeded without an approval by a person" {
+		t.Errorf("run at approk = %+v, %v; want a succeeded run without approval, ended", out, err)
+	}
+	if got.State == store.StateGranted {
+		t.Errorf("request = %s via %q, want ended without a grant", got.State, got.DecidedVia)
+	}
+	r.noGrant("auto-bot")
 }

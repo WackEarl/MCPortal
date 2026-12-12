@@ -104,7 +104,7 @@ Every change is logged with server name and field names (without values).
 
 ### 4.3 Design choices
 1. **Reconnect on the next call.** If an HTTP server is `down` at call time, MCPortal tries to reconnect **immediately** (10 s) and then runs the call. The background backoff is short and capped: 1 s, doubling, **cap 30 s**, jitter, reset after 60 s stable; continuous, never gives up.
-2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true`; otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
+2. **No blind retries:** if a call fails **after** it was sent, it is retried only if the tool declares `readOnlyHint: true` and the call did not use up a single-call grant (the operator approved that one call, so it is never sent twice; a call inside a time window is retried like any other); otherwise an error with a hint is returned, the server goes `down` and reconnects in the background.
 3. **Clear errors** with a code and a cause (see 5.2).
 4. **Clean process hygiene:** children in their own process group, stderr in a bounded ring buffer plus debug log with server name, zombies handled by a `cmd.Wait` goroutine and `tini` in the image.
 5. **Clean shutdown:** SIGTERM → stop accepting, after 5 s abort running calls, stop children by process group (at most 2 s), close DB, **exit code 0 within 8 s** (CI test). Docker's default stop timeout is 10 s; exceeding it ends in SIGKILL and exit code 137.
@@ -166,7 +166,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 - **Windows from earlier versions:** a time window written before this binding has no tool and covered every locked tool of its server. It is never read as a window for any tool: the database migration that introduces the binding ends such windows (the bot asks again) and writes one audit entry `grant_ended` per window that was still running; open requests for minutes without a tool end as `expired` (their approk run is cancelled like that of any request MCPortal ends). Single-call grants and requests that name a tool are unchanged.
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
 - **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), keys of one object that differ only in case (`path` and `Path`, which Go's `encoding/json` matches to the same struct field), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
-- The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
+- The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged). The limit also applies to windows that already exist: after a reload with a lower `maxMinutes` a window ends at most that long after it began; with `maxMinutes: 0` or without `unlock` settings it ends at once. The gate computes this per call, the sweeper writes it to the stored grants (audit `grant_shortened` and `grant_revoked`).
 - Denial → `deny_cooldown` of 2 min for the same bot+server combination. The first call of the same bot to the same tool after the cooldown, within an hour of the denial, gets `denied` once (with the time of the denial), unless the bot already got `deny_cooldown` for that tool; only the next call creates a new request. Which bots were told is kept in memory (at most 10,000 entries, each for an hour), so after a restart a recent denial can be reported once more; grants and requests are not affected by it.
 - All data in SQLite; grants survive restarts; **no in-memory cache**, the gate reads per call (local, indexed), so CLI changes take effect immediately.
 - **Sweeper** every 5 s: remove expired grants/requests; when the last grant of an on-demand server ends, put it to sleep.
@@ -200,10 +200,10 @@ parts:
   - {id: confirm, title: "Confirm unlock", purpose: "Harmless read-only access to MCPortal; MCPortal grants access itself after checking the run",
      category: safe, executor: mcportal, language: http, code: "call health"}
 ```
-`server` is a pattern, not an enum: new locked servers need no approk change. approk sees **server, tool, duration, code and bot name**; **arguments never leave MCPortal**.
+`server` is a pattern, not an enum: new locked servers need no approk change. approk sees **server, tool, duration, code and bot name** and, for a single call, the **canonical arguments of the call** in the optional parameter `arguments` (display only; the grant stays bound to their hash). Arguments that do not fit the parameter (8192 characters) are not sent; the run says that they are too large to show.
 
 ### 8.2 Flow
-- `POST /api/v1/actions/mcportal-unlock/runs` with `params` and a short `reason` (the text "MCPortal unlock request" plus a short request ID, no arguments) → `run_id`, `approval_url`. `run_id` is stored on the request (`approk_run_id`, unique).
+- `POST /api/v1/actions/mcportal-unlock/runs` with `params` and a short `reason` (the text "MCPortal unlock request" plus a short request ID and, for a single call, `one call of <tool> on <server>`) → `run_id`, `approval_url`. `run_id` is stored on the request (`approk_run_id`, unique).
 - The bot receives the code and `approval_url`.
 - approk sends `approved`, `denied`, `expired`, `run_finished` (headers `X-Approk-Signature: t=…,v1=HMAC-SHA256(secret, t+"."+body)`, `X-Approk-Delivery`, `X-Approk-Event`). The body never contains parameters.
 
@@ -221,7 +221,7 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 | Risk | Effect in MCPortal | Countermeasure |
 |---|---|---|
 | Additional approval authority: whoever may approve in approk (or controls approk) can unlock | Intended for convenience, but a second path exists next to the password page. | Only unlocks that a bot requested at MCPortal before (binding to MCPortal's own request); duration capped by `maxMinutes`; approk approval requires approk's TOTP; a forged callback alone is never enough (query back); empty `MCPORTAL_APPROK_*` = approk path off; CLI/password path remains; audit shows the path per grant. Residual risk documented in `SECURITY.md`. |
-| Tool arguments leave MCPortal | – | approk receives only server, tool, duration, code and bot name. Arguments are stored only as a hash and shown on the password page (after login). |
+| Tool arguments leave MCPortal | – | approk receives the canonical arguments of a single call so that the approver sees what runs: exactly the bytes the password page shows, escaped alike, never more, and never when they are too large to show. approk keeps them with the run, so a secret in an argument is also visible there (docs/approk.md). MCPortal itself stores them only as a hash after the decision. |
 | The inbound grant endpoint needs replay protection, key handling and binding to exactly one call | The endpoint is only a wake-up call. | 8.3: signature, time window, delivery ID, run ID once, query back, binding (single-call grant to tool+hash). Secret only via env/file, never logged; rotation = set a new secret in approk. |
 | Proprietary protocol on the access path | – | No proprietary protocol: approk's public REST API and documented callbacks. `Approver` is replaceable. |
 | approk unavailable | The request fails **closed** with a clear message | Fallback password page/CLI. |
@@ -264,7 +264,7 @@ SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `client
 `serve`, `packages install|list|prune`, `update [--install]` (fixed packages, 12.7), `validate [--config]` (checks the config, lists warnings, among them **unpinned** `npx`/`uvx` packages with `@latest` or no version, and the secret files of the startup provisioning), `doctor` (UID separation, permissions, Docker access, kernel hardening, secret files), `token create|list|revoke|rotate`, `passwd`, `totp enable|disable`, `unlock list|grant|revoke` (emergency path without password page and approk), `audit`, `version`. The CLI runs in the container (`docker exec`) and works directly on the SQLite file.
 
 ### 9.5 Endpoints
-`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: servers, status, config errors, `memoryBytes` of running stdio servers (12.8), version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
+`/hub` (Bearer), `/approk/callback` (HMAC), `/livez`, `/healthz`, `/readyz` and `/version` (open probes, 12.4), `/health` (open: only `{"status":"ok"}`; with Bearer: the servers of the bot's access list, status, config errors, `memoryBytes` of running stdio servers (12.8), version), `/metrics` (off by default, 12.4), `/login`, `/logout`, `/unlock…`.
 
 ---
 
@@ -360,7 +360,7 @@ By default every bot reaches every server. The optional top-level object `bots` 
 | `GET /readyz` | `200 {"status":"ok"}` once the servers of the config exist **and** the database answers a ping within 2 s, otherwise `503 {"status":"not ready"}` |
 | `GET /version` | `200 {"version":"<version>"}` |
 
-The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` stays as before (with a bot token it lists the servers).
+The container `HEALTHCHECK` (`mcportal healthcheck`) asks `/livez`. `/health` stays as before (with a bot token it lists the servers the bot may use).
 
 **Metrics** in the Prometheus text format (0.0.4) on `GET /metrics`, **off by default**:
 - `MCPORTAL_METRICS_TOKEN` (min. 16 printable characters, `_FILE` allowed) turns it on at `/metrics` of the main address; scrapers send `Authorization: Bearer <token>`. Anything else is `401`, compared in constant time.

@@ -38,6 +38,7 @@ type env struct {
 	sv     *supervisor.Supervisor
 	hub    *Hub
 	unlock *unlock.Service
+	spy    *retrySpy
 	store  *store.Store
 	url    string
 	client *mcp.ClientSession // bot "alpha"
@@ -62,6 +63,30 @@ func (b botTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set(botHeader, b.bot)
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// retrySpy records whether the last call_tool was marked as never to be
+// repeated.
+type retrySpy struct {
+	Backend
+	mu      sync.Mutex
+	noRetry []bool
+}
+
+func (s *retrySpy) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	s.noRetry = append(s.noRetry, supervisor.NoRetry(ctx))
+	s.mu.Unlock()
+	return s.Backend.Call(ctx, name, tool, args)
+}
+
+func (s *retrySpy) last() (noRetry, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.noRetry) == 0 {
+		return false, false
+	}
+	return s.noRetry[len(s.noRetry)-1], true
 }
 
 // clientFor connects to /hub as bot.
@@ -123,7 +148,8 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		info, err := sv.Info(server)
 		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
 	}})
-	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
+	spy := &retrySpy{Backend: sv}
+	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
 		UnlockPage: func(_ context.Context, id string) string { return "https://portal.example/unlock/r/" + id }})
 	h.SetUnlockVisible(cfg.HasUnlock())
 	ts := httptest.NewServer(withTestBot(h.Handler()))
@@ -134,7 +160,7 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		t.Fatalf("connect to /hub: %v", err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return &env{t: t, sv: sv, hub: h, unlock: us, store: st, url: ts.URL, client: cs}
+	return &env{t: t, sv: sv, hub: h, unlock: us, spy: spy, store: st, url: ts.URL, client: cs}
 }
 
 func (e *env) call(name string, args map[string]any) *mcp.CallToolResult {
@@ -493,6 +519,45 @@ func TestSingleCallUnlock(t *testing.T) {
 		t.Fatalf("granted call = %q", text(res))
 	}
 	e.fails(ToolCallTool, callArgs, CodeLocked) // used up
+}
+
+// The call that an operator approved once must never be sent twice. A call
+// inside a time window and a call to an open tool may be repeated, like any
+// read-only call.
+func TestOnlyASingleCallIsMarkedAsNeverRepeated(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	u := lockedDetail(t, e.call(ToolCallTool, callArgs))
+	if _, ok := e.spy.last(); ok {
+		t.Fatal("a locked call reached the server")
+	}
+	if _, err := e.unlock.Decide(ctx, u.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.call(ToolCallTool, callArgs); res.IsError {
+		t.Fatalf("approved call failed: %s", text(res))
+	}
+	if noRetry, ok := e.spy.last(); !ok || !noRetry {
+		t.Errorf("single-call grant: marked as never repeated = %v (sent %v), want true", noRetry, ok)
+	}
+
+	if _, err := e.unlock.GrantInAdvance(ctx, "alpha", "mail", "send_mail", 30, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.call(ToolCallTool, callArgs); res.IsError {
+		t.Fatalf("call inside the window failed: %s", text(res))
+	}
+	if noRetry, _ := e.spy.last(); noRetry {
+		t.Error("call inside a time window: marked as never repeated, want it repeatable")
+	}
+
+	if res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "x"}}); res.IsError {
+		t.Fatalf("echo failed: %s", text(res))
+	}
+	if noRetry, _ := e.spy.last(); noRetry {
+		t.Error("call to an open tool: marked as never repeated, want it repeatable")
+	}
 }
 
 func TestTimeWindowUnlockAndLock(t *testing.T) {

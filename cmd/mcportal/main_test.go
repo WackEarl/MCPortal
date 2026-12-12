@@ -628,10 +628,8 @@ func TestUnlockThroughApprok(t *testing.T) {
 	if len(runs) != 1 || runs[0].Params["code"] != locked.Unlock.Code || runs[0].Params["bot"] != "test-bot" || runs[0].Params["minutes"] != "0" {
 		t.Fatalf("approk runs = %+v", runs)
 	}
-	for _, b := range fake.Bodies() {
-		if bytes.Contains(b, []byte("private-recipient")) {
-			t.Fatalf("arguments sent to approk: %s", b)
-		}
+	if want := `{"to":"private-recipient"}`; runs[0].Params["arguments"] != want {
+		t.Fatalf("arguments at approk = %q, want the canonical %s for the approver", runs[0].Params["arguments"], want)
 	}
 	fake.SetState(runs[0].ID, "succeeded")
 	if status, _, err := fake.Notify(t.Context(), runs[0].ID, "run_finished"); err != nil || status != http.StatusOK {
