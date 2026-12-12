@@ -205,7 +205,7 @@ func TestCallbackGrantIsLoggedWithTriggerAndScope(t *testing.T) {
 func TestRunReasonOfATimeWindowSaysItUnlocksAllLockedTools(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
-	want := `"reason":"MCPortal unlock request `+r.ID[:8]+`: all locked tools of mail for 15 minutes"`
+	want := `"reason":"MCPortal unlock request ` + r.ID[:8] + `: all locked tools of mail for 15 minutes"`
 	for _, body := range e.fake.Bodies() {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("run request = %s, want %s", body, want)
