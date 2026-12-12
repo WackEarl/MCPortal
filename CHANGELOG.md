@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- On narrow screens (phones), the servers page shows one compact card per server instead of one line per column: the name and the status on the first line, kind, uptime, tools, memory and CPU as small inline items, and the last error below in red if there is one. Values that are "-" are left out there. Wide screens keep the table. The full audit log is compact on narrow screens in the same way (time and event on the first line, actor, bot, server and tool as inline items, the detail below), and the recent activity on the unlock page puts time, actor and event on one line on narrow screens.
+
 ## [1.0.1] - 2026-12-12
 
 Bugfix release after 1.0.0. A time-window unlock is now bound to bot, server and tool. It also stops a health-check flap of servers that answer the ping with an error, fixes `mcportal parity`, closes gaps around unlock approvals, limits, `GET /health` and retries, and keeps an approk callback that arrives before its run is recorded. How to verify the release: [docs/releasing.md](docs/releasing.md).

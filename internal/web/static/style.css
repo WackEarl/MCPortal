@@ -171,14 +171,49 @@ pre.args { font-size: .84rem; line-height: 1.55; margin: .5rem 0; padding: .7rem
   button, .button { min-height: 2.75rem; }
   .item { padding: .75rem .9rem; }
   .item > .button, .item > form { margin-left: auto; }
-  .activity li { grid-template-columns: 1fr; gap: 0; padding: .55rem .2rem; }
-  /* Full audit log: one block per entry with the column name in front. */
+  .activity li { grid-template-columns: auto auto 1fr; gap: .2rem .8rem; padding: .45rem .2rem; }
+  /* Narrow screens: one compact card per row instead of one line per
+     column. Unknown values ("-") and empty cells are hidden (class none).
+     Each row is a wrapping flex line; a full-width break after the first
+     line moves the other values to the lines below. */
   table.stack, table.stack tbody { display: block; }
   table.stack tr.head { display: none; }
-  table.stack tr { display: block; padding: .6rem 0; border-bottom: 1px solid var(--line); }
-  table.stack td { display: block; border-bottom: 0; padding: .1rem 0; overflow-wrap: anywhere; }
-  table.stack td:empty { display: none; }
-  table.stack td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+  table.stack tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .9rem; padding: .55rem .8rem; }
+  table.stack tr::after { content: ""; flex: 0 0 100%; height: 0; order: 2; margin-bottom: -.15rem; }
+  table.stack td { display: block; border-bottom: 0; padding: 0; overflow-wrap: anywhere; }
+  table.stack td:empty, table.stack td.none { display: none; }
+  table.stack td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-size: .8rem; }
+
+  /* Servers: name and status on the first line, the other values as small
+     inline items below, the last error on its own line if there is one. */
+  table.servers tbody { display: grid; gap: .5rem; }
+  table.servers tr { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  table.servers td.srv-name { order: 1; flex: 1 1 0; min-width: 0; }
+  table.servers td.srv-status { order: 1; margin-left: auto; }
+  table.servers td.srv-name::before, table.servers td.srv-status::before { content: none; }
+  table.servers td.srv-kind { order: 3; }
+  table.servers td.srv-uptime { order: 4; }
+  table.servers td.srv-tools { order: 5; }
+  table.servers td.srv-memory { order: 6; }
+  table.servers td.srv-cpu { order: 7; }
+  table.servers td.srv-kind, table.servers td.srv-uptime, table.servers td.srv-tools,
+  table.servers td.srv-memory, table.servers td.srv-cpu { font-size: .85rem; }
+  table.servers td.srv-error { order: 8; flex-basis: 100%; font-size: .88rem; }
+
+  /* Full audit log: time and event on the first line, actor, bot, server
+     and tool as small inline items, the detail below if there is one. */
+  table.audit { border-top: 1px solid var(--line); }
+  table.audit tr { padding: .5rem .1rem; border-bottom: 1px solid var(--line); }
+  table.audit td.audit-time { order: 1; font-variant-numeric: tabular-nums; }
+  table.audit td.audit-event { order: 1; margin-left: auto; font-weight: 600; text-align: right; }
+  table.audit td.audit-time::before, table.audit td.audit-event::before { content: none; }
+  table.audit td.audit-actor { order: 3; }
+  table.audit td.audit-bot { order: 4; }
+  table.audit td.audit-server { order: 5; }
+  table.audit td.audit-tool { order: 6; }
+  table.audit td.audit-actor, table.audit td.audit-bot, table.audit td.audit-server,
+  table.audit td.audit-tool, table.audit td.audit-detail { font-size: .85rem; }
+  table.audit td.audit-detail { order: 7; flex-basis: 100%; }
 }
 
 /* No motion for people who ask for less of it. */

@@ -12,15 +12,15 @@
 {{define "live-servers"}}<h2 id="servers-h">Configured servers <span class="count">{{len .Servers}}</span></h2>
 {{if .Servers}}<div class="table-wrap"><table class="stack servers">
 <tr class="head"><th scope="col">Server</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Uptime</th><th scope="col">Memory</th><th scope="col">CPU</th><th scope="col">Tools</th><th scope="col">Last error</th></tr>
-{{range .Servers}}<tr>
-<td data-label="Server"><strong>{{.Name}}</strong></td>
-<td data-label="Kind">{{.Kind}}</td>
-<td data-label="Status"><span class="status status-{{.Status}}">{{.StatusText}}</span></td>
-<td class="num" data-label="Uptime"{{if not .Since.IsZero}} title="Since {{stamp .Since}}"{{end}}>{{uptime $.Now .}}</td>
-<td class="num" data-label="Memory">{{.Memory}}</td>
-<td class="num" data-label="CPU">{{.CPU}}</td>
-<td class="num" data-label="Tools">{{.ToolCount}}</td>
-<td data-label="Last error"{{if .Error}} class="server-error"{{end}}>{{if .Error}}{{.Error}}{{else}}<span class="muted">-</span>{{end}}</td>
+{{range .Servers}}{{$up := uptime $.Now .}}{{$mem := .Memory}}{{$cpu := .CPU}}{{$tools := .ToolCount}}<tr>
+<td class="srv-name" data-label="Server"><strong>{{.Name}}</strong></td>
+<td class="srv-kind" data-label="Kind">{{.Kind}}</td>
+<td class="srv-status" data-label="Status"><span class="status status-{{.Status}}">{{.StatusText}}</span></td>
+<td class="num srv-uptime{{if eq $up "-"}} none{{end}}" data-label="Uptime"{{if not .Since.IsZero}} title="Since {{stamp .Since}}"{{end}}>{{$up}}</td>
+<td class="num srv-memory{{if eq $mem "-"}} none{{end}}" data-label="Memory">{{$mem}}</td>
+<td class="num srv-cpu{{if eq $cpu "-"}} none{{end}}" data-label="CPU">{{$cpu}}</td>
+<td class="num srv-tools{{if eq $tools "-"}} none{{end}}" data-label="Tools">{{$tools}}</td>
+<td class="srv-error{{if .Error}} server-error{{else}} none{{end}}" data-label="Last error">{{if .Error}}{{.Error}}{{else}}<span class="muted">-</span>{{end}}</td>
 </tr>
 {{end}}</table></div>
 <p class="muted">Memory is the resident memory of a running stdio server and its child processes. CPU is its use since the previous refresh, in percent of one core. Both are "-" for HTTP and docker servers, for servers that are not running and where they cannot be read.</p>
