@@ -513,7 +513,7 @@ func TestContractWithRealApprok(t *testing.T) {
 
 	t.Run("time window approved, decided by the callback", func(t *testing.T) {
 		minutes := 15
-		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot", Server: "mail", Minutes: &minutes})
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot", Server: "mail", Tool: "send_mail", Minutes: &minutes})
 		if err != nil || status.ApprovalError != "" {
 			t.Fatalf("RequestUnlock() = %+v, %v", status, err)
 		}
@@ -525,7 +525,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if err != nil || out.Decision != unlock.Undecided {
 			t.Fatalf("Reconcile(pending) = %+v, %v", out, err)
 		}
-		want := map[string]string{"server": "mail", "minutes": "15", "tool": "", "code": r.Code, "bot": "contract-bot"}
+		want := map[string]string{"server": "mail", "minutes": "15", "tool": "send_mail", "code": r.Code, "bot": "contract-bot"}
 		for k, v := range want {
 			if out.Params[k] != v {
 				t.Errorf("run param %s = %q, want %q (approk must expose the params)", k, out.Params[k], v)
@@ -533,7 +533,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		}
 		op.approve(ctx, r.ApprovalURL)
 		waitFor(t, "the grant from the callback", func() bool {
-			_, ok, _ := svc.UnlockedUntil(ctx, "contract-bot", "mail")
+			_, ok, _ := svc.UnlockedUntil(ctx, "contract-bot", "mail", "send_mail")
 			return ok
 		})
 		if !rec.seen(r.RunID) {
@@ -583,7 +583,7 @@ func TestContractWithRealApprok(t *testing.T) {
 	})
 
 	t.Run("denied", func(t *testing.T) {
-		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail"})
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail", Tool: "send_mail"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -596,7 +596,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if err := svc.ReconcileRun(ctx, status.Request.RunID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail"}); !errors.Is(err, unlock.ErrDenied) {
+		if _, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot3", Server: "mail", Tool: "send_mail"}); !errors.Is(err, unlock.ErrDenied) {
 			t.Errorf("request after the denial = %v, want the cooldown", err)
 		}
 	})
@@ -606,7 +606,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- svc.Run(runCtx) }()
 		defer func() { cancel(); <-done }()
-		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot4", Server: "mail"})
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot4", Server: "mail", Tool: "send_mail"})
 		if err != nil {
 			t.Fatal(err)
 		}

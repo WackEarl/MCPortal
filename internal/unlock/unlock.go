@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -153,6 +154,9 @@ type Options struct {
 	// Approver is optional; without it requests are decided through the CLI.
 	Approver Approver
 	Limits   Limits
+	// ToolLocked says whether a tool of a server is locked. A time window
+	// is refused for a tool that is not. nil accepts any tool name.
+	ToolLocked func(server, tool string) bool
 	// OnGrantsEnded is called (in its own goroutine) when the last grant of
 	// a server expired, so that the server can be put to sleep.
 	OnGrantsEnded func(ctx context.Context, server string)
@@ -260,12 +264,12 @@ type Call struct {
 }
 
 // Gate lets a call to a locked tool pass (nil) if the bot holds a
-// time-window grant for the server or a single-call grant for exactly this
-// tool and these arguments, which is then used up. Otherwise it returns a
+// time-window grant for this tool of the server or a single-call grant for
+// exactly this tool and these arguments, which is then used up. Otherwise it returns a
 // *CooldownError after a recent denial or a *LockedError with the pending
 // request, creating a single-call request for this call if none is open.
 func (s *Service) Gate(ctx context.Context, c Call) error {
-	_, window, err := s.opts.Store.WindowUntil(ctx, c.Bot, c.Server)
+	_, window, err := s.opts.Store.WindowUntil(ctx, c.Bot, c.Server, c.Tool)
 	if err != nil {
 		return err
 	}
@@ -409,23 +413,31 @@ func (s *Service) reconcileEarly(ctx context.Context, runID string) {
 type Ask struct {
 	Bot    string
 	Server string
-	Tool   string // optional, shown to the operator
+	// Tool is the tool the time window is for. It is required: the window
+	// covers this tool and no other.
+	Tool string
 	// Minutes is the wished duration; nil means the default (60, capped).
 	Minutes *int
 }
 
 // Status answers request_unlock.
 type Status struct {
-	// Granted is set when the bot already holds a time-window grant.
+	// Granted is set when the bot already holds a time-window grant for the
+	// tool.
 	Granted       bool
 	UnlockedUntil time.Time
 	Request       store.UnlockRequest
 	Capped        bool // the wished duration was capped to maxMinutes
+	// Other is set when the pending request is not the one asked for (a
+	// request for another tool, or for a single call): only one request per
+	// bot and server is open at a time.
+	Other         bool
 	ApprovalError string
 }
 
-// RequestUnlock returns the bot's active grant for the server or the
-// pending request for it, creating one if none is open.
+// RequestUnlock returns the bot's active time window for the tool or the
+// pending request for the server, creating one for the tool if none is open.
+// The tool is required and must be locked (a wildcard is no tool).
 func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	maxMinutes, locked := s.opts.Limits(a.Server)
 	if !locked {
@@ -443,7 +455,10 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if minutes <= 0 {
 		return Status{}, fmt.Errorf("%w: single-call unlocks are requested by calling the tool itself", ErrNotAllowed)
 	}
-	until, ok, err := s.opts.Store.WindowUntil(ctx, a.Bot, a.Server)
+	if err := s.checkTool(a.Server, a.Tool); err != nil {
+		return Status{}, err
+	}
+	until, ok, err := s.opts.Store.WindowUntil(ctx, a.Bot, a.Server, a.Tool)
 	if err != nil {
 		return Status{}, err
 	}
@@ -461,7 +476,22 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 		return Status{}, err
 	}
 	st.Request, st.ApprovalError = s.submit(ctx, r, created)
+	st.Other = !created && (r.Tool != a.Tool || r.Minutes == 0)
 	return st, nil
+}
+
+// checkTool refuses a time window for no tool, for a wildcard, and (when the
+// tool filter is known) for a tool that is not locked.
+func (s *Service) checkTool(server, tool string) error {
+	switch {
+	case tool == "":
+		return fmt.Errorf("%w: a time window covers one tool, so a tool is required", ErrNotAllowed)
+	case strings.Contains(tool, "*"):
+		return fmt.Errorf("%w: \"tool\" must be the name of one tool, not a pattern", ErrNotAllowed)
+	case s.opts.ToolLocked != nil && !s.opts.ToolLocked(server, tool):
+		return fmt.Errorf("%w: tool %q of server %q is not locked; call it directly", ErrNotAllowed, tool, server)
+	}
+	return nil
 }
 
 // Revoke ends grants for server on the operator's behalf: those of bot, or
@@ -478,15 +508,21 @@ func (s *Service) Lock(ctx context.Context, bot, server string) (int, error) {
 	return s.opts.Store.RevokeGrants(ctx, bot, server, bot)
 }
 
-// UnlockedUntil returns the end of the bot's time-window grant for server.
-func (s *Service) UnlockedUntil(ctx context.Context, bot, server string) (time.Time, bool, error) {
-	return s.opts.Store.WindowUntil(ctx, bot, server)
+// UnlockedUntil returns the end of the bot's time-window grant for tool of
+// server.
+func (s *Service) UnlockedUntil(ctx context.Context, bot, server, tool string) (time.Time, bool, error) {
+	return s.opts.Store.WindowUntil(ctx, bot, server, tool)
+}
+
+// Windows returns the bot's active time windows for server, one per tool.
+func (s *Service) Windows(ctx context.Context, bot, server string) ([]store.ToolWindow, error) {
+	return s.opts.Store.Windows(ctx, bot, server)
 }
 
 // Decide grants or denies a pending request from the operator (CLI or
 // password page). minutes overrides the requested duration (capped to
 // maxMinutes); for a single-call request it grants a time window instead
-// of the single call. nil keeps the request as it is.
+// of the single call, for the same tool. nil keeps the request as it is.
 func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error) {
 	r, err := s.opts.Store.GetRequest(ctx, requestID)
 	if err != nil {
@@ -517,9 +553,9 @@ func (s *Service) duration(r store.UnlockRequest, override *int) (time.Duration,
 	return time.Duration(minutes) * time.Minute, "minutes=" + strconv.Itoa(minutes)
 }
 
-// GrantInAdvance creates a time-window grant without a request (CLI or
-// password page; via is "cli" or "password").
-func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minutes int, via, actor string) (store.Grant, error) {
+// GrantInAdvance creates a time-window grant for one tool without a request
+// (CLI or password page; via is "cli" or "password").
+func (s *Service) GrantInAdvance(ctx context.Context, bot, server, tool string, minutes int, via, actor string) (store.Grant, error) {
 	maxMinutes, locked := s.opts.Limits(server)
 	if !locked {
 		return store.Grant{}, fmt.Errorf("%w: server %q is not locked", ErrNotAllowed, server)
@@ -527,7 +563,10 @@ func (s *Service) GrantInAdvance(ctx context.Context, bot, server string, minute
 	if minutes <= 0 || minutes > maxMinutes {
 		return store.Grant{}, fmt.Errorf("%w: minutes must be between 1 and %d for server %q", ErrNotAllowed, maxMinutes, server)
 	}
-	return s.opts.Store.GrantWindow(ctx, newID(), bot, server, time.Duration(minutes)*time.Minute, via, actor)
+	if err := s.checkTool(server, tool); err != nil {
+		return store.Grant{}, err
+	}
+	return s.opts.Store.GrantWindow(ctx, newID(), bot, server, tool, time.Duration(minutes)*time.Minute, via, actor)
 }
 
 // ReconcileRun checks the run of a pending request at the approval service
@@ -583,7 +622,7 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 		d.Duration, d.Detail = s.duration(r, nil)
 		_, err = s.opts.Store.Decide(ctx, d)
 		if err == nil {
-			s.log.Info("unlock granted", "via", "approk", "trigger", string(triggerOf(ctx)), "kind", r.GrantKind(), "scope", r.Scope(),
+			s.log.Info("unlock granted", "via", "approk", "trigger", string(triggerOf(ctx)), "kind", r.GrantKind(),
 				"bot", r.Bot, "server", r.Server, "tool", r.Tool, "request", r.ID)
 		}
 	case Rejected:

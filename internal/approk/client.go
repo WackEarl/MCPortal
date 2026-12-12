@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
@@ -154,15 +153,9 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	reason := "MCPortal unlock request " + short
-	if r.Minutes > 0 {
-		// The tool of a time-window request is only what the bot asked
-		// about; the approver has to learn what the approval covers.
-		reason += fmt.Sprintf(": %s of %s for %d minutes", store.ScopeAllTools, r.Server, r.Minutes)
-	}
 	body, err := json.Marshal(runRequest{
 		Params:      map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot},
-		Reason:      reason,
+		Reason:      "MCPortal unlock request " + short,
 		ApprovalTTL: approvalTTL(r.TTL),
 	})
 	if err != nil {

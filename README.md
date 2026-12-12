@@ -84,7 +84,7 @@ flowchart TD
 
 1. A bot calls a tool of a locked server. MCPortal answers with an unlock request: a short code, and (with `MCPORTAL_PUBLIC_URL` set) a link to it.
 2. The bot tells the operator the code. The operator signs in on the password page `/unlock` (or approves in approk, or on the command line), compares the code and decides.
-3. A grant is created for exactly that bot and server, for the chosen minutes or for one call with those arguments. The audit log records who decided and how.
+3. A grant is created for exactly that bot, server and tool, for the chosen minutes or for one call with those arguments. The audit log records who decided and how.
 
 <a id="quick-start"></a>
 
@@ -262,7 +262,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 <td width="50%" valign="top">
 
 **🔐 Locked servers**
-- Grants for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
+- Grants for one tool for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
 - One open request per bot and server, deny cooldown
 - Audit log of every request, decision and call (`mcportal audit`)
 - Emergency path on the command line (`mcportal unlock`)

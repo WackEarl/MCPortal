@@ -111,13 +111,13 @@ func TestSweepExpiresRequestsGrantsAndDeliveries(t *testing.T) {
 	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 30, clk.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g1", "alpha", "files", 5*time.Minute, "cli", "cli"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "files", "send", 5*time.Minute, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g2", "beta", "files", 20*time.Minute, "cli", "cli"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g2", "beta", "files", "send", 20*time.Minute, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g3", "alpha", "web", 5*time.Minute, "cli", "cli"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g3", "alpha", "web", "send", 5*time.Minute, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordDelivery(ctx, "d1"); err != nil {
@@ -205,10 +205,10 @@ func TestClosedStoreReportsErrors(t *testing.T) {
 		"MarkCancelDone":    func(c context.Context) error { return s.MarkCancelDone(c, "r1") },
 		"EndRequest":        func(c context.Context) error { return s.EndRequest(c, "r1", "x", "") },
 		"GrantWindow": func(c context.Context) error {
-			_, err := s.GrantWindow(c, "g", "a", "m", time.Minute, "cli", "cli")
+			_, err := s.GrantWindow(c, "g", "a", "m", "send", time.Minute, "cli", "cli")
 			return err
 		},
-		"WindowUntil":    func(c context.Context) error { _, _, err := s.WindowUntil(c, "a", "m"); return err },
+		"WindowUntil":    func(c context.Context) error { _, _, err := s.WindowUntil(c, "a", "m", "send"); return err },
 		"ConsumeOnce":    func(c context.Context) error { _, err := s.ConsumeOnce(c, "a", "m", "t", "h"); return err },
 		"LastDenial":     func(c context.Context) error { _, _, err := s.LastDenial(c, "a", "m"); return err },
 		"RevokeGrants":   func(c context.Context) error { _, err := s.RevokeGrants(c, "a", "m", "x"); return err },

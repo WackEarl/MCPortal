@@ -122,6 +122,8 @@ func newEnv(t *testing.T, withApprover bool) *env {
 			}
 			return 0, false
 		},
+		// Every tool of mail except read is locked.
+		ToolLocked:    func(server, tool string) bool { return server == "mail" && tool != "read" },
 		OnGrantsEnded: func(_ context.Context, server string) { e.ended <- server },
 	}
 	if withApprover {
@@ -178,7 +180,7 @@ func TestGateCreatesSingleCallRequestAndConsumesGrantOnce(t *testing.T) {
 	}
 }
 
-func TestTimeWindowGrantCoversAllToolsUntilExpiry(t *testing.T) {
+func TestTimeWindowGrantCoversItsToolUntilExpiry(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
 	minutes := 20
@@ -189,12 +191,10 @@ func TestTimeWindowGrantCoversAllToolsUntilExpiry(t *testing.T) {
 	if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"send", "delete"} {
-		if err := e.svc.Gate(ctx, call("alpha", tool, `{}`)); err != nil {
-			t.Errorf("Gate(%s) = %v, want nil", tool, err)
-		}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); err != nil {
+		t.Errorf("Gate(send) = %v, want nil", err)
 	}
-	again, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	again, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
 	if err != nil || !again.Granted || !again.UnlockedUntil.Equal(e.clk.Now().Add(20*time.Minute)) {
 		t.Errorf("RequestUnlock(granted) = %+v, %v", again, err)
 	}
@@ -204,15 +204,142 @@ func TestTimeWindowGrantCoversAllToolsUntilExpiry(t *testing.T) {
 	}
 }
 
+// A time window covers the tool the bot asked for and no other locked tool.
+func TestTimeWindowDoesNotCoverOtherTools(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	minutes := 20
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send", Minutes: &minutes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); err != nil {
+		t.Errorf("Gate(send) = %v, want nil: the window is for send", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "delete", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(delete) = %v, want locked: the window is for send only", err)
+	}
+	if err := e.svc.Gate(ctx, call("beta", "send", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(send as another bot) = %v, want locked: the window is for alpha", err)
+	}
+}
+
+// Windows for two tools of the same server are independent.
+func TestTimeWindowsOfTwoToolsAreIndependent(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	minutes := 20
+	for _, tool := range []string{"send", "delete"} {
+		st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: tool, Minutes: &minutes})
+		if err != nil || st.Granted || st.Other || st.Request.Tool != tool {
+			t.Fatalf("RequestUnlock(%s) = %+v, %v, want a new pending request for it", tool, st, err)
+		}
+		if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"send", "delete"} {
+		if err := e.svc.Gate(ctx, call("alpha", tool, `{}`)); err != nil {
+			t.Errorf("Gate(%s) with both windows = %v, want nil", tool, err)
+		}
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "forward", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(forward) = %v, want locked: no window names it", err)
+	}
+	if w, err := e.svc.Windows(ctx, "alpha", "mail"); err != nil || len(w) != 2 {
+		t.Errorf("Windows() = %+v, %v, want one per tool", w, err)
+	}
+	// Locking ends all of the bot's windows of the server.
+	if n, err := e.svc.Lock(ctx, "alpha", "mail"); err != nil || n != 2 {
+		t.Errorf("Lock() = %d, %v, want 2", n, err)
+	}
+}
+
+// request_unlock needs a tool that names one locked tool.
+func TestRequestUnlockNeedsOneLockedTool(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	minutes := 10
+	for _, tc := range []struct{ name, tool string }{
+		{"no tool", ""},
+		{"wildcard", "send_*"},
+		{"star", "*"},
+		{"tool that is not locked", "read"},
+	} {
+		st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: tc.tool, Minutes: &minutes})
+		if !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("RequestUnlock(%s) = %+v, %v, want ErrNotAllowed", tc.name, st, err)
+		}
+	}
+	if got, err := e.st.ListRequests(ctx, true); err != nil || len(got) != 0 {
+		t.Errorf("open requests after the refused ones = %+v, %v, want none", got, err)
+	}
+}
+
+// While a request is open, a request for another tool is answered with the
+// open one and says so.
+func TestRequestUnlockForAnotherToolReportsThePendingRequest(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	first, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
+	if err != nil || first.Other {
+		t.Fatalf("RequestUnlock(send) = %+v, %v", first, err)
+	}
+	same, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
+	if err != nil || same.Other || same.Request.ID != first.Request.ID {
+		t.Errorf("RequestUnlock(send again) = %+v, %v, want the same request and no Other", same, err)
+	}
+	other, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "delete"})
+	if err != nil || !other.Other || other.Request.ID != first.Request.ID || other.Request.Tool != "send" {
+		t.Errorf("RequestUnlock(delete) = %+v, %v, want the pending request for send with Other", other, err)
+	}
+}
+
+// An unlock in advance is for one tool, like every window.
+func TestGrantInAdvanceNeedsOneLockedTool(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	for _, tool := range []string{"", "*", "send_*", "read"} {
+		if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", tool, 10, "cli", "operator"); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("GrantInAdvance(tool %q) = %v, want ErrNotAllowed", tool, err)
+		}
+	}
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", "send", 10, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "send", `{}`)); err != nil {
+		t.Errorf("Gate(send) = %v, want nil", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "delete", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(delete) = %v, want locked", err)
+	}
+}
+
+// A grant without a tool, as an older version wrote it, opens no call, whatever
+// tool is asked for.
+func TestGrantWithoutToolOpensNothing(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	if _, err := e.st.GrantWindow(ctx, "g1", "alpha", "mail", "", time.Hour, "cli", "op"); !errors.Is(err, store.ErrToolRequired) {
+		t.Fatalf("GrantWindow(no tool) = %v, want store.ErrToolRequired", err)
+	}
+	if err := e.svc.Gate(ctx, call("alpha", "", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Gate(no tool) = %v, want locked", err)
+	}
+}
+
 func TestRequestUnlockLimits(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
 	big, zero := 500, 0
-	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Minutes: &big})
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send", Minutes: &big})
 	if err != nil || !st.Capped || st.Request.Minutes != 30 {
 		t.Errorf("RequestUnlock(500 min) = %+v, %v; want capped to 30", st, err)
 	}
-	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "mail", Minutes: &zero}); !errors.Is(err, ErrNotAllowed) {
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "mail", Tool: "send", Minutes: &zero}); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("RequestUnlock(0 min) = %v, want ErrNotAllowed", err)
 	}
 	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "beta", Server: "once-only"}); !errors.Is(err, ErrNotAllowed) {
@@ -222,7 +349,7 @@ func TestRequestUnlockLimits(t *testing.T) {
 		t.Errorf("RequestUnlock(not locked) = %v, want ErrNotAllowed", err)
 	}
 	// Default duration: 60, capped to maxMinutes 30.
-	if st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "gamma", Server: "mail"}); err != nil || st.Request.Minutes != 30 {
+	if st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "gamma", Server: "mail", Tool: "send"}); err != nil || st.Request.Minutes != 30 {
 		t.Errorf("RequestUnlock(default) minutes = %d, %v", st.Request.Minutes, err)
 	}
 	// The operator's choice is capped as well.
@@ -231,7 +358,7 @@ func TestRequestUnlockLimits(t *testing.T) {
 	if _, err := e.svc.Decide(ctx, r.ID, true, &more, "cli", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); !until.Equal(e.clk.Now().Add(30 * time.Minute)) {
+	if until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); !until.Equal(e.clk.Now().Add(30 * time.Minute)) {
 		t.Errorf("unlocked until %v, want capped to 30 min", until)
 	}
 }
@@ -239,14 +366,14 @@ func TestRequestUnlockLimits(t *testing.T) {
 func TestDenialCooldown(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
-	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Decide(ctx, st.Request.ID, false, nil, "cli", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"}); !errors.Is(err, ErrDenied) {
+	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"}); !errors.Is(err, ErrDenied) {
 		t.Errorf("RequestUnlock(after denial) = %v, want ErrDenied", err)
 	}
 	err = e.svc.Gate(ctx, call("alpha", "send", `{}`))
@@ -338,7 +465,7 @@ func TestLockEndsOwnGrantsOnly(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
 	for _, bot := range []string{"alpha", "beta"} {
-		if _, err := e.svc.GrantInAdvance(ctx, bot, "mail", 10, "cli", "operator"); err != nil {
+		if _, err := e.svc.GrantInAdvance(ctx, bot, "mail", "send", 10, "cli", "operator"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -354,7 +481,7 @@ func TestLockEndsOwnGrantsOnly(t *testing.T) {
 	if n, _ := e.svc.Lock(ctx, "alpha", "mail"); n != 0 {
 		t.Errorf("second Lock() = %d", n)
 	}
-	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 31, "cli", "operator"); !errors.Is(err, ErrNotAllowed) {
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", "send", 31, "cli", "operator"); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("GrantInAdvance(over max) = %v", err)
 	}
 }
@@ -404,7 +531,7 @@ func TestApprovalBinding(t *testing.T) {
 			if got.State != tc.wantState {
 				t.Errorf("state = %q, want %q", got.State, tc.wantState)
 			}
-			_, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+			_, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send")
 			if granted != (tc.wantState == store.StateGranted) {
 				t.Errorf("granted = %v", granted)
 			}
@@ -472,7 +599,7 @@ func TestRunPollsSweepsAndStopsWithContext(t *testing.T) {
 	}
 	// Without any callback, polling grants.
 	tick()
-	waitFor(t, func() bool { _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); return ok })
+	waitFor(t, func() bool { _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); return ok })
 	// Expiry: the sweeper reports the server whose last grant ended. The
 	// sweeper re-arms its timer only after the tick, so wait for that
 	// first; advancing earlier would leave the new timer in the future.
@@ -513,7 +640,7 @@ func waitFor(t *testing.T, cond func() bool) {
 func TestPendingRequestExpires(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
-	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail"})
+	st, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,22 +703,22 @@ func TestDecideSingleCallRequestAsWindow(t *testing.T) {
 	if _, err := e.svc.Decide(ctx, le.Request.ID, true, &minutes, "password", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	until, ok, err := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+	until, ok, err := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send")
 	if err != nil || !ok || !until.Equal(e.clk.Now().Add(30*time.Minute)) {
 		t.Errorf("UnlockedUntil() = %v, %v, %v; want a 30 min window", until, ok, err)
 	}
-	if err := e.svc.Gate(ctx, call("alpha", "other", `{}`)); err != nil {
-		t.Errorf("other tool inside the window: %v", err)
+	if err := e.svc.Gate(ctx, call("alpha", "other", `{}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("other tool inside the window of send = %v, want locked", err)
 	}
 }
 
 func TestRevokeAndGrantInAdvanceViaPassword(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
-	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", 10, "password", "operator"); err != nil {
+	if _, err := e.svc.GrantInAdvance(ctx, "alpha", "mail", "send", 10, "password", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.GrantInAdvance(ctx, "beta", "mail", 10, "password", "operator"); err != nil {
+	if _, err := e.svc.GrantInAdvance(ctx, "beta", "mail", "send", 10, "password", "operator"); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := e.svc.Revoke(ctx, "", "mail", "operator"); err != nil || n != 2 {

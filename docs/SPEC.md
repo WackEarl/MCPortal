@@ -125,13 +125,13 @@ Streamable HTTP via the go-sdk, **stateless** (every request authenticated on it
 ### 5.1 Tools
 | Tool | Arguments | Answer / behaviour |
 |---|---|---|
-| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8), `cpuPercent` (its CPU use since the previous status request, in percent of one core; absent otherwise, 12.8); for locks additionally `locked`, `lockedTools`, `unlockedUntil` (for the calling bot). Never wakes anything. |
+| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8), `cpuPercent` (its CPU use since the previous status request, in percent of one core; absent otherwise, 12.8); for locks additionally `locked`, `lockedTools`, `unlockedTools` (for the calling bot: the tools it holds a time window for, each as `{tool, unlockedUntil}`). Never wakes anything. |
 | `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`. Filters applied. |
 | `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations. |
 | `call_tool` | `server`, `tool`, `arguments?` | Gate → filter → wake if needed → call. Upstream result unchanged (content, `structuredContent`, `_meta`, `isError`). |
 | `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. The answer has `server`, `status` and, for a running stdio server, `memoryBytes` and `cpuPercent` (12.8). `cpuPercent` needs an earlier status reading of the running process, so it is absent right after a start (the usual case for a wake) and present when the server was already running. |
 | `sleep_server` | `server` | Stops immediately; restarted on the next call. The answer has `server` and `status`. |
-| `request_unlock` | `server`, `minutes?`, `tool?` | see 7. Visible only if at least one server has `unlock`. |
+| `request_unlock` | `server`, `tool`, `minutes?` | see 7. `tool` is required: a time window covers that one tool. Visible only if at least one server has `unlock`. |
 | `lock_server` | `server` | Ends the bot's own grants for the server; can never unlock anything. |
 
 ### 5.2 Errors
@@ -155,14 +155,15 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 ## 7. Unlock core
 
 ### 7.1 Flow
-1. A bot calls a locked tool or `request_unlock{server, minutes?, tool?}`. MCPortal first checks for an existing valid grant.
+1. A bot calls a locked tool or `request_unlock{server, tool, minutes?}`. MCPortal first checks for an existing valid grant.
 2. Otherwise it creates a **request**: ID (128 bit, `crypto/rand`), **code** (6 characters, unambiguous alphabet, `crypto/rand`), bot, server, tool, argument hash, duration, time, validity **10 min**, state `pending`. Only **one** open request per bot+server (dedup; avoids spam in approk).
 3. Answer to the bot: `status: pending`, `code`, `expiresAt`, a link to the password page and, if configured, the approk approval link. The bot tells the operator the code in the chat; the operator compares it with the code in approk or on the page.
 4. Decision via **approk** (duration = requested by the bot, yes/no) **or** via the **password page** (the operator picks the duration up to `maxMinutes`) or via the **CLI**. The first decision wins; state changes `pending → granted|denied|expired` are atomic (`UPDATE … WHERE state='pending'`, exactly one row).
 5. The bot repeats the call; the gate lets it through.
 
 ### 7.2 Grants and binding
-- **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers **all** locked tools of the server; fixed expiry, use does not extend it. The `tool` of a `request_unlock` only tells the operator what the bot wants to call; it does not narrow the window. Every place that shows a time-window request or grant (password page, `mcportal unlock list`, the reason of the approk run, the audit detail `scope=…`, the log line) says "all locked tools".
+- **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server + tool**; covers exactly that tool and no other locked tool of the server; fixed expiry, use does not extend it. A bot that needs several tools asks for each of them (one open request per bot and server at a time, 7.1). `request_unlock` **requires** `tool`: without one there would be nothing to bind the window to, and a window for "whatever the bot calls next" is the server-wide unlock that this binding replaces. `tool` must be the name of one tool that the server locks, not a pattern (`*` is refused), so that an approval never covers more than the operator saw. The same holds for the operator's unlock in advance (password page, `mcportal unlock grant --bot B --server S --tool T --minutes N`). Password page, `mcportal unlock list`, the approk run (parameter `tool`), the audit entry (column tool), the log line and the events name the tool. When the operator answers a single-call request with a time window (9.2), the window is bound to the tool of that request.
+- **Windows from earlier versions:** a time window written before this binding has no tool and covered every locked tool of its server. It is never read as a window for any tool: the database migration that introduces the binding ends such windows (the bot asks again) and writes one audit entry `grant_ended` per window that was still running; open requests for minutes without a tool end as `expired` (their approk run is cancelled like that of any request MCPortal ends). Single-call grants and requests that name a tool are unchanged.
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
 - **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), keys of one object that differ only in case (`path` and `Path`, which Go's `encoding/json` matches to the same struct field), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
 - The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).
@@ -232,7 +233,7 @@ The callback endpoint **grants nothing itself**. It is only a wake-up call for `
 
 ### 9.1 Pages (`html/template`, no third-party JS, no CDN)
 - `/login`: password, plus code if TOTP is enabled. Throttling per IP and globally (growing pause after failures).
-- `/unlock` (overview, login required): open requests with bot, server, tool, **full arguments** (≤ 8 KiB, marked as "written by the model", masked/escaped), code, time left; active grants with **"Lock now"**; "unlock in advance" form for bot+server; latest audit entries.
+- `/unlock` (overview, login required): open requests with bot, server, tool, **full arguments** (≤ 8 KiB, marked as "written by the model", masked/escaped), code, time left; active grants with **"Lock now"**; "unlock in advance" form for bot+server+tool; latest audit entries.
 - `/unlock/live` (login required, **not** counted as session activity, 401 without a session): the three changing parts of the overview (open requests, active grants, latest audit entries) as an HTML fragment. `/static/live.js` fetches it every 5 s, pauses while the tab is hidden, never replaces a part that has the focus, announces new requests to screen readers and stops with a notice when the session has ended. This needs `connect-src 'self'` in the CSP and nothing else; without JavaScript the overview works as before.
 - `/servers` (login required): one row per configured server with name, kind (`stdio`, `http`, `docker`), status (shown as "running" for `up`, "config error" for `config_error`, otherwise the status word), uptime since the current session came up, memory and CPU use (12.8), number of known tools and the last error (the config error, or why the last start failed or the connection was lost; escaped). "-" where a value does not apply or is unknown. Without servers it says so. The header of the signed-in pages links to `/servers` and `/unlock`.
 - `/servers/live` (login required, **not** counted as session activity, 401 without a session): the table of `/servers` as an HTML fragment, refreshed by the same `/static/live.js` as the overview.
@@ -245,7 +246,7 @@ Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=S
 
 **Details:**
 - **Arguments:** a single-call request keeps its canonical JSON arguments in `unlock_requests.arguments` only while it is pending, up to 8 KiB; a trigger clears them when the request is decided or expires. Larger arguments are not stored, and then "only this call" is not offered. The page escapes them, shows invisible and direction-changing characters as `\uXXXX`, and marks them as written by the model.
-- **Durations:** the operator may answer a single-call request with a time window instead of the single call; the choice is capped by `maxMinutes`.
+- **Durations:** the operator may answer a single-call request with a time window instead of the single call; the window is for the tool of that request, and the choice is capped by `maxMinutes`.
 - **Login:**
   - Login CSRF uses a `SameSite=Strict` cookie that the form repeats.
   - Each login creates a new session, against session fixation.
@@ -406,9 +407,9 @@ A problem inside one receiver (unknown field, bad URL, short secret, missing var
 |---|---|---|
 | `server_down` | a server failed (connection lost or not startable) | `server`, `status`, `previous` |
 | `server_up` | a server that was down is up again; waking an on-demand server is not a recovery | `server`, `status`, `previous` |
-| `unlock_granted` | a grant was created (decision on the page, approk, or `mcportal unlock`) | `bot`, `server`, `kind` (`window` or `once`), `tool` (once only), `via`, `expires_at` |
-| `unlock_expired` | a grant ran out and was swept | `bot`, `server`, `kind`, `tool` (once only) |
-| `unlock_revoked` | a grant was removed (Lock now, `mcportal lock`, revoked token) | `bot`, `server`, `kind`, `tool` (once only), `revoked_by` |
+| `unlock_granted` | a grant was created (decision on the page, approk, or `mcportal unlock`) | `bot`, `server`, `kind` (`window` or `once`), `tool`, `via`, `expires_at` |
+| `unlock_expired` | a grant ran out and was swept | `bot`, `server`, `kind`, `tool` |
+| `unlock_revoked` | a grant was removed (Lock now, `mcportal lock`, revoked token) | `bot`, `server`, `kind`, `tool`, `revoked_by` |
 
 Only the process that runs `mcportal serve` emits events. Changes the command line makes in its own process (`mcportal unlock`, `mcportal lock`, `mcportal token revoke`) change the database but are not seen by the running server, so they send nothing there; grants that ran out are swept, and reported, by the server.
 

@@ -191,7 +191,7 @@ func (r *rig) closeMCPortal() {
 func (r *rig) request(bot string) store.UnlockRequest {
 	r.t.Helper()
 	minutes := 15
-	status, err := r.svc.RequestUnlock(r.ctx, unlock.Ask{Bot: bot, Server: "mail", Minutes: &minutes})
+	status, err := r.svc.RequestUnlock(r.ctx, unlock.Ask{Bot: bot, Server: "mail", Tool: "send_mail", Minutes: &minutes})
 	if err != nil || status.ApprovalError != "" || status.Request.RunID == "" {
 		r.t.Fatalf("RequestUnlock(%s) = %+v, %v", bot, status, err)
 	}
@@ -234,7 +234,7 @@ func (r *rig) wantRunState(runID, state string) {
 
 func (r *rig) noGrant(bot string) {
 	r.t.Helper()
-	if _, ok, err := r.svc.UnlockedUntil(r.ctx, bot, "mail"); err != nil || ok {
+	if _, ok, err := r.svc.UnlockedUntil(r.ctx, bot, "mail", "send_mail"); err != nil || ok {
 		r.t.Errorf("UnlockedUntil(%s) = %v, %v; want no grant", bot, ok, err)
 	}
 	if n := r.grants(); n != 0 {
@@ -288,7 +288,7 @@ func TestContractRunCancelledAtApprok(t *testing.T) {
 	if code := r.op.tryApprove(r.ctx, req.ApprovalURL); code != http.StatusConflict {
 		t.Errorf("approving the cancelled run = %d, want 409", code)
 	}
-	if _, err := r.svc.RequestUnlock(r.ctx, unlock.Ask{Bot: "cancel-bot", Server: "mail"}); err != nil {
+	if _, err := r.svc.RequestUnlock(r.ctx, unlock.Ask{Bot: "cancel-bot", Server: "mail", Tool: "send_mail"}); err != nil {
 		t.Errorf("a new request after the cancelled one: %v", err)
 	}
 }
@@ -429,7 +429,7 @@ func TestContractReplayOfRealCallback(t *testing.T) {
 	if code := send(cb.body, badSig); code != http.StatusUnauthorized {
 		t.Errorf("bad signature = %d, want 401", code)
 	}
-	if _, ok, _ := r.svc.UnlockedUntil(r.ctx, "replay-bot", "mail"); ok {
+	if _, ok, _ := r.svc.UnlockedUntil(r.ctx, "replay-bot", "mail", "send_mail"); ok {
 		t.Error("a replay brought the revoked grant back")
 	}
 }
@@ -486,7 +486,7 @@ func TestContractApprovalThatDoesNotBelongToTheRequest(t *testing.T) {
 		{"other bot", "mcportal-unlock", func(p map[string]any) { p["bot"] = "mallory" }},
 		{"longer time window", "mcportal-unlock", func(p map[string]any) { p["minutes"] = 240 }},
 		{"other server", "mcportal-unlock", func(p map[string]any) { p["server"] = "other" }},
-		{"other tool", "mcportal-unlock", func(p map[string]any) { p["tool"] = "send_mail" }},
+		{"other tool", "mcportal-unlock", func(p map[string]any) { p["tool"] = "delete_mail" }},
 		{"other code", "mcportal-unlock", func(p map[string]any) { p["code"] = "ZZZZZZ" }},
 	}
 	for _, tc := range cases {

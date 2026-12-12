@@ -57,7 +57,7 @@ func leftText(now, t time.Time) string {
 // Unlocker is what the pages need from the unlock service.
 type Unlocker interface {
 	Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error)
-	GrantInAdvance(ctx context.Context, bot, server string, minutes int, via, actor string) (store.Grant, error)
+	GrantInAdvance(ctx context.Context, bot, server, tool string, minutes int, via, actor string) (store.Grant, error)
 	Revoke(ctx context.Context, bot, server, actor string) (int, error)
 	MaxMinutes(server string) (int, bool)
 }
@@ -577,13 +577,13 @@ func (p *Pages) advance(w http.ResponseWriter, r *http.Request, _ store.Operator
 	if !p.fresh(w, r, s, "/unlock") {
 		return
 	}
-	bot, server := strings.TrimSpace(r.PostFormValue("bot")), r.PostFormValue("server")
+	bot, server, tool := strings.TrimSpace(r.PostFormValue("bot")), r.PostFormValue("server"), strings.TrimSpace(r.PostFormValue("tool"))
 	minutes, err := strconv.Atoi(r.PostFormValue("minutes"))
-	if err != nil || !auth.ValidBotName(bot) {
-		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "Give a valid bot name and duration.", "Back": true})
+	if err != nil || !auth.ValidBotName(bot) || tool == "" {
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "Give a valid bot name, a tool and a duration.", "Back": true})
 		return
 	}
-	if _, err := p.opts.Unlock.GrantInAdvance(r.Context(), bot, server, minutes, passwordVia, operatorActor); err != nil {
+	if _, err := p.opts.Unlock.GrantInAdvance(r.Context(), bot, server, tool, minutes, passwordVia, operatorActor); err != nil {
 		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Not granted", "Text": err.Error(), "Back": true})
 		return
 	}

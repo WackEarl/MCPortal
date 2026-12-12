@@ -297,7 +297,7 @@ A bot that asked for an unlock has to learn that the operator approved it, wheth
 
 - Use one receiver per bot: another bot's unlocks, and the server events, never reach it. Add `"servers": ["mail"]` to wake the bot only for one server.
 - The endpoint has to accept the Stripe-style signature, which is what `X-Mcportal-Signature` is: `t=<unix>,v1=<hex>` with `v1 = HMAC-SHA256(secret, t + "." + body)`. Use the signing secret the endpoint shows as `secret`; the URL may be a secret too, so keep both in the environment.
-- The body is `{"id":"evt_…","type":"unlock_granted","created_at":"…","data":{"bot":"alpha","server":"mail","kind":"window","via":"approk","expires_at":"…"}}`. The bot reads `data.server` to know what it may use now.
+- The body is `{"id":"evt_…","type":"unlock_granted","created_at":"…","data":{"bot":"alpha","server":"mail","kind":"window","tool":"send_mail","via":"approk","expires_at":"…"}}`. The bot reads `data.server` and `data.tool` to know what it may use now.
 - Delivery is at least once and a restart loses what is queued, so the bot should also look at its unlock when it wakes up for another reason.
 
 ## Upgrade and backup

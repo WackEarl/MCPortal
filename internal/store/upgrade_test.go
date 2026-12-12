@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -112,8 +113,10 @@ func TestUpgradeFromEveryEarlierVersion(t *testing.T) {
 				if err != nil || r.State != StatePending || r.RunID != "run-pending" || r.Bot != "alpha" || r.Minutes != 30 {
 					t.Errorf("pending request after the upgrade = %+v, %v", r, err)
 				}
-				if gr, err := s.ListGrants(ctx); err != nil || len(gr) != 1 || gr[0].ID != "g1" {
-					t.Errorf("grants after the upgrade = %+v, %v", gr, err)
+				// The time window of that version had no tool; it ends with the
+				// upgrade (TestUpgradeEndsWindowsWithoutATool).
+				if gr, err := s.ListGrants(ctx); err != nil || len(gr) != 0 {
+					t.Errorf("grants after the upgrade = %+v, %v, want the window without a tool gone", gr, err)
 				}
 				if known, err := s.DeliveryKnown(ctx, "delivery-1"); err != nil || !known {
 					t.Errorf("DeliveryKnown() after the upgrade = %v, %v, want true", known, err)
@@ -145,6 +148,89 @@ func TestUpgradeFromEveryEarlierVersion(t *testing.T) {
 				t.Errorf("SchemaVersion() after reopening = %d, want %d", got, latest)
 			}
 		})
+	}
+}
+
+// A time window written before windows were bound to a tool covered every
+// locked tool of its server. The upgrade ends it (kept, it would widen what the
+// operator approved for one tool; narrowed, it would be a guess) and says so in
+// the audit log; windows and single-call grants that name a tool stay, and so
+// do requests that can still be granted. An open request for minutes without a
+// tool can no longer be granted, so it ends and its run is cancelled.
+func TestUpgradeEndsWindowsWithoutATool(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	dir := filepath.Join(t.TempDir(), "data")
+	oldDatabase(t, dir, 5, now)
+	farFuture := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		// Windows: one without a tool that is still running, one with a tool.
+		`INSERT INTO grants (id, kind, bot, server, tool, created_at, expires_at, request_id, via) VALUES ('g-legacy', 'window', 'legacy-bot', 'mail', '', 1000, ` + strconv.FormatInt(farFuture, 10) + `, 'r-old', 'approk')`,
+		`INSERT INTO grants (id, kind, bot, server, tool, created_at, expires_at, request_id, via) VALUES ('g-window', 'window', 'tool-bot', 'mail', 'send', 1000, ` + strconv.FormatInt(farFuture, 10) + `, 'r-new', 'approk')`,
+		`INSERT INTO grants (id, kind, bot, server, tool, arg_hash, created_at, expires_at, request_id, via) VALUES ('g-once', 'once', 'once-bot', 'mail', 'send', 'h', 1000, ` + strconv.FormatInt(farFuture, 10) + `, 'r-once', 'approk')`,
+		// Open requests: for minutes without a tool, and for a call.
+		`INSERT INTO unlock_requests (id, code, bot, server, tool, minutes, state, created_at, expires_at, approk_run_id) VALUES ('r-notool', 'KLM234', 'delta', 'mail', '', 20, 'pending', 1000, ` + strconv.FormatInt(farFuture, 10) + `, 'run-notool')`,
+		`INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at) VALUES ('r-call', 'NPQ567', 'epsilon', 'mail', 'send', 'h', 0, 'pending', 1000, ` + strconv.FormatInt(farFuture, 10) + `)`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+	raw.Close()
+
+	s, err := Open(t.Context(), dir, clock.NewFake(now))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	grants, err := s.ListGrants(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, g := range grants {
+		ids = append(ids, g.ID)
+	}
+	slices.Sort(ids)
+	if want := []string{"g-once", "g-window"}; !slices.Equal(ids, want) {
+		t.Errorf("grants after the upgrade = %v, want %v: only the window without a tool ends", ids, want)
+	}
+	// The fake clock is in the past, so only ask the database, not the clock,
+	// whether the legacy window still opens a call.
+	if _, ok, err := s.WindowUntil(ctx, "legacy-bot", "mail", "send"); err != nil || ok {
+		t.Errorf("WindowUntil(legacy window) = %v, %v, want no window", ok, err)
+	}
+
+	if r, err := s.GetRequest(ctx, "r-notool"); err != nil || r.State != StateExpired || r.DecidedVia != "mcportal" {
+		t.Errorf("request for minutes without a tool = %+v, %v, want it ended by mcportal", r, err)
+	}
+	if r, err := s.GetRequest(ctx, "r-call"); err != nil || r.State != StatePending {
+		t.Errorf("request for a call = %+v, %v, want it still pending", r, err)
+	}
+	if r, err := s.GetRequest(ctx, "r-pending"); err != nil || r.State != StatePending {
+		t.Errorf("request with a tool = %+v, %v, want it still pending", r, err)
+	}
+	if got, err := s.ListCancelable(ctx, 10); err != nil || len(got) != 1 || got[0].ID != "r-notool" {
+		t.Errorf("ListCancelable() = %+v, %v, want the run of the ended request", got, err)
+	}
+
+	entries, err := s.ListAudit(ctx, 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := map[string]string{}
+	for _, e := range entries {
+		if e.Actor == "mcportal" {
+			events[e.Bot] = e.Event
+		}
+	}
+	if events["legacy-bot"] != "grant_ended" || events["delta"] != "expired" || len(events) != 2 {
+		t.Errorf("audit entries of the upgrade = %v, want grant_ended for legacy-bot and expired for delta only", events)
 	}
 }
 
