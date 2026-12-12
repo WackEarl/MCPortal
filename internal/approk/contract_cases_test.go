@@ -486,7 +486,7 @@ func TestContractApprovalThatDoesNotBelongToTheRequest(t *testing.T) {
 		{"other bot", "mcportal-unlock", func(p map[string]any) { p["bot"] = "mallory" }},
 		{"longer time window", "mcportal-unlock", func(p map[string]any) { p["minutes"] = 240 }},
 		{"other server", "mcportal-unlock", func(p map[string]any) { p["server"] = "other" }},
-		{"other tool", "mcportal-unlock", func(p map[string]any) { p["tool"] = "send_mail" }},
+		{"other tool", "mcportal-unlock", func(p map[string]any) { p["tool"] = "delete_mail" }},
 		{"other code", "mcportal-unlock", func(p map[string]any) { p["code"] = "ZZZZZZ" }},
 	}
 	for _, tc := range cases {
