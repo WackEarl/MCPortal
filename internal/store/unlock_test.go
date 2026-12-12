@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -101,15 +100,15 @@ func TestWindowGrantAndExpiry(t *testing.T) {
 	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "approk", Actor: "approk"}); err != nil {
 		t.Fatal(err)
 	}
-	until, ok, err := s.WindowUntil(ctx, "alpha", "mail")
+	until, ok, err := s.WindowUntil(ctx, "alpha", "mail", "send")
 	if err != nil || !ok || !until.Equal(clk.Now().Add(30*time.Minute)) {
 		t.Errorf("WindowUntil() = %v, %v, %v", until, ok, err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail"); ok {
+	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail", "send"); ok {
 		t.Error("grant of alpha applies to beta")
 	}
 	clk.Advance(30 * time.Minute)
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
 		t.Error("grant still active at its expiry")
 	}
 	ended, err := s.Sweep(ctx)
@@ -156,7 +155,7 @@ func TestConsumeOnceExactlyOnce(t *testing.T) {
 	if used.Load() != 1 {
 		t.Errorf("grant used %d times, want 1", used.Load())
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
 		t.Error("single-call grant counts as a time window")
 	}
 }
@@ -164,7 +163,7 @@ func TestConsumeOnceExactlyOnce(t *testing.T) {
 func TestRevokeDenialAndDeliveries(t *testing.T) {
 	s, clk := openFake(t)
 	ctx := t.Context()
-	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	if has, _ := s.HasGrants(ctx, "mail"); !has {
@@ -222,10 +221,10 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.GrantWindow(ctx, "g-alpha", "alpha", "mail", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g-alpha", "alpha", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g-beta", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g-beta", "beta", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.CreateRequest(ctx, newReq("r-alpha", "alpha", "files", 30, clk.Now())); err != nil {
@@ -234,10 +233,10 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 	if err := s.RevokeClient(ctx, "alpha", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
 		t.Error("revoked bot keeps its grant")
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail"); !ok {
+	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail", "send"); !ok {
 		t.Error("revoking alpha ended beta's grant")
 	}
 	if r, err := s.GetRequest(ctx, "r-alpha"); err != nil || r.State == StatePending {
@@ -247,7 +246,7 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 	if err := s.CreateClient(ctx, "alpha", "hash-new", "mcp_new", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail"); ok {
+	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
 		t.Error("re-created bot inherited a grant")
 	}
 }
@@ -356,7 +355,7 @@ func TestGrantObserver(t *testing.T) {
 	if _, err := s.Decide(ctx, Decision{RequestID: "r-once", Grant: true, Duration: 10 * time.Minute, Via: "approk", Actor: "approk"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g-1", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g-1", "beta", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	// A denial and a repeated decision are no grants.
@@ -371,7 +370,7 @@ func TestGrantObserver(t *testing.T) {
 	}
 	want := []GrantEvent{
 		{Change: GrantGranted, Kind: KindOnce, Bot: "alpha", Server: "mail", Tool: "send", Via: "approk", RequestID: "r-once", ExpiresAt: expires(10 * time.Minute)},
-		{Change: GrantGranted, Kind: KindWindow, Bot: "beta", Server: "mail", Via: "cli", ExpiresAt: expires(time.Hour)},
+		{Change: GrantGranted, Kind: KindWindow, Bot: "beta", Server: "mail", Tool: "send", Via: "cli", ExpiresAt: expires(time.Hour)},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("events after granting (-want +got):\n%s", diff)
@@ -409,7 +408,7 @@ func TestGrantObserver(t *testing.T) {
 	if err := s.CreateClient(ctx, "delta", "hash-d", "mcp_d", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GrantWindow(ctx, "g-2", "delta", "files", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g-2", "delta", "files", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	got = nil
@@ -422,23 +421,23 @@ func TestGrantObserver(t *testing.T) {
 
 	// Without an observer nothing breaks.
 	s.SetGrantObserver(nil)
-	if _, err := s.GrantWindow(ctx, "g-3", "beta", "mail", time.Hour, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g-3", "beta", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The audit entry of a granted unlock says what the grant covers: the tool
-// of a time-window request is only what the bot asked about.
-func TestGrantAuditSaysWhatTheGrantCovers(t *testing.T) {
+// Every grant, and the audit entry of its decision, names the tool the request
+// named; a time window is not bound to the server alone.
+func TestGrantsAreBoundToTheRequestsTool(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		minutes int
-		window  bool
-		want    string
+		name     string
+		minutes  int
+		window   bool
+		wantKind string
 	}{
-		{"time window", 30, false, "scope=all locked tools"},
-		{"single call", 0, false, "scope=one call of send"},
-		{"single call turned into a window", 0, true, "scope=all locked tools"},
+		{"time window", 30, false, KindWindow},
+		{"single call", 0, false, KindOnce},
+		{"single call turned into a window", 0, true, KindWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, clk := openFake(t)
@@ -446,8 +445,17 @@ func TestGrantAuditSaysWhatTheGrantCovers(t *testing.T) {
 			if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", tc.minutes, clk.Now())); err != nil {
 				t.Fatal(err)
 			}
+			var events []GrantEvent
+			s.SetGrantObserver(func(e GrantEvent) { events = append(events, e) })
 			if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "cli", Actor: "op", Window: tc.window, Detail: "minutes=30"}); err != nil {
 				t.Fatal(err)
+			}
+			grants, err := s.ListGrants(ctx)
+			if err != nil || len(grants) != 1 || grants[0].Kind != tc.wantKind || grants[0].Tool != "send" {
+				t.Errorf("ListGrants() = %+v, %v, want one %s grant for send", grants, err, tc.wantKind)
+			}
+			if len(events) != 1 || events[0].Kind != tc.wantKind || events[0].Tool != "send" {
+				t.Errorf("grant events = %+v, want one %s event with the tool send", events, tc.wantKind)
 			}
 			entries, err := s.ListAudit(ctx, 10, "alpha")
 			if err != nil {
@@ -455,8 +463,8 @@ func TestGrantAuditSaysWhatTheGrantCovers(t *testing.T) {
 			}
 			for _, e := range entries {
 				if e.Event == "granted_via_cli" {
-					if !strings.Contains(e.Detail, tc.want) {
-						t.Errorf("audit detail = %q, want %q in it", e.Detail, tc.want)
+					if e.Tool != "send" || e.Detail != "minutes=30" {
+						t.Errorf("audit entry = %+v, want the tool send and the detail minutes=30", e)
 					}
 					return
 				}
@@ -466,17 +474,79 @@ func TestGrantAuditSaysWhatTheGrantCovers(t *testing.T) {
 	}
 }
 
-func TestGrantInAdvanceAuditSaysItCoversAllLockedTools(t *testing.T) {
+func TestGrantInAdvanceAuditNamesTheTool(t *testing.T) {
 	s, _ := openFake(t)
 	ctx := t.Context()
-	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", 10*time.Minute, "cli", "op"); err != nil {
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", "send", 10*time.Minute, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := s.ListAudit(ctx, 10, "alpha")
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("ListAudit() = %v, %v", entries, err)
 	}
-	if want := "minutes=10 scope=all locked tools"; entries[0].Detail != want {
-		t.Errorf("audit detail = %q, want %q", entries[0].Detail, want)
+	if entries[0].Tool != "send" || entries[0].Detail != "minutes=10" {
+		t.Errorf("audit entry = %+v, want the tool send and the detail minutes=10", entries[0])
+	}
+}
+
+// A time window belongs to one tool: another tool of the server, another bot
+// and a window without a tool all find nothing.
+func TestWindowIsBoundToBotServerAndTool(t *testing.T) {
+	s, _ := openFake(t)
+	ctx := t.Context()
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", "send", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		bot, server, tool string
+		want              bool
+	}{
+		{"alpha", "mail", "send", true},
+		{"alpha", "mail", "delete", false},
+		{"alpha", "mail", "", false},
+		{"alpha", "files", "send", false},
+		{"beta", "mail", "send", false},
+	} {
+		if _, ok, err := s.WindowUntil(ctx, tc.bot, tc.server, tc.tool); err != nil || ok != tc.want {
+			t.Errorf("WindowUntil(%q, %q, %q) = %v, %v, want %v", tc.bot, tc.server, tc.tool, ok, err, tc.want)
+		}
+	}
+	if _, err := s.GrantWindow(ctx, "g2", "alpha", "mail", "delete", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Windows(ctx, "alpha", "mail")
+	if err != nil || len(got) != 2 || got[0].Tool != "delete" || got[1].Tool != "send" {
+		t.Errorf("Windows() = %+v, %v, want delete and send", got, err)
+	}
+	if got, err := s.Windows(ctx, "beta", "mail"); err != nil || len(got) != 0 {
+		t.Errorf("Windows(beta) = %+v, %v, want none", got, err)
+	}
+}
+
+// A window can only be created for a tool; a request for minutes that names
+// none stays pending when it is approved.
+func TestWindowNeedsATool(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", "", time.Hour, "cli", "op"); !errors.Is(err, ErrToolRequired) {
+		t.Errorf("GrantWindow(no tool) = %v, want ErrToolRequired", err)
+	}
+	req := newReq("r1", "alpha", "mail", 30, clk.Now())
+	req.Tool = ""
+	if _, _, err := s.CreateRequest(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: time.Hour, Via: "cli", Actor: "op"}); !errors.Is(err, ErrToolRequired) {
+		t.Errorf("Decide(window without tool) = %v, want ErrToolRequired", err)
+	}
+	if got, err := s.GetRequest(ctx, "r1"); err != nil || got.State != StatePending {
+		t.Errorf("request after the refused grant = %+v, %v, want it still pending", got, err)
+	}
+	if grants, err := s.ListGrants(ctx); err != nil || len(grants) != 0 {
+		t.Errorf("ListGrants() = %+v, %v, want none", grants, err)
+	}
+	// A denial needs no tool.
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Via: "cli", Actor: "op"}); err != nil {
+		t.Errorf("Decide(deny) = %v", err)
 	}
 }

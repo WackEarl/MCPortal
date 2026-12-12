@@ -67,7 +67,8 @@ func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
 		fake = approkfake.New(approk.DefaultAction)
 		t.Cleanup(fake.Close)
 	}
-	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token})
+	logs := &logBuffer{}
+	client, err := approk.New(approk.Options{BaseURL: fake.URL, Token: approkfake.Token, Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,6 @@ func newEnvAt(t *testing.T, dir string, fake *approkfake.Fake) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	logs := &logBuffer{}
 	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Approver: client, Logger: slog.New(slog.NewTextHandler(logs, nil)),
 		Limits: func(server string) (int, bool) { return 60, server == "mail" }})
 	cb := httptest.NewServer(approk.NewCallbackHandler(approk.CallbackOptions{
@@ -101,35 +101,29 @@ func (e *env) request(t *testing.T) store.UnlockRequest {
 
 func granted(t *testing.T, e *env) bool {
 	t.Helper()
-	_, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail")
+	_, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail", "send_mail")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return ok
 }
 
-func TestRunRequestCarriesOnlyTheFiveParameters(t *testing.T) {
+// A time window has no arguments: the run carries the five parameters and
+// leaves "arguments" out.
+func TestRunRequestOfAWindowCarriesNoArguments(t *testing.T) {
 	e := newEnv(t)
-	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{
-		Bot: "alpha", Server: "mail", Tool: "send_mail", Args: []byte(`{"to": "secret-recipient@example.com", "body": "top secret"}`),
-	}))
-	if !ok || le.ApprovalError != "" {
-		t.Fatalf("Gate() = %v", le)
-	}
+	r := e.request(t)
 	runs := e.fake.Runs()
 	if len(runs) != 1 {
 		t.Fatalf("%d runs, want 1", len(runs))
 	}
 	p := runs[0].Params
-	if p["server"] != "mail" || p["minutes"] != "0" || p["tool"] != "send_mail" || p["code"] != le.Request.Code || p["bot"] != "alpha" || len(p) != 5 {
-		t.Errorf("run params = %v", p)
+	if p["server"] != "mail" || p["minutes"] != "15" || p["tool"] != "send_mail" || p["code"] != r.Code || p["bot"] != "alpha" || p["arguments"] != "" || len(p) != 6 {
+		t.Errorf("run params = %v, want the five parameters and an empty default for arguments", p)
 	}
 	for _, body := range e.fake.Bodies() {
-		if bytes.Contains(body, []byte("secret-recipient")) || bytes.Contains(body, []byte("top secret")) {
-			t.Errorf("tool arguments sent to approk: %s", body)
-		}
-		if !bytes.Contains(body, []byte(`"reason":"MCPortal unlock request `+le.Request.ID[:8]+`"`)) {
-			t.Errorf("reason missing: %s", body)
+		if bytes.Contains(body, []byte(`"arguments"`)) {
+			t.Errorf("run request of a time window = %s, want no arguments parameter", body)
 		}
 	}
 }
@@ -165,7 +159,7 @@ func TestCallbackTriggersReadBackAndGrantsOnce(t *testing.T) {
 	if err != nil || status != http.StatusOK || !granted(t, e) {
 		t.Fatalf("Notify(run_finished) = %d, %v, granted %v", status, err, granted(t, e))
 	}
-	until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail")
+	until, _, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send_mail")
 	if !until.Equal(e.clk.Now().Add(15 * time.Minute).Truncate(time.Millisecond)) {
 		t.Errorf("unlocked until %v, want +15 min from the request", until)
 	}
@@ -178,9 +172,9 @@ func TestCallbackTriggersReadBackAndGrantsOnce(t *testing.T) {
 	}
 }
 
-// The log line of the grant says that a callback brought the approval and
-// that it unlocks every locked tool, although the request named one.
-func TestCallbackGrantIsLoggedWithTriggerAndScope(t *testing.T) {
+// The log line of the grant says that a callback brought the approval, what
+// kind of grant it is and which tool it is for.
+func TestCallbackGrantIsLoggedWithTriggerKindAndTool(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
 	e.fake.SetState(r.RunID, "succeeded")
@@ -193,22 +187,23 @@ func TestCallbackGrantIsLoggedWithTriggerAndScope(t *testing.T) {
 			line = l
 		}
 	}
-	for _, want := range []string{"via=approk", "trigger=callback", "kind=window", `scope="all locked tools"`, "tool=send_mail"} {
+	for _, want := range []string{"via=approk", "trigger=callback", "kind=window", "tool=send_mail"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line %q does not contain %q", line, want)
 		}
 	}
 }
 
-// The approver sees the reason of the run, so it says what a time window
-// unlocks: every locked tool, not only the one the bot asked about.
-func TestRunReasonOfATimeWindowSaysItUnlocksAllLockedTools(t *testing.T) {
+// The reason of the run names the request; the tool and the duration the
+// approver decides on are the parameters of the run.
+func TestRunReasonNamesTheRequestAndParamsTheTool(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
-	want := `"reason":"MCPortal unlock request ` + r.ID[:8] + `: all locked tools of mail for 15 minutes"`
-	for _, body := range e.fake.Bodies() {
-		if !bytes.Contains(body, []byte(want)) {
-			t.Errorf("run request = %s, want %s", body, want)
+	for _, want := range []string{`"reason":"MCPortal unlock request ` + r.ID[:8] + `"`, `"tool":"send_mail"`, `"minutes":15`} {
+		for _, body := range e.fake.Bodies() {
+			if !bytes.Contains(body, []byte(want)) {
+				t.Errorf("run request = %s, want %s", body, want)
+			}
 		}
 	}
 }
@@ -232,7 +227,7 @@ func TestDeniedRunEndsRequestWithCooldown(t *testing.T) {
 	if status, _, _ := e.fake.Notify(t.Context(), r.RunID, "denied"); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	if _, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail"}); !errors.Is(err, unlock.ErrDenied) {
+	if _, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail"}); !errors.Is(err, unlock.ErrDenied) {
 		t.Errorf("RequestUnlock(after denial) = %v, want ErrDenied", err)
 	}
 }

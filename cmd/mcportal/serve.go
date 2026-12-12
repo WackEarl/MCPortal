@@ -190,7 +190,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	installs.Go(func() { preinstall(supCtx, log, pkgs, cfg) })
 
 	us := unlock.New(unlock.Options{
-		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv),
+		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), ToolLocked: toolLockedOf(sv),
 		OnGrantsEnded: func(ctx context.Context, server string) {
 			// On-demand servers sleep when their last unlock ended.
 			if err := sv.Sleep(ctx, server); err != nil && !errors.Is(err, supervisor.ErrAlwaysRunning) && !errors.Is(err, supervisor.ErrUnknownServer) {
@@ -200,6 +200,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	})
 	unlockDone := make(chan error, 1)
 	go func() { unlockDone <- us.Run(supCtx) }() // ends with the supervisor context
+	if c, ok := approver.(*approk.Client); ok {
+		installs.Go(func() { checkApprokAction(supCtx, log, c) }) // ends at the latest after its 10 s timeout
+	}
 
 	hubOpts := hub.Options{
 		Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us,
@@ -220,7 +223,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	mux.HandleFunc("GET /healthz", web.Livez) // deprecated alias of /livez
 	mux.Handle("GET /readyz", web.Readyz(func(ctx context.Context) bool { return sv.Ready() && db.Ping(ctx) == nil }))
 	mux.Handle("GET /version", web.Version(version))
-	mux.Handle("GET /health", healthHandler(authn, sv, version))
+	mux.Handle("GET /health", healthHandler(authn, sv, version, hb.Allows))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
 	web.New(web.Options{
 		Store: db, Unlock: us, LockedServers: lockedServers(sv), Servers: statusPageServers(sv), Logger: log, SecretKey: secretKey,
@@ -350,15 +353,16 @@ func waitUnlock(log *slog.Logger, done <-chan error) {
 }
 
 // healthHandler answers /health: "ok" without a token; with a valid bot
-// token the servers with their status and config errors and the version.
-// Invalid tokens count as failed attempts like on /hub.
-func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version string) http.Handler {
+// token the servers the bot may use (its access list) with their status and
+// config errors, and the version. Invalid tokens count as failed attempts like on /hub.
+func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version string, allows func(bot, server string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
 			web.Livez(w, r)
 			return
 		}
-		if _, err := authn.Authenticate(r.Context(), r); err != nil {
+		bot, err := authn.Authenticate(r.Context(), r)
+		if err != nil {
 			authn.WriteError(w, err)
 			return
 		}
@@ -374,6 +378,9 @@ func healthHandler(authn *auth.Authenticator, sv *supervisor.Supervisor, version
 		}
 		servers := []server{}
 		for _, info := range sv.List() {
+			if !allows(bot, info.Name) {
+				continue
+			}
 			servers = append(servers, server{Name: info.Name, Status: string(info.Status), Error: info.Config.Error, MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -435,6 +442,15 @@ func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
 	}
 }
 
+// toolLockedOf says from the supervisor's current config whether a tool of a
+// server is locked.
+func toolLockedOf(sv *supervisor.Supervisor) func(server, tool string) bool {
+	return func(server, tool string) bool {
+		info, err := sv.Info(server)
+		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
+	}
+}
+
 // newApprover returns the approk client, or nil if approk is not
 // configured.
 func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config) (unlock.Approver, error) {
@@ -442,7 +458,7 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 		log.Info("approk binding off: unlock requests are decided with the CLI")
 		return nil, nil
 	}
-	client, err := approk.New(approk.Options{BaseURL: settings.ApprokURL, Token: settings.ApprokToken, Action: settings.ApprokAction})
+	client, err := approk.New(approk.Options{BaseURL: settings.ApprokURL, Token: settings.ApprokToken, Action: settings.ApprokAction, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("approk: %w", err)
 	}

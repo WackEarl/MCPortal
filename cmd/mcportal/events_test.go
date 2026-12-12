@@ -188,21 +188,21 @@ func TestGrantEvents(t *testing.T) {
 	pe.setReceivers([]events.Receiver{{Name: "ops", URL: sink.srv.URL, Secret: eventsSecret, Timeout: time.Second}})
 	db.SetGrantObserver(pe.onGrant)
 
-	if _, err := db.GrantWindow(ctx, "g1", "bot", "srv", 10*time.Minute, "cli", "op"); err != nil {
+	if _, err := db.GrantWindow(ctx, "g1", "bot", "srv", "send", 10*time.Minute, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	data := sink.next(t, events.UnlockGranted)
-	if data["bot"] != "bot" || data["server"] != "srv" || data["kind"] != "window" || data["via"] != "cli" || data["expires_at"] == nil {
+	if data["bot"] != "bot" || data["server"] != "srv" || data["kind"] != "window" || data["tool"] != "send" || data["via"] != "cli" || data["expires_at"] == nil {
 		t.Errorf("unlock_granted data = %v", data)
 	}
 	if _, err := db.RevokeGrants(ctx, "bot", "srv", "op"); err != nil {
 		t.Fatal(err)
 	}
 	data = sink.next(t, events.UnlockRevoked)
-	if data["bot"] != "bot" || data["server"] != "srv" || data["revoked_by"] != "op" {
+	if data["bot"] != "bot" || data["server"] != "srv" || data["tool"] != "send" || data["revoked_by"] != "op" {
 		t.Errorf("unlock_revoked data = %v", data)
 	}
-	if _, err := db.GrantWindow(ctx, "g2", "bot", "srv", time.Minute, "cli", "op"); err != nil {
+	if _, err := db.GrantWindow(ctx, "g2", "bot", "srv", "send", time.Minute, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
 	sink.next(t, events.UnlockGranted)
@@ -211,7 +211,7 @@ func TestGrantEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	data = sink.next(t, events.UnlockExpired)
-	if data["bot"] != "bot" || data["server"] != "srv" {
+	if data["bot"] != "bot" || data["server"] != "srv" || data["tool"] != "send" {
 		t.Errorf("unlock_expired data = %v", data)
 	}
 	for k := range data {
@@ -260,7 +260,7 @@ func TestBotFilteredUnlockEvents(t *testing.T) {
 
 	grant := func(id, bot string) {
 		t.Helper()
-		if _, err := db.GrantWindow(ctx, id, bot, "srv", 10*time.Minute, "approk", "op"); err != nil {
+		if _, err := db.GrantWindow(ctx, id, bot, "srv", "send", 10*time.Minute, "approk", "op"); err != nil {
 			t.Fatal(err)
 		}
 	}
