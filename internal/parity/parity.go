@@ -241,8 +241,12 @@ type serverPair struct {
 }
 
 // callJSON calls a meta-tool and decodes its answer: structuredContent, or
-// else the JSON text of the first content.
+// else the JSON text of the first content. Meta-tools take a record, so
+// without arguments an empty one is sent, never a JSON null.
 func callJSON(ctx context.Context, cs *mcp.ClientSession, name string, args map[string]any, out any) error {
+	if args == nil {
+		args = map[string]any{}
+	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		return err
