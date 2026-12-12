@@ -74,12 +74,12 @@ closed until a person unlocks them, for a time window or for a single call.
 ## 🔁 How an unlock works
 
 ```mermaid
-flowchart LR
-    B["🤖 Bot calls a<br/>locked tool"] --> M["MCPortal<br/>refuses, creates a<br/>request with a code"]
-    M --> H{"👤 Operator<br/>compares the code"}
-    H -- "approve" --> G["Grant<br/>time window or single call"]
-    H -- "deny" --> D["Denied<br/>(cooldown)"]
-    G --> C["✅ Call goes through<br/>and is audited"]
+flowchart TD
+    B["Bot calls a locked tool"] --> M["MCPortal refuses and creates a request with a code"]
+    M --> H{"Operator compares the code"}
+    H -- "approve" --> G["Grant: time window or single call"]
+    H -- "deny" --> D["Denied, cooldown"]
+    G --> C["Call goes through and is audited"]
 ```
 
 1. A bot calls a tool of a locked server. MCPortal answers with an unlock request: a short code, and (with `MCPORTAL_PUBLIC_URL` set) a link to it.
@@ -115,7 +115,7 @@ Then create a token for each bot and the operator password:
 
 ```sh
 docker compose exec mcportal mcportal token create my-bot   # prints the token once
-docker compose exec -it mcportal mcportal passwd            # password for /unlock
+docker compose exec mcportal mcportal passwd                # password for /unlock
 docker compose exec mcportal mcportal doctor                # checks the setup
 ```
 
