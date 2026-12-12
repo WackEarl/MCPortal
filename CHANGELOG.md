@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-12
+
+Bugfix release after 1.0.0. A time-window unlock is now bound to bot, server and tool. It also stops a health-check flap of servers that answer the ping with an error, fixes `mcportal parity`, closes gaps around unlock approvals, limits, `GET /health` and retries, and keeps an approk callback that arrives before its run is recorded. How to verify the release: [docs/releasing.md](docs/releasing.md).
+
 > **Upgrading:** the database migration ends every time window that was written without a tool (see below). Bots that hold one ask again; tell them to name the tool. Bots and scripts that call `request_unlock` without `tool`, and `mcportal unlock grant --bot … --server …` without `--tool`, now get an error.
 >
 > **With approk:** add the optional parameter `arguments` to the `mcportal-unlock` action (see [docs/approk.md](docs/approk.md#setup-in-approk) and `examples/approk/actions/mcportal-unlock.yaml`). Without it MCPortal still works and puts the arguments of a single call into the reason instead; it logs one warning. The arguments of a single call now reach approk (see the first entry under Changed).
@@ -199,6 +203,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.1
 [1.0.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0
 [1.0.0-rc6]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0-rc5
