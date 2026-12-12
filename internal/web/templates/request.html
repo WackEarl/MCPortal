@@ -5,7 +5,7 @@
 <tr><th scope="row">Code</th><td class="code">{{.Code}}</td></tr>
 <tr><th scope="row">Bot</th><td>{{.Bot}}</td></tr>
 <tr><th scope="row">Server</th><td>{{.Server}}</td></tr>
-<tr><th scope="row">Unlocks</th><td>{{.Scope}}{{if and .Tool (gt .Minutes 0)}} <span class="muted">(the bot asked about <code>{{.Tool}}</code>)</span>{{end}}</td></tr>
+<tr><th scope="row">Tool</th><td><code>{{.Tool}}</code></td></tr>
 <tr><th scope="row">Requested</th><td>{{if eq .Minutes 0}}only this call{{else}}{{.Minutes}} minutes{{end}}</td></tr>
 <tr><th scope="row">State</th><td>{{.State}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}}{{end}}</td></tr>
 </table></div>
@@ -24,7 +24,7 @@
 {{if and (eq .R.Minutes 0) .R.Full}}<option value="once" selected>only this call</option>{{end}}
 {{range $m := minutesFor .R}}<option value="{{$m}}"{{if eq $m $.R.Minutes}} selected{{end}}>{{$m}} minutes</option>{{end}}
 </select>
-{{if eq .R.Minutes 0}}<p class="muted">A duration unlocks all locked tools of {{.R.Server}} for that time, not only {{.R.Tool}}.</p>
+{{if eq .R.Minutes 0}}<p class="muted">A duration unlocks {{.R.Tool}} for that time, not only the one call.</p>
 {{end}}<p class="actions"><button class="primary" name="action" value="grant">Unlock</button> <button class="danger" name="action" value="deny">Deny</button></p>
 </form>
 {{end}}

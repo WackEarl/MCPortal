@@ -50,7 +50,7 @@ func TestCallbackBeforeTheRunIsRecordedIsApplied(t *testing.T) {
 			if err != nil || got.State != tc.wantState {
 				t.Errorf("state = %q (%v), want %q", got.State, err, tc.wantState)
 			}
-			if _, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); granted != tc.wantGrant {
+			if _, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); granted != tc.wantGrant {
 				t.Errorf("granted = %v, want %v", granted, tc.wantGrant)
 			}
 			if n := e.svc.early.len(); n != 0 {
@@ -93,7 +93,7 @@ func TestEarlyCallbackWithMismatchingApprovalGrantsNothing(t *testing.T) {
 	if _, err := e.svc.RequestUnlock(ctx, Ask{Bot: "alpha", Server: "mail", Tool: "send"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); granted {
+	if _, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); granted {
 		t.Error("a mismatching approval granted the unlock")
 	}
 }

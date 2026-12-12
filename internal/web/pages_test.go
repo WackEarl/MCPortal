@@ -83,7 +83,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	}
 	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Limits: func(server string) (int, bool) {
 		return 120, server == "mail"
-	}})
+	}, ToolLocked: func(server, tool string) bool { return server == "mail" && tool != "read" }})
 	key, _ := auth.ParseSecretKey(strings.Repeat("ab", 32))
 	e := &env{t: t, clk: clk, st: st, svc: svc, key: key, logs: &syncBuffer{}, ip: "192.0.2.10"}
 	pages := New(Options{
@@ -403,7 +403,7 @@ func TestGrantNeedsFreshLogin(t *testing.T) {
 func TestWindowLockAndAdvance(t *testing.T) {
 	e := newEnv(t, true)
 	ctx := t.Context()
-	st, err := e.svc.RequestUnlock(ctx, unlock.Ask{Bot: "alpha", Server: "mail"})
+	st, err := e.svc.RequestUnlock(ctx, unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestWindowLockAndAdvance(t *testing.T) {
 	if resp, _ := e.post("/unlock/r/"+st.Request.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {"15"}}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("grant = %d", resp.StatusCode)
 	}
-	if until, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); !ok || !until.Equal(e.clk.Now().Add(15*time.Minute)) {
+	if until, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); !ok || !until.Equal(e.clk.Now().Add(15*time.Minute)) {
 		t.Errorf("unlocked until %v, %v; want 15 minutes (operator's choice)", until, ok)
 	}
 	_, body = e.get("/unlock")
@@ -425,19 +425,25 @@ func TestWindowLockAndAdvance(t *testing.T) {
 	if resp, _ := e.post("/unlock/lock", url.Values{"csrf": {e.pageCSRF()}, "bot": {"alpha"}, "server": {"mail"}}); resp.StatusCode != http.StatusSeeOther {
 		t.Errorf("lock now = %d", resp.StatusCode)
 	}
-	if _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail"); ok {
+	if _, ok, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); ok {
 		t.Error("still unlocked after Lock now")
 	}
-	if resp, _ := e.post("/unlock/advance", url.Values{"csrf": {e.pageCSRF()}, "bot": {"beta"}, "server": {"mail"}, "minutes": {"20"}}); resp.StatusCode != http.StatusSeeOther {
+	if resp, _ := e.post("/unlock/advance", url.Values{"csrf": {e.pageCSRF()}, "bot": {"beta"}, "server": {"mail"}, "tool": {"send"}, "minutes": {"20"}}); resp.StatusCode != http.StatusSeeOther {
 		t.Errorf("unlock in advance = %d", resp.StatusCode)
 	}
-	if _, ok, _ := e.svc.UnlockedUntil(ctx, "beta", "mail"); !ok {
+	if _, ok, _ := e.svc.UnlockedUntil(ctx, "beta", "mail", "send"); !ok {
 		t.Error("beta is not unlocked in advance")
 	}
+	if _, ok, _ := e.svc.UnlockedUntil(ctx, "beta", "mail", "delete"); ok {
+		t.Error("the unlock in advance for send also opens delete")
+	}
 	for _, form := range []url.Values{
-		{"bot": {"Bad Bot"}, "server": {"mail"}, "minutes": {"20"}},
-		{"bot": {"beta"}, "server": {"mail"}, "minutes": {"999"}},
-		{"bot": {"beta"}, "server": {"notlocked"}, "minutes": {"5"}},
+		{"bot": {"Bad Bot"}, "server": {"mail"}, "tool": {"send"}, "minutes": {"20"}},
+		{"bot": {"beta"}, "server": {"mail"}, "tool": {"send"}, "minutes": {"999"}},
+		{"bot": {"beta"}, "server": {"notlocked"}, "tool": {"send"}, "minutes": {"5"}},
+		{"bot": {"gamma"}, "server": {"mail"}, "minutes": {"5"}},
+		{"bot": {"gamma"}, "server": {"mail"}, "tool": {"send_*"}, "minutes": {"5"}},
+		{"bot": {"gamma"}, "server": {"mail"}, "tool": {"read"}, "minutes": {"5"}},
 	} {
 		form.Set("csrf", e.pageCSRF())
 		if resp, _ := e.post("/unlock/advance", form); resp.StatusCode != http.StatusBadRequest {
@@ -628,10 +634,9 @@ func TestOverviewShowsOnlyKnownNotices(t *testing.T) {
 	}
 }
 
-// A time window covers every locked tool of the server, also when the bot
-// named one tool in request_unlock: the pages must not show that tool as the
-// scope of the unlock.
-func TestWindowRequestShowsItUnlocksAllLockedTools(t *testing.T) {
+// A time-window request and its grant show the tool they are for, on the
+// request page, among the open requests and among the active unlocks.
+func TestWindowRequestAndGrantShowTheirTool(t *testing.T) {
 	e := newEnv(t, true)
 	ctx := t.Context()
 	minutes := 30
@@ -642,28 +647,29 @@ func TestWindowRequestShowsItUnlocksAllLockedTools(t *testing.T) {
 	e.mustLogin()
 
 	_, body := e.get("/unlock/r/" + st.Request.ID)
-	if !strings.Contains(body, "all locked tools") {
-		t.Errorf("request page of a time window does not say that it unlocks all locked tools:\n%s", body)
-	}
-	if !strings.Contains(body, "asked about") || !strings.Contains(body, "cancel_job") {
-		t.Errorf("request page does not name the tool the bot asked about:\n%s", body)
+	if !strings.Contains(body, "<code>cancel_job</code>") {
+		t.Errorf("request page of a time window does not name its tool:\n%s", body)
 	}
 	_, overview := e.get("/unlock")
-	if !strings.Contains(overview, "all locked tools") {
-		t.Errorf("open requests do not say that the time window unlocks all locked tools:\n%s", overview)
+	if !strings.Contains(overview, "<code>cancel_job</code>") {
+		t.Errorf("open requests do not name the tool of the time window:\n%s", overview)
 	}
 
 	if resp, _ := e.post("/unlock/r/"+st.Request.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {"15"}}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("grant = %d", resp.StatusCode)
 	}
 	_, overview = e.get("/unlock")
-	if !strings.Contains(overview, "all locked tools") {
-		t.Errorf("active unlocks do not say that the time window unlocks all locked tools:\n%s", overview)
+	if !strings.Contains(overview, "Lock now") || !strings.Contains(overview, "<code>cancel_job</code>") {
+		t.Errorf("active unlocks do not name the tool of the time window:\n%s", overview)
+	}
+	if strings.Contains(overview, "all locked tools") || strings.Contains(body, "all locked tools") {
+		t.Error("a page says that a time window unlocks all locked tools")
 	}
 }
 
 // A single-call request is bound to its tool, and the page says what happens
-// when the operator picks a duration instead.
+// when the operator picks a duration instead: the tool is unlocked for that
+// time, no other.
 func TestSingleCallRequestShowsItsToolAndTheEffectOfADuration(t *testing.T) {
 	e := newEnv(t, true)
 	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{Bot: "alpha", Server: "mail", Tool: "cancel_job", Args: []byte("{}")}))
@@ -672,10 +678,10 @@ func TestSingleCallRequestShowsItsToolAndTheEffectOfADuration(t *testing.T) {
 	}
 	e.mustLogin()
 	_, body := e.get("/unlock/r/" + le.Request.ID)
-	if !strings.Contains(body, "one call of") || !strings.Contains(body, "cancel_job") {
+	if !strings.Contains(body, "<code>cancel_job</code>") || !strings.Contains(body, "only this call") {
 		t.Errorf("request page of a single call does not show its tool:\n%s", body)
 	}
-	if !strings.Contains(body, "unlocks all locked tools of mail") {
-		t.Errorf("request page does not say that a duration unlocks all locked tools:\n%s", body)
+	if !strings.Contains(body, "unlocks cancel_job for that time, not only the one call") {
+		t.Errorf("request page does not say that a duration unlocks the tool for that time:\n%s", body)
 	}
 }

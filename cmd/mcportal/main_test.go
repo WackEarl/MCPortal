@@ -483,7 +483,7 @@ func TestUnlockCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := unlock.New(unlock.Options{Store: db, Limits: func(string) (int, bool) { return 30, true }})
-	st, err := svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail"})
+	st, err := svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,11 +505,14 @@ func TestUnlockCLI(t *testing.T) {
 	if code, _, errOut := cli("unlock", "deny", id); code != 1 || !strings.Contains(errOut, "not pending") {
 		t.Errorf("second decision = %d, %q", code, errOut)
 	}
-	if code, _, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--minutes", "31"); code != 1 {
+	if code, _, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--tool", "send_mail", "--minutes", "31"); code != 1 {
 		t.Errorf("grant over maxMinutes = %d, want 1", code)
 	}
-	if code, _, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--minutes", "10"); code != 0 {
-		t.Errorf("grant in advance = %d", code)
+	if code, _, errOut := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--minutes", "10"); code != 1 || !strings.Contains(errOut, "a tool is required") {
+		t.Errorf("grant in advance without a tool = %d, %q, want 1 and \"a tool is required\"", code, errOut)
+	}
+	if code, out, _ := cli("unlock", "grant", "--bot", "beta", "--server", "mail", "--tool", "send_mail", "--minutes", "10"); code != 0 || !strings.Contains(out, "(tool send_mail)") {
+		t.Errorf("grant in advance = %d, %q", code, out)
 	}
 	if code, out, _ := cli("unlock", "list"); code != 0 || strings.Count(out, "window") != 2 {
 		t.Errorf("unlock list with grants = %q", out)
@@ -527,6 +530,60 @@ func TestUnlockCLI(t *testing.T) {
 		if code, _, _ := cli(args...); code != 2 {
 			t.Errorf("%v = %d, want 2", args, code)
 		}
+	}
+}
+
+// The unlock in advance names a tool that the server locks.
+func TestUnlockCLIGrantNeedsALockedTool(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "unlock": {"tools": ["send_*"], "maxMinutes": 30}}}}`)
+	data := filepath.Join(t.TempDir(), "data")
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": data}[k]
+	}
+	cli := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(t.Context(), args, strings.NewReader(""), &out, &errOut, getenv)
+		return code, out.String(), errOut.String()
+	}
+	for _, tool := range []string{"list_mail", "send_*", "*"} {
+		if code, _, errOut := cli("unlock", "grant", "--bot", "alpha", "--server", "mail", "--tool", tool, "--minutes", "10"); code != 1 || errOut == "" {
+			t.Errorf("grant for tool %q = %d, %q, want a refusal", tool, code, errOut)
+		}
+	}
+	if code, out, errOut := cli("unlock", "grant", "--bot", "alpha", "--server", "mail", "--tool", "send_mail", "--minutes", "10"); code != 0 {
+		t.Errorf("grant for send_mail = %d, %q, %q", code, out, errOut)
+	}
+}
+
+// request_unlock on a running server needs one tool that the server locks.
+func TestRequestUnlockThroughServeNeedsALockedTool(t *testing.T) {
+	exe, args := fakemcp.StdioCommand()
+	cfgJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"mail": map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv(), "unlock": map[string]any{"tools": []string{"send_*"}}},
+	}})
+	_, base, _ := startServe(t, writeConfig(t, string(cfgJSON)))
+	cs := connectHub(t, base)
+	request := func(arguments map[string]any) (bool, string) {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "request_unlock", Arguments: arguments})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(res.StructuredContent)
+		return res.IsError, string(data)
+	}
+	for _, arguments := range []map[string]any{
+		{"server": "mail"},
+		{"server": "mail", "tool": "echo"},
+		{"server": "mail", "tool": "send_*"},
+	} {
+		if isErr, body := request(arguments); !isErr || !strings.Contains(body, "invalid_arguments") {
+			t.Errorf("request_unlock(%v) = %v, %s, want invalid_arguments", arguments, isErr, body)
+		}
+	}
+	if isErr, body := request(map[string]any{"server": "mail", "tool": "send_mail", "minutes": 5}); isErr || !strings.Contains(body, "pending") {
+		t.Errorf("request_unlock(send_mail) = %v, %s, want a pending request", isErr, body)
 	}
 }
 
@@ -756,10 +813,9 @@ func TestPasswordPageThroughServe(t *testing.T) {
 	}
 }
 
-// "unlock list" says what a request or a grant unlocks. A time window covers
-// every locked tool of the server, also when the request named one tool, and
-// the list must not make it look like a grant for that tool.
-func TestUnlockListShowsWhatIsUnlocked(t *testing.T) {
+// The list names the tool of a time-window request and of its grant, and the
+// call of a single-call request, so that the operator sees what is unlocked.
+func TestUnlockListNamesTheTool(t *testing.T) {
 	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "unlock": {"maxMinutes": 30}}}}`)
 	data := filepath.Join(t.TempDir(), "data")
 	getenv := func(k string) string {
@@ -795,17 +851,17 @@ func TestUnlockListShowsWhatIsUnlocked(t *testing.T) {
 		return lines
 	}
 	lines := list()
-	if l := lines[st.Request.ID]; !strings.Contains(l, "all locked tools (asked about cancel_job)") {
-		t.Errorf("pending time-window request line = %q, want it to say it unlocks all locked tools", l)
+	if l := lines[st.Request.ID]; !strings.Contains(l, "cancel_job") {
+		t.Errorf("pending time-window request line = %q, want the tool cancel_job", l)
 	}
-	if l := lines[le.Request.ID]; !strings.Contains(l, "one call of send") {
-		t.Errorf("pending single-call request line = %q, want \"one call of send\"", l)
+	if l := lines[le.Request.ID]; !strings.Contains(l, "send") {
+		t.Errorf("pending single-call request line = %q, want the tool send", l)
 	}
 	var out, errOut bytes.Buffer
 	if code := run(t.Context(), []string{"unlock", "grant", st.Request.ID}, strings.NewReader(""), &out, &errOut, getenv); code != 0 {
 		t.Fatalf("unlock grant = %d, %q", code, errOut.String())
 	}
-	if l := list()[st.Request.ID]; !strings.Contains(l, "all locked tools") || strings.Contains(l, "cancel_job") {
-		t.Errorf("grant line = %q, want \"all locked tools\" and no single tool", l)
+	if l := list()[st.Request.ID]; !strings.Contains(l, "window") || !strings.Contains(l, "cancel_job") {
+		t.Errorf("grant line = %q, want a window for cancel_job", l)
 	}
 }

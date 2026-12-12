@@ -35,7 +35,7 @@ MCPortal offers the same meta-tools as a typical MCP gateway (`list_servers`, `l
 
 | Topic | MCPortal |
 | --- | --- |
-| `request_unlock` | Takes the optional arguments `minutes` (time window up to the server's `maxMinutes`) and `tool` (the tool the bot wants to call, shown to the operator; a time window covers all locked tools of the server, whatever `tool` says). The answer is the request (`requestId`, `code`, `expiresAt`) with `unlockUrl` (password page, if `MCPORTAL_PUBLIC_URL` is set) and `approvalUrl` (approk, if the binding is on). The link alone unlocks nothing; the user decides on the page or in approk. |
+| `request_unlock` | Takes `tool` (required: the one locked tool to unlock) and the optional `minutes` (time window up to the server's `maxMinutes`). The window covers that tool and no other; a bot that needs several tools asks for each. The answer is the request (`requestId`, `code`, `expiresAt`) with `unlockUrl` (password page, if `MCPORTAL_PUBLIC_URL` is set) and `approvalUrl` (approk, if the binding is on). The link alone unlocks nothing; the user decides on the page or in approk. |
 | Locked calls | Fail with the code `locked`; the answer contains the open request and its links, so bots do not need to call `request_unlock` first. |
 | `toolCount` in `list_servers` | Missing until the server was started once by MCPortal; afterwards it comes from a snapshot. `list_servers` never starts a server. |
 | `wake_server` on an always-connected HTTP server | An error that says the server is always running (nothing to wake). |

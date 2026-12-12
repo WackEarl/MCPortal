@@ -19,7 +19,7 @@ import (
 const unlockUsage = `usage:
   mcportal unlock list
   mcportal unlock grant REQUEST-ID [--minutes N]
-  mcportal unlock grant --bot BOT --server SERVER --minutes N
+  mcportal unlock grant --bot BOT --server SERVER --tool TOOL --minutes N
   mcportal unlock deny REQUEST-ID
   mcportal unlock revoke --server SERVER [--bot BOT]
 `
@@ -37,6 +37,7 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 		return nil, fmt.Errorf("settings: %w", err)
 	}
 	limits := func(string) (int, bool) { return 0, false }
+	var toolLocked func(server, tool string) bool
 	if needConfig {
 		cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
 		if err != nil {
@@ -49,12 +50,16 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 			}
 			return s.Unlock.MaxMinutes, true
 		}
+		toolLocked = func(server, tool string) bool {
+			s, ok := cfg.Servers[server]
+			return ok && s.Error == "" && s.Locked(tool)
+		}
 	}
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {
 		return nil, err
 	}
-	return &cliEnv{db: db, svc: unlock.New(unlock.Options{Store: db, Limits: limits})}, nil
+	return &cliEnv{db: db, svc: unlock.New(unlock.Options{Store: db, Limits: limits, ToolLocked: toolLocked})}, nil
 }
 
 // unlockCmd is the emergency path without password page and approk.
@@ -69,6 +74,7 @@ func unlockCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	minutes := fs.Int("minutes", 0, "duration in minutes (capped to the server's maxMinutes)")
 	bot := fs.String("bot", "", "bot name")
 	server := fs.String("server", "", "server name")
+	tool := fs.String("tool", "", "tool the time window is for (a window covers one tool)")
 	var id string
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		id, args = args[0], args[1:]
@@ -93,12 +99,12 @@ func unlockCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		}
 		return reportDecision(env.svc.Decide(ctx, id, true, m, "cli", "cli"))(stdout, stderr)
 	case sub == "grant" && *bot != "" && *server != "":
-		g, err := env.svc.GrantInAdvance(ctx, *bot, *server, *minutes, "cli", "cli")
+		g, err := env.svc.GrantInAdvance(ctx, *bot, *server, *tool, *minutes, "cli", "cli")
 		if err != nil {
 			fmt.Fprintln(stderr, "grant:", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "granted %s on %s until %s\n", g.Bot, g.Server, g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "granted %s on %s (tool %s) until %s\n", g.Bot, g.Server, g.Tool, g.ExpiresAt.Format(time.RFC3339))
 		return 0
 	case sub == "deny" && id != "":
 		return reportDecision(env.svc.Decide(ctx, id, false, nil, "cli", "cli"))(stdout, stderr)
@@ -147,26 +153,16 @@ func listUnlocks(ctx context.Context, env *cliEnv, stdout, stderr io.Writer) int
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "PENDING REQUEST\tCODE\tBOT\tSERVER\tTOOL\tMINUTES\tEXPIRES")
 	for _, r := range reqs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r.ID, r.Code, r.Bot, r.Server, requestScope(r), r.Minutes, r.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r.ID, r.Code, r.Bot, r.Server, r.Tool, r.Minutes, r.ExpiresAt.Format(time.RFC3339))
 	}
 	fmt.Fprintln(tw, "\nGRANT\tKIND\tBOT\tSERVER\tTOOL\tVIA\tEXPIRES")
 	for _, g := range grants {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Kind, g.Bot, g.Server, g.Scope(), g.Via, g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Kind, g.Bot, g.Server, g.Tool, g.Via, g.ExpiresAt.Format(time.RFC3339))
 	}
 	if err := tw.Flush(); err != nil {
 		return 1
 	}
 	return 0
-}
-
-// requestScope says what approving r unlocks. The tool of a request for
-// minutes is only what the bot asked about: the time window covers all
-// locked tools.
-func requestScope(r store.UnlockRequest) string {
-	if r.GrantKind() == store.KindWindow && r.Tool != "" {
-		return r.Scope() + " (asked about " + r.Tool + ")"
-	}
-	return r.Scope()
 }
 
 // auditCmd prints the newest audit entries.
