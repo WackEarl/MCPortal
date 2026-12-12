@@ -190,7 +190,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	installs.Go(func() { preinstall(supCtx, log, pkgs, cfg) })
 
 	us := unlock.New(unlock.Options{
-		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv),
+		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), ToolLocked: toolLockedOf(sv),
 		OnGrantsEnded: func(ctx context.Context, server string) {
 			// On-demand servers sleep when their last unlock ended.
 			if err := sv.Sleep(ctx, server); err != nil && !errors.Is(err, supervisor.ErrAlwaysRunning) && !errors.Is(err, supervisor.ErrUnknownServer) {
@@ -442,6 +442,15 @@ func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
 	}
 }
 
+// toolLockedOf says from the supervisor's current config whether a tool of a
+// server is locked.
+func toolLockedOf(sv *supervisor.Supervisor) func(server, tool string) bool {
+	return func(server, tool string) bool {
+		info, err := sv.Info(server)
+		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
+	}
+}
+
 // newApprover returns the approk client, or nil if approk is not
 // configured.
 func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config) (unlock.Approver, error) {
@@ -449,7 +458,7 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 		log.Info("approk binding off: unlock requests are decided with the CLI")
 		return nil, nil
 	}
-	client, err := approk.New(approk.Options{BaseURL: settings.ApprokURL, Token: settings.ApprokToken, Action: settings.ApprokAction})
+	client, err := approk.New(approk.Options{BaseURL: settings.ApprokURL, Token: settings.ApprokToken, Action: settings.ApprokAction, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("approk: %w", err)
 	}

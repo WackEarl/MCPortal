@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,7 +41,7 @@ func newLimitEnv(t *testing.T) *limitEnv {
 		Limits:        func(server string) (int, bool) { return int(e.max.Load()), server == "mail" && e.locked.Load() },
 		OnGrantsEnded: func(_ context.Context, server string) { e.ended <- server },
 	})
-	if _, err := e.svc.GrantInAdvance(t.Context(), "alpha", "mail", 60, "cli", "cli"); err != nil {
+	if _, err := e.svc.GrantInAdvance(t.Context(), "alpha", "mail", "delete_mail", 60, "cli", "cli"); err != nil {
 		t.Fatalf("GrantInAdvance(60 min) = %v", err)
 	}
 	return e
@@ -93,12 +94,12 @@ func TestWindowEndReportedAsLimited(t *testing.T) {
 	start := e.clk.Now()
 	e.max.Store(30)
 	e.clk.Advance(5 * time.Minute)
-	until, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail")
+	until, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail", "delete_mail")
 	if want := start.Add(30 * time.Minute); err != nil || !ok || !until.Equal(want) {
 		t.Errorf("UnlockedUntil() = %v, %v, %v; want %v", until, ok, err, want)
 	}
 	e.max.Store(0)
-	if _, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail"); err != nil || ok {
+	if _, ok, err := e.svc.UnlockedUntil(t.Context(), "alpha", "mail", "delete_mail"); err != nil || ok {
 		t.Errorf("UnlockedUntil() after the limit dropped to 0 = %v, %v; want no window", ok, err)
 	}
 	minutes := 15
@@ -108,12 +109,46 @@ func TestWindowEndReportedAsLimited(t *testing.T) {
 	}
 }
 
+// A window covers one tool. Lowering the limit shortens the windows of every
+// tool, and what the bot is told lists each tool with its limited end.
+func TestWindowLimitAppliesToEveryTool(t *testing.T) {
+	e := newLimitEnv(t) // alpha: delete_mail for 60 min
+	start := e.clk.Now()
+	if _, err := e.svc.GrantInAdvance(t.Context(), "alpha", "mail", "send_mail", 50, "cli", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	e.max.Store(30)
+	e.clk.Advance(10 * time.Minute)
+	want := []store.ToolWindow{
+		{Tool: "delete_mail", Until: start.Add(30 * time.Minute)},
+		{Tool: "send_mail", Until: start.Add(30 * time.Minute)},
+	}
+	got, err := e.svc.Windows(t.Context(), "alpha", "mail")
+	if err != nil || !slices.EqualFunc(got, want, func(a, b store.ToolWindow) bool { return a.Tool == b.Tool && a.Until.Equal(b.Until) }) {
+		t.Errorf("Windows() = %+v, %v; want %+v", got, err, want)
+	}
+	for _, tool := range []string{"delete_mail", "send_mail"} {
+		if err := e.svc.Gate(t.Context(), Call{Bot: "alpha", Server: "mail", Tool: tool, Args: json.RawMessage(`{}`)}); err != nil {
+			t.Errorf("Gate(%s) inside the lowered limit = %v, want nil", tool, err)
+		}
+	}
+	e.clk.Advance(21 * time.Minute)
+	if got, err := e.svc.Windows(t.Context(), "alpha", "mail"); err != nil || len(got) != 0 {
+		t.Errorf("Windows() after the lowered limit = %+v, %v; want none", got, err)
+	}
+	for _, tool := range []string{"delete_mail", "send_mail"} {
+		if err := e.svc.Gate(t.Context(), Call{Bot: "alpha", Server: "mail", Tool: tool, Args: json.RawMessage(`{}`)}); !errors.Is(err, ErrLocked) {
+			t.Errorf("Gate(%s) after the lowered limit = %v, want locked", tool, err)
+		}
+	}
+}
+
 // The sweeper applies the limit to the stored windows, so that the overview
 // and the audit show it and the server goes to sleep when its last window
 // ended.
 func TestSweeperCutsWindowsToTheLimit(t *testing.T) {
 	e := newLimitEnv(t)
-	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", 50, "cli", "cli"); err != nil {
+	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", "send_mail", 50, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	e.max.Store(30)

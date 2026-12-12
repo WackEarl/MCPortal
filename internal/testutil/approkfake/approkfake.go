@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WackEarl/mcportal/internal/approk"
 )
@@ -53,6 +54,9 @@ type Fake struct {
 	// ActionApproval is the approval setting the fake reports for its
 	// action; default "required".
 	ActionApproval string
+	// NoArgumentsParam makes the action one from before the optional
+	// "arguments" parameter: approk then refuses it as an unknown parameter.
+	NoArgumentsParam bool
 }
 
 var (
@@ -140,8 +144,19 @@ func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			params[k] = strconv.Itoa(int(n))
+		case "arguments":
+			s, ok := v.(string)
+			if f.NoArgumentsParam {
+				bad(fmt.Sprintf("unknown parameter %q", k))
+				return
+			}
+			if !ok || utf8.RuneCountInString(s) > 8192 {
+				bad(k)
+				return
+			}
+			params[k] = s
 		default:
-			bad("unknown parameter " + k)
+			bad(fmt.Sprintf("unknown parameter %q", k))
 			return
 		}
 	}
@@ -153,6 +168,9 @@ func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := params["tool"]; !ok {
 		params["tool"] = ""
+	}
+	if _, ok := params["arguments"]; !ok && !f.NoArgumentsParam {
+		params["arguments"] = "" // the default of the parameter
 	}
 	f.mu.Lock()
 	run := &Run{ID: newID(), Action: f.Action, Params: params, State: "pending_approval", CreatedAt: f.Now().UTC()}

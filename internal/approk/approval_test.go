@@ -1,10 +1,8 @@
 package approk_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/WackEarl/mcportal/internal/approk"
@@ -69,30 +67,6 @@ func TestRunWithoutApprovalGrantsNothing(t *testing.T) {
 	got, err := e.st.GetRequest(t.Context(), r.ID)
 	if err != nil || got.State == "granted" {
 		t.Errorf("request = %+v, %v; want it ended without a grant", got, err)
-	}
-}
-
-// The reason approk shows to the approver of a single call names the call.
-// Arguments are never sent.
-func TestRunReasonOfASingleCallNamesTheCall(t *testing.T) {
-	e := newEnv(t)
-	err := e.svc.Gate(t.Context(), unlock.Call{Bot: "alpha", Server: "mail", Tool: "delete_mail", Args: json.RawMessage(`{"id":"42"}`)})
-	if err == nil {
-		t.Fatal("Gate(locked call without grant) = nil, want a locked error")
-	}
-	bodies := e.fake.Bodies()
-	if len(bodies) != 1 {
-		t.Fatalf("run requests = %d, want 1", len(bodies))
-	}
-	var req struct{ Reason string }
-	if err := json.Unmarshal(bodies[0], &req); err != nil {
-		t.Fatal(err)
-	}
-	if want := ": one call of delete_mail on mail"; !strings.HasSuffix(req.Reason, want) {
-		t.Errorf("reason = %q, want it to end with %q", req.Reason, want)
-	}
-	if strings.Contains(string(bodies[0]), "42") {
-		t.Errorf("run request = %s, want no arguments", bodies[0])
 	}
 }
 

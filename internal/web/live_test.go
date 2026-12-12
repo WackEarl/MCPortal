@@ -44,7 +44,7 @@ func TestOverviewLoadsTheLiveScriptAndRegions(t *testing.T) {
 func TestLiveFragmentHasTheSamePartsAsTheOverview(t *testing.T) {
 	e := newEnv(t, true)
 	r := e.pendingRequest(`{"x":1}`)
-	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", 30, "cli", "cli"); err != nil {
+	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", "send", 30, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	e.mustLogin()
@@ -196,7 +196,7 @@ func TestEmptyStatesExplainWhatWillAppear(t *testing.T) {
 	}
 	// With data the empty states are gone.
 	e.pendingRequest(`{"x":1}`)
-	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", 30, "cli", "cli"); err != nil {
+	if _, err := e.svc.GrantInAdvance(t.Context(), "beta", "mail", "send", 30, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	_, full := e.get("/unlock")

@@ -592,27 +592,40 @@ func TestOnStatusReportsEveryChangeInOrder(t *testing.T) {
 	}
 }
 
-// A call to a locked tool passed the unlock gate once, for one call. When the
-// connection breaks after the call was sent, it is not sent again, not even
-// for a tool that the upstream marks as read-only: the approval was for one
-// call.
-func TestLockedToolIsNeverRetried(t *testing.T) {
-	h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "unlock": {"tools": ["read"]}}}}`)
-	var sent atomic.Int32
-	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
-		c := newFakeConn()
-		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
-			if sent.Add(1) == 1 {
-				return nil, transportErr()
-			}
-			return &mcp.CallToolResult{}, nil
-		}
-		return c, nil
-	})
-	if _, err := h.sv.Call(t.Context(), "s", "read", nil); !errors.Is(err, ErrCallInterrupted) {
-		t.Errorf("Call(locked read-only tool) error = %v, want ErrCallInterrupted", err)
+// A single call that an operator approved must not be sent a second time
+// when the connection breaks after it was sent, not even for a tool that the
+// upstream marks as read-only. Any other read-only call is repeated once.
+func TestWithoutRetryIsHonouredForReadOnlyTools(t *testing.T) {
+	tests := []struct {
+		name      string
+		ctx       func(context.Context) context.Context
+		wantSent  int32
+		wantError bool
+	}{
+		{name: "single call", ctx: WithoutRetry, wantSent: 1, wantError: true},
+		{name: "any other call", ctx: func(c context.Context) context.Context { return c }, wantSent: 2},
 	}
-	if n := sent.Load(); n != 1 {
-		t.Errorf("the locked call was sent %d times, want 1 (no retry)", n)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "unlock": {"tools": ["read"]}}}}`)
+			var sent atomic.Int32
+			h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+				c := newFakeConn()
+				c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+					if sent.Add(1) == 1 {
+						return nil, transportErr()
+					}
+					return &mcp.CallToolResult{}, nil
+				}
+				return c, nil
+			})
+			_, err := h.sv.Call(tt.ctx(t.Context()), "s", "read", nil)
+			if gotErr := errors.Is(err, ErrCallInterrupted); gotErr != tt.wantError || (err != nil) != tt.wantError {
+				t.Errorf("Call(read) error = %v, want ErrCallInterrupted: %v", err, tt.wantError)
+			}
+			if n := sent.Load(); n != tt.wantSent {
+				t.Errorf("the call was sent %d times, want %d", n, tt.wantSent)
+			}
+		})
 	}
 }

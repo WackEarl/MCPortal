@@ -38,6 +38,7 @@ type env struct {
 	sv     *supervisor.Supervisor
 	hub    *Hub
 	unlock *unlock.Service
+	spy    *retrySpy
 	store  *store.Store
 	url    string
 	client *mcp.ClientSession // bot "alpha"
@@ -62,6 +63,30 @@ func (b botTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set(botHeader, b.bot)
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// retrySpy records whether the last call_tool was marked as never to be
+// repeated.
+type retrySpy struct {
+	Backend
+	mu      sync.Mutex
+	noRetry []bool
+}
+
+func (s *retrySpy) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	s.noRetry = append(s.noRetry, supervisor.NoRetry(ctx))
+	s.mu.Unlock()
+	return s.Backend.Call(ctx, name, tool, args)
+}
+
+func (s *retrySpy) last() (noRetry, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.noRetry) == 0 {
+		return false, false
+	}
+	return s.noRetry[len(s.noRetry)-1], true
 }
 
 // clientFor connects to /hub as bot.
@@ -119,8 +144,12 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 			return 0, false
 		}
 		return info.Config.Unlock.MaxMinutes, true
+	}, ToolLocked: func(server, tool string) bool {
+		info, err := sv.Info(server)
+		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
 	}})
-	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
+	spy := &retrySpy{Backend: sv}
+	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
 		UnlockPage: func(_ context.Context, id string) string { return "https://portal.example/unlock/r/" + id }})
 	h.SetUnlockVisible(cfg.HasUnlock())
 	ts := httptest.NewServer(withTestBot(h.Handler()))
@@ -131,7 +160,7 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		t.Fatalf("connect to /hub: %v", err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return &env{t: t, sv: sv, hub: h, unlock: us, store: st, url: ts.URL, client: cs}
+	return &env{t: t, sv: sv, hub: h, unlock: us, spy: spy, store: st, url: ts.URL, client: cs}
 }
 
 func (e *env) call(name string, args map[string]any) *mcp.CallToolResult {
@@ -492,6 +521,45 @@ func TestSingleCallUnlock(t *testing.T) {
 	e.fails(ToolCallTool, callArgs, CodeLocked) // used up
 }
 
+// The call that an operator approved once must never be sent twice. A call
+// inside a time window and a call to an open tool may be repeated, like any
+// read-only call.
+func TestOnlyASingleCallIsMarkedAsNeverRepeated(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	callArgs := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	u := lockedDetail(t, e.call(ToolCallTool, callArgs))
+	if _, ok := e.spy.last(); ok {
+		t.Fatal("a locked call reached the server")
+	}
+	if _, err := e.unlock.Decide(ctx, u.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.call(ToolCallTool, callArgs); res.IsError {
+		t.Fatalf("approved call failed: %s", text(res))
+	}
+	if noRetry, ok := e.spy.last(); !ok || !noRetry {
+		t.Errorf("single-call grant: marked as never repeated = %v (sent %v), want true", noRetry, ok)
+	}
+
+	if _, err := e.unlock.GrantInAdvance(ctx, "alpha", "mail", "send_mail", 30, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.call(ToolCallTool, callArgs); res.IsError {
+		t.Fatalf("call inside the window failed: %s", text(res))
+	}
+	if noRetry, _ := e.spy.last(); noRetry {
+		t.Error("call inside a time window: marked as never repeated, want it repeatable")
+	}
+
+	if res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "x"}}); res.IsError {
+		t.Fatalf("echo failed: %s", text(res))
+	}
+	if noRetry, _ := e.spy.last(); noRetry {
+		t.Error("call to an open tool: marked as never repeated, want it repeatable")
+	}
+}
+
 func TestTimeWindowUnlockAndLock(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := t.Context()
@@ -511,7 +579,7 @@ func TestTimeWindowUnlockAndLock(t *testing.T) {
 		Status        string    `json:"status"`
 		UnlockedUntil time.Time `json:"unlockedUntil"`
 	}
-	e.ok(ToolRequestUnlock, map[string]any{"server": "mail"}, &granted)
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail"}, &granted)
 	if granted.Status != "granted" || time.Until(granted.UnlockedUntil) < 29*time.Minute {
 		t.Errorf("request_unlock after grant = %+v", granted)
 	}
@@ -520,15 +588,18 @@ func TestTimeWindowUnlockAndLock(t *testing.T) {
 	}
 	e.ok(ToolListServers, nil, &list)
 	for _, s := range list.Servers {
-		if (s.Name == "mail") != (s.UnlockedUntil != nil) {
-			t.Errorf("%s unlockedUntil = %v", s.Name, s.UnlockedUntil)
+		if (s.Name == "mail") != (len(s.UnlockedTools) == 1) {
+			t.Errorf("%s unlockedTools = %v", s.Name, s.UnlockedTools)
+		}
+		if s.Name == "mail" && (s.UnlockedTools[0].Tool != "send_mail" || time.Until(s.UnlockedTools[0].UnlockedUntil) < 29*time.Minute) {
+			t.Errorf("mail unlockedTools = %v, want send_mail for 30 minutes", s.UnlockedTools)
 		}
 	}
 	beta := e.clientFor("beta")
 	list.Servers = nil
 	beta.ok(ToolListServers, nil, &list)
 	for _, s := range list.Servers {
-		if s.UnlockedUntil != nil {
+		if len(s.UnlockedTools) != 0 {
 			t.Errorf("beta sees alpha's unlock of %s", s.Name)
 		}
 	}
@@ -552,16 +623,83 @@ func TestTimeWindowUnlockAndLock(t *testing.T) {
 	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
 }
 
+// request_unlock needs a tool, and the time window it creates covers that tool
+// and no other locked tool of the server.
+func TestTimeWindowCoversOnlyItsTool(t *testing.T) {
+	cmd, args := fakemcp.StdioCommand()
+	e := newEnv(t, map[string]any{
+		"ops": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "unlock": map[string]any{"tools": []string{"send_mail", "echo"}}},
+	})
+	ctx := t.Context()
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"no tool", map[string]any{"server": "ops", "minutes": 5}},
+		{"wildcard", map[string]any{"server": "ops", "minutes": 5, "tool": "send_*"}},
+		{"tool that is not locked", map[string]any{"server": "ops", "minutes": 5, "tool": "read_status"}},
+	} {
+		if msg := e.fails(ToolRequestUnlock, tc.args, CodeInvalidArguments); !strings.Contains(msg, "tool") {
+			t.Errorf("request_unlock(%s) = %q, want a message that names the tool", tc.name, msg)
+		}
+	}
+
+	var pending struct {
+		Unlock unlockInfo `json:"unlock"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "ops", "minutes": 30, "tool": "send_mail"}, &pending)
+	if pending.Unlock.Tool != "send_mail" || pending.Unlock.Minutes != 30 {
+		t.Fatalf("request_unlock = %+v, want a 30 minute request for send_mail", pending.Unlock)
+	}
+	// Asking for the other tool while the first request is open names the
+	// open one instead of pretending to have made a new request.
+	var other struct {
+		Unlock  unlockInfo `json:"unlock"`
+		Message string     `json:"message"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "ops", "minutes": 30, "tool": "echo"}, &other)
+	if other.Unlock.RequestID != pending.Unlock.RequestID || !strings.Contains(other.Message, "send_mail") {
+		t.Errorf("request_unlock(echo) while send_mail is pending = %+v, want the pending send_mail request named", other)
+	}
+	if _, err := e.unlock.Decide(ctx, pending.Unlock.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.call(ToolCallTool, map[string]any{"server": "ops", "tool": "send_mail"}); res.IsError {
+		t.Errorf("send_mail inside its window failed: %s", text(res))
+	}
+	e.fails(ToolCallTool, map[string]any{"server": "ops", "tool": "echo", "arguments": map[string]any{"text": "x"}}, CodeLocked)
+
+	var list struct {
+		Servers []serverEntry `json:"servers"`
+	}
+	e.ok(ToolListServers, nil, &list)
+	for _, s := range list.Servers {
+		if s.Name == "ops" && (len(s.UnlockedTools) != 1 || s.UnlockedTools[0].Tool != "send_mail") {
+			t.Errorf("list_servers ops unlockedTools = %+v, want only send_mail", s.UnlockedTools)
+		}
+	}
+	// The window of send_mail is found when it is asked for again.
+	var again struct {
+		Status string `json:"status"`
+		Tool   string `json:"tool"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "ops", "minutes": 30, "tool": "send_mail"}, &again)
+	if again.Status != "granted" || again.Tool != "send_mail" {
+		t.Errorf("request_unlock(send_mail) inside its window = %+v, want granted for send_mail", again)
+	}
+}
+
 func TestDenyCooldown(t *testing.T) {
 	e := newEnv(t, nil)
 	var pending struct {
 		Unlock unlockInfo `json:"unlock"`
 	}
-	e.ok(ToolRequestUnlock, map[string]any{"server": "mail"}, &pending)
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail"}, &pending)
 	if _, err := e.unlock.Decide(t.Context(), pending.Unlock.RequestID, false, nil, "cli", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	e.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeDenyCooldown)
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail"}, CodeDenyCooldown)
 	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeDenyCooldown)
 }
 
@@ -580,7 +718,7 @@ func TestLockedWithoutUnlockerOrBotFailsClosed(t *testing.T) {
 	other := *e
 	other.client = cs
 	other.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
-	other.fails(ToolRequestUnlock, map[string]any{"server": "mail"}, CodeLocked)
+	other.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail"}, CodeLocked)
 }
 
 func TestConcurrentCallToolsUseSingleCallGrantOnce(t *testing.T) {

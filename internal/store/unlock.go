@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
 // Errors of the unlock repository.
 var (
+	// ErrToolRequired: a time-window grant needs the tool it is bound to.
+	ErrToolRequired = errors.New("a time window needs a tool")
+
 	// ErrNotPending: the request is not (or no longer) pending; another
 	// decision won or it expired.
 	ErrNotPending = errors.New("request is not pending")
@@ -26,7 +28,7 @@ const (
 
 // Grant kinds.
 const (
-	KindWindow = "window" // bot + server, until expiry
+	KindWindow = "window" // bot + server + tool, until expiry
 	KindOnce   = "once"   // bot + server + tool + argument hash, one call
 )
 
@@ -72,10 +74,6 @@ type Grant struct {
 	Via       string
 }
 
-// ScopeAllTools says that a time-window grant covers every locked tool of
-// its server, whatever tool its request named.
-const ScopeAllTools = "all locked tools"
-
 // GrantKind returns the kind of grant that approving the request as it
 // stands creates: a request for minutes is a time window, one for a single
 // call is bound to its tool and arguments.
@@ -84,25 +82,6 @@ func (r UnlockRequest) GrantKind() string {
 		return KindWindow
 	}
 	return KindOnce
-}
-
-// Scope describes what approving the request as it stands unlocks. The tool
-// of a time-window request only tells the operator what the bot wanted to
-// call: the window covers every locked tool of the server.
-func (r UnlockRequest) Scope() string {
-	return scope(r.GrantKind(), r.Tool)
-}
-
-// Scope describes what the grant covers.
-func (g Grant) Scope() string {
-	return scope(g.Kind, g.Tool)
-}
-
-func scope(kind, tool string) string {
-	if kind == KindWindow {
-		return ScopeAllTools
-	}
-	return "one call of " + tool
 }
 
 // AuditEntry is one line of the audit log.
@@ -354,7 +333,7 @@ type GrantEvent struct {
 	Kind      string // KindWindow or KindOnce
 	Bot       string
 	Server    string
-	Tool      string // single-call grants only
+	Tool      string
 	Via       string // how it was granted: approk, password, cli
 	Actor     string // who ended it (revoked only)
 	RequestID string
@@ -423,30 +402,30 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	if err != nil {
 		return r, err
 	}
-	event, detail := "denied", d.Detail
+	event := "denied"
 	if d.Grant {
 		event = "granted_via_" + d.Via
-		g := Grant{ID: d.RequestID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, RequestID: r.ID, Via: d.Via}
+		g := Grant{ID: d.RequestID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Via: d.Via}
 		if r.Minutes == 0 && !d.Window {
-			g.Kind, g.Tool, g.ArgHash = KindOnce, r.Tool, r.ArgHash
+			g.Kind, g.ArgHash = KindOnce, r.ArgHash
+		}
+		if g.Kind == KindWindow && g.Tool == "" {
+			return r, ErrToolRequired // rolls back: the request stays pending
 		}
 		if err := s.insertGrant(ctx, tx, g, now, now.Add(d.Duration)); err != nil {
 			return r, err
 		}
-		// The tool of the entry is what the request named; the scope says
-		// what the grant covers.
-		detail = strings.TrimSpace(detail + " scope=" + g.Scope())
 	}
-	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: d.Actor, Event: event, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: detail}); err != nil {
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: d.Actor, Event: event, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: d.Detail}); err != nil {
 		return r, err
 	}
 	if err := tx.Commit(); err != nil {
 		return r, fmt.Errorf("decide request: %w", err)
 	}
 	if d.Grant {
-		ev := GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Via: d.Via, RequestID: r.ID, ExpiresAt: now.Add(d.Duration)}
+		ev := GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, Via: d.Via, RequestID: r.ID, ExpiresAt: now.Add(d.Duration)}
 		if r.Minutes == 0 && !d.Window {
-			ev.Kind, ev.Tool = KindOnce, r.Tool
+			ev.Kind = KindOnce
 		}
 		s.notify(ev)
 	}
@@ -519,36 +498,43 @@ func (s *Store) insertGrant(ctx context.Context, db execer, g Grant, created, ex
 	return nil
 }
 
-// GrantWindow creates a time-window grant without a request (unlock in
-// advance through the CLI).
-func (s *Store) GrantWindow(ctx context.Context, id, bot, server string, d time.Duration, via, actor string) (Grant, error) {
+// GrantWindow creates a time-window grant for one tool without a request
+// (unlock in advance through the CLI or the password page).
+func (s *Store) GrantWindow(ctx context.Context, id, bot, server, tool string, d time.Duration, via, actor string) (Grant, error) {
+	if tool == "" {
+		return Grant{}, ErrToolRequired
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Grant{}, fmt.Errorf("create grant: %w", err)
 	}
 	defer tx.Rollback()
 	now := s.clock.Now()
-	g := Grant{ID: id, Kind: KindWindow, Bot: bot, Server: server, Via: via, CreatedAt: now, ExpiresAt: now.Add(d)}
+	g := Grant{ID: id, Kind: KindWindow, Bot: bot, Server: server, Tool: tool, Via: via, CreatedAt: now, ExpiresAt: now.Add(d)}
 	if err := s.insertGrant(ctx, tx, g, now, g.ExpiresAt); err != nil {
 		return g, err
 	}
-	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "granted_via_" + via, Bot: bot, Server: server,
-		Detail: fmt.Sprintf("minutes=%d scope=%s", int(d/time.Minute), g.Scope())}); err != nil {
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "granted_via_" + via, Bot: bot, Server: server, Tool: tool,
+		Detail: fmt.Sprintf("minutes=%d", int(d/time.Minute))}); err != nil {
 		return g, err
 	}
 	if err := tx.Commit(); err != nil {
 		return g, fmt.Errorf("create grant: %w", err)
 	}
-	s.notify(GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: bot, Server: server, Via: via, ExpiresAt: g.ExpiresAt})
+	s.notify(GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: bot, Server: server, Tool: tool, Via: via, ExpiresAt: g.ExpiresAt})
 	return g, nil
 }
 
 // WindowUntil returns the end of the bot's active time-window grant for
-// server.
-func (s *Store) WindowUntil(ctx context.Context, bot, server string) (time.Time, bool, error) {
+// tool of server. An empty tool matches nothing, so a window without a tool
+// (one written by an older version) never opens a call.
+func (s *Store) WindowUntil(ctx context.Context, bot, server, tool string) (time.Time, bool, error) {
+	if tool == "" {
+		return time.Time{}, false, nil
+	}
 	var until sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `SELECT MAX(expires_at) FROM grants
-		WHERE bot = ? AND server = ? AND kind = 'window' AND expires_at > ?`, bot, server, ms(s.clock.Now())).Scan(&until)
+		WHERE bot = ? AND server = ? AND tool = ? AND kind = 'window' AND expires_at > ?`, bot, server, tool, ms(s.clock.Now())).Scan(&until)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read grants: %w", err)
 	}
@@ -558,10 +544,41 @@ func (s *Store) WindowUntil(ctx context.Context, bot, server string) (time.Time,
 	return fromMS(until.Int64), true, nil
 }
 
-// ActiveWindows returns the active time-window grants of bot for server.
-func (s *Store) ActiveWindows(ctx context.Context, bot, server string) ([]Grant, error) {
+// ToolWindow is the active time window of a bot for one tool.
+type ToolWindow struct {
+	Tool  string
+	Until time.Time
+}
+
+// Windows returns the bot's active time windows for server, one per tool,
+// sorted by tool name.
+func (s *Store) Windows(ctx context.Context, bot, server string) ([]ToolWindow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT tool, MAX(expires_at) FROM grants
+		WHERE bot = ? AND server = ? AND tool != '' AND kind = 'window' AND expires_at > ?
+		GROUP BY tool ORDER BY tool`, bot, server, ms(s.clock.Now()))
+	if err != nil {
+		return nil, fmt.Errorf("read grants: %w", err)
+	}
+	defer rows.Close()
+	var out []ToolWindow
+	for rows.Next() {
+		var w ToolWindow
+		var until int64
+		if err := rows.Scan(&w.Tool, &until); err != nil {
+			return nil, fmt.Errorf("read grants: %w", err)
+		}
+		w.Until = fromMS(until)
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ActiveWindows returns the active time-window grants of bot for tool of
+// server; an empty tool means every tool of the server.
+func (s *Store) ActiveWindows(ctx context.Context, bot, server, tool string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, bot, server, tool, arg_hash, created_at, expires_at, request_id, via
-		FROM grants WHERE bot = ? AND server = ? AND kind = 'window' AND expires_at > ? ORDER BY expires_at`, bot, server, ms(s.clock.Now()))
+		FROM grants WHERE bot = ? AND server = ? AND (? = '' OR tool = ?) AND tool != '' AND kind = 'window' AND expires_at > ?
+		ORDER BY expires_at`, bot, server, tool, tool, ms(s.clock.Now()))
 	if err != nil {
 		return nil, fmt.Errorf("read grants: %w", err)
 	}
@@ -797,7 +814,7 @@ func (s *Store) Sweep(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	var servers []string
 	for _, e := range gone {
-		if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: "mcportal", Event: "grant_expired", Bot: e.bot, Server: e.server, RequestID: e.requestID,
+		if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: "mcportal", Event: "grant_expired", Bot: e.bot, Server: e.server, Tool: e.tool, RequestID: e.requestID,
 			Detail: "kind=" + e.kind}); err != nil {
 			return nil, err
 		}

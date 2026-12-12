@@ -11,14 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
-	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
@@ -54,6 +58,14 @@ var (
 // CLI.
 func ValidServerName(name string) bool { return namePattern.MatchString(name) }
 
+// argumentsParam is the optional parameter of the unlock action that carries
+// the arguments of a single call, and maxArgumentsLen its max_len in
+// characters (see docs/approk.md).
+const (
+	argumentsParam  = "arguments"
+	maxArgumentsLen = 8192
+)
+
 // maxResponse limits what is read from an approk answer.
 const maxResponse = 1 << 20
 
@@ -68,6 +80,8 @@ type Options struct {
 	// HTTPClient defaults to a client with a 15 s timeout that does not
 	// follow redirects.
 	HTTPClient *http.Client
+	// Logger defaults to a discarding logger.
+	Logger *slog.Logger
 }
 
 // Client is an approk API client. It implements unlock.Approver.
@@ -76,6 +90,12 @@ type Client struct {
 	token  string
 	action string
 	http   *http.Client
+	log    *slog.Logger
+	// noArguments is set when approk answered that the unlock action has no
+	// "arguments" parameter: the arguments of a single call then go into the
+	// reason, which every action has.
+	noArguments atomic.Bool
+	warnOnce    sync.Once
 }
 
 // New returns a client.
@@ -101,7 +121,10 @@ func New(opts Options) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
-	return &Client{base: u, token: opts.Token, action: opts.Action, http: opts.HTTPClient}, nil
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Client{base: u, token: opts.Token, action: opts.Action, http: opts.HTTPClient, log: opts.Logger}, nil
 }
 
 // Action returns the unlock action ID.
@@ -134,9 +157,12 @@ type runResponse struct {
 	ApprovalURL string `json:"approval_url"`
 }
 
-// Request creates a run of the unlock action with exactly the parameters
-// server, minutes, tool, code and bot (POST /api/v1/actions/{action}/runs).
-// Tool arguments are never sent.
+// Request creates a run of the unlock action (POST
+// /api/v1/actions/{action}/runs) with the parameters server, minutes, tool,
+// code and bot. For a single call the approver also sees what will run: the
+// canonical arguments in the parameter "arguments", or, when they are too
+// large, the statement that they are too large to show. The arguments are
+// display only; the grant stays bound to their hash in MCPortal.
 func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.RunRef, error) {
 	switch {
 	case !namePattern.MatchString(r.Server):
@@ -154,30 +180,73 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	reason := "MCPortal unlock request " + short
-	if r.Minutes == 0 {
-		reason += fmt.Sprintf(": one call of %s on %s", r.Tool, r.Server)
-	} else {
-		// The tool of a time-window request is only what the bot asked
-		// about; the approver has to learn what the approval covers.
-		reason += fmt.Sprintf(": %s of %s for %d minutes", store.ScopeAllTools, r.Server, r.Minutes)
-	}
-	body, err := json.Marshal(runRequest{
-		Params:      map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot},
-		Reason:      reason,
-		ApprovalTTL: approvalTTL(r.TTL),
-	})
-	if err != nil {
-		return unlock.RunRef{}, err
-	}
 	var out runResponse
-	if err := c.do(ctx, http.MethodPost, "/api/v1/actions/"+url.PathEscape(c.action)+"/runs", body, &out); err != nil {
+	err := c.create(ctx, r, short, !c.noArguments.Load(), &out)
+	if err != nil && !c.noArguments.Load() && rejectsParam(err, argumentsParam) {
+		// An action defined before this parameter existed: ask again with
+		// the arguments in the reason.
+		c.noArguments.Store(true)
+		c.warnOnce.Do(func() {
+			c.log.Warn("the approk unlock action has no \"arguments\" parameter; the arguments of a single call are shown in the reason instead. Add the parameter to the action (docs/approk.md)", "action", c.action)
+		})
+		err = c.create(ctx, r, short, false, &out)
+	}
+	if err != nil {
 		return unlock.RunRef{}, err
 	}
 	if out.RunID == "" {
 		return unlock.RunRef{}, fmt.Errorf("%w: answer without run_id", ErrUnavailable)
 	}
 	return unlock.RunRef{ID: out.RunID, ApprovalURL: out.ApprovalURL}, nil
+}
+
+// create posts one run request. withParam sends the arguments of a single
+// call as the parameter "arguments"; otherwise they are part of the reason.
+func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short string, withParam bool, out *runResponse) error {
+	params := map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot}
+	text, tooLarge, single := shownArguments(r)
+	reason := "MCPortal unlock request " + short
+	if r.Minutes == 0 {
+		reason += ": one call of " + r.Tool + " on " + r.Server
+	}
+	switch {
+	case tooLarge:
+		reason += fmt.Sprintf("; the arguments are too large to show (%d bytes)", r.ArgsSize)
+		if withParam {
+			params[argumentsParam] = fmt.Sprintf("[too large to show: %d bytes]", r.ArgsSize)
+		}
+	case single && withParam:
+		params[argumentsParam] = text
+	case single:
+		reason += "; arguments: " + text
+	}
+	body, err := json.Marshal(runRequest{Params: params, Reason: reason, ApprovalTTL: approvalTTL(r.TTL)})
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/api/v1/actions/"+url.PathEscape(c.action)+"/runs", body, out)
+}
+
+// shownArguments is what the approver reads of a single call's arguments: the
+// canonical text with invisible characters made visible, as on the password
+// page. tooLarge is set when it would not fit the parameter or was too large
+// to keep; single is false for a time window.
+func shownArguments(r unlock.ApprovalRequest) (text string, tooLarge, single bool) {
+	if r.Minutes != 0 || r.Arguments == "" && r.ArgsSize == 0 {
+		return "", false, false
+	}
+	text = unlock.EscapeInvisible(r.Arguments)
+	if r.Arguments == "" || utf8.RuneCountInString(text) > maxArgumentsLen {
+		return "", true, true
+	}
+	return text, false, true
+}
+
+// rejectsParam reports whether approk refused the request because the action
+// has no parameter of that name.
+func rejectsParam(err error, param string) bool {
+	he, ok := errors.AsType[*httpError](err)
+	return ok && he.status == http.StatusBadRequest && slices.Contains(he.details, fmt.Sprintf("unknown parameter %q", param))
 }
 
 // Cancel asks approk to cancel the run (POST /api/v1/runs/{id}/cancel,
@@ -287,7 +356,8 @@ func decision(state string) unlock.Decision {
 }
 
 type apiError struct {
-	Code string `json:"code"`
+	Code    string          `json:"code"`
+	Details json.RawMessage `json:"details"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
@@ -324,7 +394,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
 			kind = ErrRefused
 		}
-		return &httpError{kind: kind, status: resp.StatusCode, code: sanitizeCode(ae.Code)}
+		var details []string
+		_ = json.Unmarshal(ae.Details, &details) // a list of problems of a refused request, else none
+		return &httpError{kind: kind, status: resp.StatusCode, code: sanitizeCode(ae.Code), details: details}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("%w: invalid answer", ErrUnavailable)
@@ -338,6 +410,9 @@ type httpError struct {
 	kind   error
 	status int
 	code   string
+	// details are the problems approk names for a refused request. They
+	// are only compared, never shown or logged.
+	details []string
 }
 
 func (e *httpError) Error() string { return fmt.Sprintf("%s: HTTP %d %s", e.kind, e.status, e.code) }

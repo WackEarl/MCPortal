@@ -41,17 +41,18 @@ func approve(e *env, r store.UnlockRequest) {
 }
 
 // The log line of an approved unlock says how the approval arrived (a
-// callback or the polling of open requests) and what it unlocks.
-func TestApprovedUnlockLogNamesTriggerAndScope(t *testing.T) {
+// callback or the polling of open requests), what kind of grant it is and the
+// tool.
+func TestApprovedUnlockLogNamesTriggerKindAndTool(t *testing.T) {
 	cases := []struct {
 		name       string
 		singleCall bool // else a time window requested with request_unlock
 		callback   bool // else the polling finds the approval
 		want       []string
 	}{
-		{"callback, time window", false, true, []string{"trigger=callback", "kind=window", `scope="all locked tools"`, "tool=send", "via=approk"}},
-		{"polling, time window", false, false, []string{"trigger=polling", "kind=window", `scope="all locked tools"`}},
-		{"polling, single call", true, false, []string{"trigger=polling", "kind=once", `scope="one call of send"`}},
+		{"callback, time window", false, true, []string{"trigger=callback", "kind=window", "tool=send", "via=approk"}},
+		{"polling, time window", false, false, []string{"trigger=polling", "kind=window", "tool=send"}},
+		{"polling, single call", true, false, []string{"trigger=polling", "kind=once", "tool=send"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

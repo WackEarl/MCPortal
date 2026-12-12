@@ -485,10 +485,9 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 
 // Call calls a tool, waking or reconnecting the server first. If the
 // connection fails after the call was sent, the call is repeated once only
-// for tools with readOnlyHint that are not locked; otherwise
-// ErrCallInterrupted is returned and the server reconnects in the
-// background. A locked tool passed the unlock gate for this one call (an
-// operator approved a single call), so it is never sent a second time.
+// for tools with readOnlyHint, unless the context says WithoutRetry;
+// otherwise ErrCallInterrupted is returned and the server reconnects in the
+// background.
 func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
 	s, err := sv.lookup(name)
 	if err != nil {
@@ -505,11 +504,25 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && readOnly(r.tools, tool) && !s.info().Config.Locked(tool) {
+		if attempt == 0 && readOnly(r.tools, tool) && !NoRetry(ctx) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
 	}
+}
+
+type noRetryKey struct{}
+
+// WithoutRetry marks the call of ctx as one that must never be sent twice,
+// not even for a read-only tool: an operator approved exactly this call.
+func WithoutRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRetryKey{}, true)
+}
+
+// NoRetry reports whether ctx was marked with WithoutRetry.
+func NoRetry(ctx context.Context) bool {
+	v, _ := ctx.Value(noRetryKey{}).(bool)
+	return v
 }
 
 func readOnly(tools []*mcp.Tool, name string) bool {
