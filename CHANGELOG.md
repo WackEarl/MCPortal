@@ -17,7 +17,7 @@ First stable release. Compared with rc6 it brings the approval deadline to appro
 
 - approk runs carry `approval_ttl`, the time the unlock request has left (10 minutes for a new request). The approval in approk now ends together with the request, and approk's approval page shows MCPortal's deadline instead of approk's default of 24 hours.
 - `denied`: the first call of a bot to a tool after the denial cooldown, within an hour of the denial, gets the error code `denied` once, with the time of the denial, instead of silently creating a new request; the next call creates one. A bot that already got `deny_cooldown` for that tool is not told again. The notice is kept in memory (bounded, an hour per entry).
-- `mcportal doctor` warns when `MCPORTAL_PUBLIC_URL` is not set: the sign-in cookie is then Secure, so signing in over plain http:// fails, and bots get no link to their request.
+- `mcportal doctor` warns when `MCPORTAL_PUBLIC_URL` is not set (the sign-in cookie is then Secure, so signing in over plain http:// fails, and bots get no link to their request) or points at `localhost`, `127.0.0.1` or `::1` (the links then only open on the MCPortal host).
 - `GET /` redirects to the unlock page (`/unlock`, and from there to the login) instead of answering 404.
 
 ### Fixed

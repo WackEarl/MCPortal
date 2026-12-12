@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,7 +134,21 @@ func publicURL(env *Env) []Result {
 	if env.Settings == nil || env.Settings.PublicURL == "" {
 		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL is not set: the sign-in cookie is Secure, so signing in over plain http:// fails, and bots get no link to their unlock request; set it to the address the operator opens (an http:// address keeps the cookies usable without TLS)"}}
 	}
+	if u, err := url.Parse(env.Settings.PublicURL); err == nil && thisMachine(u.Hostname()) {
+		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + env.Settings.PublicURL + " points at this machine, so the unlock links bots hand on (and the approval links in approk) only open on the MCPortal host; set it to the address the operator opens"}}
+	}
 	return []Result{{OK, check, env.Settings.PublicURL}}
+}
+
+// thisMachine reports whether host names the local machine: localhost, a
+// name under .localhost, a loopback or an unspecified address.
+func thisMachine(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // Failed reports whether any result is a failure.
