@@ -40,9 +40,22 @@ var (
 	ErrProtocol = errors.New("upstream protocol error")
 )
 
-// codeRejectedByTransport is the JSON-RPC code the SDK uses when the
-// transport could not deliver a request.
-const codeRejectedByTransport = -32005
+// discoverProtocol is the first protocol version without ping, which
+// "server/discover" replaces.
+const discoverProtocol = "2026-07-28"
+
+// JSON-RPC codes that say that the connection or the session is gone or that
+// a request never reached the server, not that the server answered it.
+const (
+	// codeConnectionClosed: the connection or the session was lost.
+	codeConnectionClosed = -32000
+	// codeUnknown: the SDK's code for an error without a code of its own.
+	codeUnknown = -32001
+	// codeConnClosing: the connection is closing.
+	codeConnClosing = -32004
+	// codeRejectedByTransport: the transport could not deliver a request.
+	codeRejectedByTransport = -32005
+)
 
 // PackageInstaller installs a package once and says how to start it.
 // *packages.Manager implements it.
@@ -254,17 +267,48 @@ func (s *Session) Tools(ctx context.Context) ([]*mcp.Tool, error) {
 	return out, nil
 }
 
-// Ping checks the connection with a round trip: "ping" on older protocol
-// versions, "server/discover" from 2026-07-28 on (which removed ping).
+// Ping checks the connection with a round trip: "ping" on protocol versions
+// before 2026-07-28, "server/discover" from then on (which removed ping).
+//
+// Any JSON-RPC error answer proves that the server is alive, because servers
+// need not implement ping and answer -32601 when they do not. Only an error
+// that says that the connection or the session is gone, a timeout or a
+// transport failure make Ping fail.
 func (s *Session) Ping(ctx context.Context) error {
-	err := s.cs.Ping(ctx, nil)
-	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Code == jsonrpc.CodeMethodNotFound {
+	var err error
+	if s.usesDiscover() {
 		_, err = s.cs.Discover(ctx, nil)
+	} else {
+		err = s.cs.Ping(ctx, nil)
 	}
-	if err != nil {
-		return s.classify(ctx, err)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if ctx.Err() == nil && answered(err) {
+		return nil
+	}
+	return s.classify(ctx, err)
+}
+
+// usesDiscover reports whether the negotiated protocol version has no ping.
+func (s *Session) usesDiscover() bool {
+	res := s.cs.InitializeResult()
+	return res != nil && res.ProtocolVersion >= discoverProtocol
+}
+
+// answered reports whether err is a JSON-RPC error that the server sent as
+// the answer to a request, in contrast to the codes that say that the
+// connection or the session is gone.
+func answered(err error) bool {
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok {
+		return false
+	}
+	switch je.Code {
+	case codeConnectionClosed, codeUnknown, codeConnClosing, codeRejectedByTransport:
+		return false
+	}
+	return true
 }
 
 // Call calls a tool. The call is aborted with ErrCallTimeout when neither a

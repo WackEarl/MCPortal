@@ -651,7 +651,7 @@ func (a *actor) pinged(ctx context.Context, r pingResult) {
 	}
 	if r.err != nil {
 		a.pingFailures++
-		a.log.Warn("ping failed", "failures", a.pingFailures)
+		a.log.Warn("ping failed", "failures", a.pingFailures, "error", r.err.Error())
 		if a.pingFailures >= 2 {
 			a.lost(ctx)
 			return

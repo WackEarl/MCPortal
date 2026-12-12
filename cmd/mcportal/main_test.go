@@ -755,3 +755,57 @@ func TestPasswordPageThroughServe(t *testing.T) {
 		t.Fatalf("call after the unlock = %+v, %v", res, err)
 	}
 }
+
+// "unlock list" says what a request or a grant unlocks. A time window covers
+// every locked tool of the server, also when the request named one tool, and
+// the list must not make it look like a grant for that tool.
+func TestUnlockListShowsWhatIsUnlocked(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "unlock": {"maxMinutes": 30}}}}`)
+	data := filepath.Join(t.TempDir(), "data")
+	getenv := func(k string) string {
+		return map[string]string{"MCPORTAL_CONFIG": cfg, "MCPORTAL_DATA": data}[k]
+	}
+	db, err := store.Open(t.Context(), data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := unlock.New(unlock.Options{Store: db, Limits: func(string) (int, bool) { return 30, true }})
+	st, err := svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "cancel_job"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	le, ok := errors.AsType[*unlock.LockedError](svc.Gate(t.Context(), unlock.Call{Bot: "beta", Server: "mail", Tool: "send", Args: []byte(`{}`)}))
+	if !ok {
+		t.Fatal("Gate() did not create a single-call request")
+	}
+	db.Close()
+
+	list := func() map[string]string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := run(t.Context(), []string{"unlock", "list"}, strings.NewReader(""), &out, &errOut, getenv); code != 0 {
+			t.Fatalf("unlock list = %d, %q", code, errOut.String())
+		}
+		lines := map[string]string{}
+		for l := range strings.SplitSeq(out.String(), "\n") {
+			if f := strings.Fields(l); len(f) > 0 {
+				lines[f[0]] = l
+			}
+		}
+		return lines
+	}
+	lines := list()
+	if l := lines[st.Request.ID]; !strings.Contains(l, "all locked tools (asked about cancel_job)") {
+		t.Errorf("pending time-window request line = %q, want it to say it unlocks all locked tools", l)
+	}
+	if l := lines[le.Request.ID]; !strings.Contains(l, "one call of send") {
+		t.Errorf("pending single-call request line = %q, want \"one call of send\"", l)
+	}
+	var out, errOut bytes.Buffer
+	if code := run(t.Context(), []string{"unlock", "grant", st.Request.ID}, strings.NewReader(""), &out, &errOut, getenv); code != 0 {
+		t.Fatalf("unlock grant = %d, %q", code, errOut.String())
+	}
+	if l := list()[st.Request.ID]; !strings.Contains(l, "all locked tools") || strings.Contains(l, "cancel_job") {
+		t.Errorf("grant line = %q, want \"all locked tools\" and no single tool", l)
+	}
+}

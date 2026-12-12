@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `mcportal unlock list` has an `UNLOCKS` column instead of `TOOL`. It says what a request or a grant unlocks: `all locked tools` for a time window (a pending request also names the tool the bot asked about) and `one call of <tool>` for a single call.
+- The log line `unlock granted` for an approk approval now says how the approval arrived (`trigger=callback` or `trigger=polling`), the kind of grant (`kind=window` or `once`) and its scope.
+- The `ping failed` log line carries the reason.
+
 ### Fixed
 
+- A server that answers the health ping with a JSON-RPC error (for example `-32601` because it implements no ping) was reported as down every two minutes. Any JSON-RPC error answer now counts as alive; a timeout, a transport error and the codes for a lost connection or session (`-32000`, `-32001`) still count as a failure. `server/discover` is only used on sessions negotiated at protocol 2026-07-28 or later; on older ones the SDK's own `-32601` for it was counted as a failed ping.
+- `mcportal parity` sent `arguments: null` to the meta-tools without arguments (`list_servers`), which a hub rejects as "expected record, received null"; it now sends an empty object.
+- A request for a time window that named a tool (`request_unlock` with `tool`) was shown as an unlock of that tool on the password page, in `mcportal unlock list` (as a request) and in the approk run, but the grant covers all locked tools of the server, as documented. The pages, the list, the approk reason and the audit detail now say so, and the audit detail of a grant has `scope=…`. The grant itself is unchanged.
 - A callback from approk that arrived before MCPortal had recorded the run it names (the run ID only exists once approk has answered the request) was ignored with "approval for an unknown run ignored", and an approval or denial in it was only noticed at the next poll. Such a run is now remembered for a minute (at most 128 runs) and read back as soon as it is recorded. Nothing is decided by the callback itself: the outcome still comes from approk and is checked against MCPortal's own record, and the signature check and the replay protection are unchanged.
 
 ## [1.0.0] - 2026-12-12

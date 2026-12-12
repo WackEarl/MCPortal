@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 // Headers of approk callbacks.
@@ -178,7 +179,7 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 			return
 		}
 		if cb.RunID != "" {
-			if err := opts.Reconciler.ReconcileRun(ctx, cb.RunID); err != nil {
+			if err := opts.Reconciler.ReconcileRun(unlock.WithTrigger(ctx, unlock.TriggerCallback), cb.RunID); err != nil {
 				log.Warn("approk callback: reading the run back failed", "run", cb.RunID, "error", err.Error())
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return

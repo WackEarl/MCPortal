@@ -176,6 +176,11 @@ func (f *fakeHub) serve(t *testing.T) Endpoint {
 			schema["required"] = r
 		}
 		s.AddTool(&mcp.Tool{Name: name, InputSchema: schema}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			// A hub validates the arguments of its meta-tools as a record: a
+			// JSON null is refused.
+			if string(req.Params.Arguments) == "null" {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "invalid_type: expected record, received null"}}}, nil
+			}
 			var a struct{ Server, Tool string }
 			_ = json.Unmarshal(req.Params.Arguments, &a)
 			switch name {
@@ -296,5 +301,25 @@ func TestUnreachableHub(t *testing.T) {
 	bad.Token = "wrong"
 	if _, err := Run(t.Context(), Options{Previous: prev, Next: bad}); err == nil || !strings.Contains(err.Error(), "MCPortal:") {
 		t.Errorf("Run() with a wrong token error = %v, want an MCPortal connection error", err)
+	}
+}
+
+// A meta-tool without arguments is called with an empty record: a hub
+// refuses a JSON null.
+func TestCallJSONWithoutArgumentsSendsRecord(t *testing.T) {
+	ep := previousHub().serve(t)
+	cs, err := connect(t.Context(), nil, ep)
+	if err != nil {
+		t.Fatalf("connect() error = %v", err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	var out struct {
+		Servers []serverEntry `json:"servers"`
+	}
+	if err := callJSON(t.Context(), cs, "list_servers", nil, &out); err != nil {
+		t.Fatalf("callJSON(list_servers, nil) error = %v", err)
+	}
+	if len(out.Servers) == 0 {
+		t.Error("callJSON(list_servers, nil) returned no servers")
 	}
 }

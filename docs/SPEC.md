@@ -97,7 +97,7 @@ Every change is logged with server name and field names (without values).
 
 ### 4.2 Behaviour
 - **stdio (on-demand):** no start at boot. The first call/wake starts the child (budget 120 s, covers `npx -y` cold starts and, for a server with `package`, waiting for its install, 12.7), then an idle timer (`idleMinutes`, otherwise default 60). The timer is reset only by real calls, not by pings. When sleeping: wait up to 30 s for running calls, then abort; child gets SIGTERM to its process group, after 5 s SIGKILL.
-- **HTTP (always connected):** connected at boot, ping every 60 s (two failures → `down`).
+- **HTTP (always connected):** connected at boot, ping every 60 s (two failures → `down`). Any JSON-RPC error answer to the ping proves that the server is alive, because a server need not implement ping (it answers `-32601`); only `-32000` and `-32001` (connection or session lost) count as a failure, as do a timeout and a transport error. Protocol version 2026-07-28 has no ping, so the check is `server/discover` from that version on, and only then. The log line `ping failed` carries the reason.
 - **Crash of a stdio child:** state `down`, **no** background restart; the next call starts it (on-demand principle).
 - **Tool snapshot:** after every successful `tools/list`, stored in SQLite (key: server name + hash of the start parameters). `list_tools`/`toolCount` answer from the snapshot for sleeping servers and pre-warm them in the background (prewarm, `singleflight`). Without a snapshot `list_tools` wakes the server and blocks.
 - **Timeouts:** `call_tool` 5 min, reset by progress notifications of the upstream.
@@ -162,7 +162,7 @@ Auth → filter (unknown?) → unlock gate → wake → call. The filter acts be
 5. The bot repeats the call; the gate lets it through.
 
 ### 7.2 Grants and binding
-- **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers the locked tools of the server; fixed expiry, use does not extend it.
+- **Time-window grant** (duration 1…`maxMinutes`): bound to **bot + server**; covers **all** locked tools of the server; fixed expiry, use does not extend it. The `tool` of a `request_unlock` only tells the operator what the bot wants to call; it does not narrow the window. Every place that shows a time-window request or grant (password page, `mcportal unlock list`, the reason of the approk run, the audit detail `scope=…`, the log line) says "all locked tools".
 - **Single-call grant** (`minutes = 0`, "only this call"): bound to **bot + server + tool + argument hash** (SHA-256 over canonical JSON, numbers as `json.Number`); **consumed atomically** at the gate. A locked `call_tool` without a grant automatically creates a single-call request with exactly this tool and hash.
 - **Canonical arguments:** the arguments of every `call_tool` are parsed once, strictly. A repeated object key (at any depth), keys of one object that differ only in case (`path` and `Path`, which Go's `encoding/json` matches to the same struct field), invalid UTF-8 and an unpaired `\uD800` surrogate escape are refused with `invalid_arguments`, because parsers resolve them differently (first key wins, last key wins, U+FFFD). What passes is re-encoded canonically (sorted keys, numbers as written, no insignificant whitespace), and exactly these bytes are shown to the operator, hashed and forwarded to the server, so that an approval always covers what runs.
 - The duration is never larger than the server's `maxMinutes`, even if a bot or approk names more (capped, logged).

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -423,5 +424,59 @@ func TestGrantObserver(t *testing.T) {
 	s.SetGrantObserver(nil)
 	if _, err := s.GrantWindow(ctx, "g-3", "beta", "mail", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The audit entry of a granted unlock says what the grant covers: the tool
+// of a time-window request is only what the bot asked about.
+func TestGrantAuditSaysWhatTheGrantCovers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		minutes int
+		window  bool
+		want    string
+	}{
+		{"time window", 30, false, "scope=all locked tools"},
+		{"single call", 0, false, "scope=one call of send"},
+		{"single call turned into a window", 0, true, "scope=all locked tools"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, clk := openFake(t)
+			ctx := t.Context()
+			if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", tc.minutes, clk.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "cli", Actor: "op", Window: tc.window, Detail: "minutes=30"}); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := s.ListAudit(ctx, 10, "alpha")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if e.Event == "granted_via_cli" {
+					if !strings.Contains(e.Detail, tc.want) {
+						t.Errorf("audit detail = %q, want %q in it", e.Detail, tc.want)
+					}
+					return
+				}
+			}
+			t.Error("no granted_via_cli audit entry")
+		})
+	}
+}
+
+func TestGrantInAdvanceAuditSaysItCoversAllLockedTools(t *testing.T) {
+	s, _ := openFake(t)
+	ctx := t.Context()
+	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", 10*time.Minute, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.ListAudit(ctx, 10, "alpha")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ListAudit() = %v, %v", entries, err)
+	}
+	if want := "minutes=10 scope=all locked tools"; entries[0].Detail != want {
+		t.Errorf("audit detail = %q, want %q", entries[0].Detail, want)
 	}
 }

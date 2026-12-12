@@ -222,6 +222,35 @@ func New(opts Options) *Service {
 	return &Service{opts: opts, log: opts.Logger, deniedTold: map[deniedKey]time.Time{}}
 }
 
+// Trigger says what made MCPortal read an approval back from the approval
+// service.
+type Trigger string
+
+// Triggers of reading an approval back.
+const (
+	// TriggerCallback: the approval service posted a callback.
+	TriggerCallback Trigger = "callback"
+	// TriggerPolling: the periodic poll of the open requests found it.
+	TriggerPolling Trigger = "polling"
+	// triggerUnknown: the caller did not say.
+	triggerUnknown Trigger = "unknown"
+)
+
+type triggerKey struct{}
+
+// WithTrigger returns a context that tells ReconcileRun what made it read
+// the approval back; the log line of a granted unlock names it.
+func WithTrigger(ctx context.Context, t Trigger) context.Context {
+	return context.WithValue(ctx, triggerKey{}, t)
+}
+
+func triggerOf(ctx context.Context) Trigger {
+	if t, ok := ctx.Value(triggerKey{}).(Trigger); ok {
+		return t
+	}
+	return triggerUnknown
+}
+
 // Call is a call to a locked tool.
 type Call struct {
 	Bot    string
@@ -370,7 +399,8 @@ func (s *Service) reconcileEarly(ctx context.Context, runID string) {
 	if !s.early.take(runID, s.opts.Clock.Now()) {
 		return
 	}
-	if err := s.ReconcileRun(ctx, runID); err != nil {
+	// Only a callback leaves an early entry.
+	if err := s.ReconcileRun(WithTrigger(ctx, TriggerCallback), runID); err != nil {
 		s.log.Warn("applying an early approval callback failed; polling will retry", "run", runID, "error", err.Error())
 	}
 }
@@ -553,7 +583,8 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 		d.Duration, d.Detail = s.duration(r, nil)
 		_, err = s.opts.Store.Decide(ctx, d)
 		if err == nil {
-			s.log.Info("unlock granted", "via", "approk", "bot", r.Bot, "server", r.Server, "request", r.ID)
+			s.log.Info("unlock granted", "via", "approk", "trigger", string(triggerOf(ctx)), "kind", r.GrantKind(), "scope", r.Scope(),
+				"bot", r.Bot, "server", r.Server, "tool", r.Tool, "request", r.ID)
 		}
 	case Rejected:
 		_, err = s.opts.Store.Decide(ctx, store.Decision{RequestID: r.ID, Via: "approk", Actor: "approk", Detail: out.Detail})
@@ -631,7 +662,7 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			continue
 		}
-		pctx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)
+		pctx, cancel := context.WithTimeout(WithTrigger(ctx, TriggerPolling), s.opts.ApproverTimeout)
 		if err := s.ReconcileRun(pctx, r.RunID); err != nil {
 			s.log.Warn("polling the approval failed", "request", r.ID, "error", err.Error())
 		}
