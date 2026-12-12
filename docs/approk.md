@@ -148,7 +148,7 @@ sudo chown root:root secrets/approk_client_token && sudo chmod 400 secrets/appro
 ```sh
 docker compose up -d
 docker compose exec mcportal mcportal token create alpha   # prints the bot's token once
-docker compose exec -it mcportal mcportal passwd           # password for the password page /unlock
+docker compose exec mcportal mcportal passwd               # password for the password page /unlock
 docker compose exec mcportal mcportal doctor
 docker compose logs mcportal | grep approk                 # "approk binding on"
 ```

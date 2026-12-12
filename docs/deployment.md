@@ -49,7 +49,7 @@ Then create the bots' tokens and the operator password inside the container:
 
 ```sh
 docker compose exec mcportal mcportal token create my-bot
-docker compose exec -it mcportal mcportal passwd
+docker compose exec mcportal mcportal passwd
 docker compose exec mcportal mcportal doctor
 ```
 
