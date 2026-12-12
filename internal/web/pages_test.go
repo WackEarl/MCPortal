@@ -460,9 +460,26 @@ func TestLargeArgumentsOfferNoSingleCall(t *testing.T) {
 	if strings.Contains(body, `value="once"`) || !strings.Contains(body, "too large to show") {
 		t.Error(`large arguments: "only this call" offered or no notice`)
 	}
+	// No duration is preselected, and the page says that the window is for
+	// this tool only.
+	if !strings.Contains(body, `<option value="" selected disabled>`) || !strings.Contains(body, "and no other tool") {
+		t.Errorf("large arguments: a duration is preselected or the page does not say what a duration unlocks:\n%s", body)
+	}
 	resp, _ := e.post("/unlock/r/"+r.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {"once"}})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("forced single-call grant = %d, want 400", resp.StatusCode)
+	}
+	if resp, _ := e.post("/unlock/r/"+r.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {""}}); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("grant without a duration = %d, want 400", resp.StatusCode)
+	}
+	if resp, _ := e.post("/unlock/r/"+r.ID, url.Values{"csrf": {csrfOf(t, body)}, "action": {"grant"}, "minutes": {"15"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("grant for 15 minutes = %d, want 303", resp.StatusCode)
+	}
+	if _, ok, _ := e.svc.UnlockedUntil(t.Context(), r.Bot, r.Server, r.Tool); !ok {
+		t.Error("the window is not bound to the tool of the request")
+	}
+	if _, ok, _ := e.svc.UnlockedUntil(t.Context(), r.Bot, r.Server, "some_other_tool"); ok {
+		t.Error("the window of a single-call request also opens another tool")
 	}
 }
 
@@ -681,7 +698,7 @@ func TestSingleCallRequestShowsItsToolAndTheEffectOfADuration(t *testing.T) {
 	if !strings.Contains(body, "<code>cancel_job</code>") || !strings.Contains(body, "only this call") {
 		t.Errorf("request page of a single call does not show its tool:\n%s", body)
 	}
-	if !strings.Contains(body, "unlocks cancel_job for that time, not only the one call") {
+	if !strings.Contains(body, "<code>cancel_job</code> of mail for that time, for any arguments, and no other tool") {
 		t.Errorf("request page does not say that a duration unlocks the tool for that time:\n%s", body)
 	}
 }

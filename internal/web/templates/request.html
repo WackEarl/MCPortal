@@ -20,11 +20,11 @@
 <form method="post" action="/unlock/r/{{.R.ID}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <label for="minutes">Unlock for</label>
-<select id="minutes" name="minutes">
-{{if and (eq .R.Minutes 0) .R.Full}}<option value="once" selected>only this call</option>{{end}}
+<select id="minutes" name="minutes"{{if and (eq .R.Minutes 0) (not .R.Full)}} required{{end}}>
+{{if and (eq .R.Minutes 0) (not .R.Full)}}<option value="" selected disabled>Choose a duration</option>{{end}}{{if and (eq .R.Minutes 0) .R.Full}}<option value="once" selected>only this call</option>{{end}}
 {{range $m := minutesFor .R}}<option value="{{$m}}"{{if eq $m $.R.Minutes}} selected{{end}}>{{$m}} minutes</option>{{end}}
 </select>
-{{if eq .R.Minutes 0}}<p class="muted">A duration unlocks {{.R.Tool}} for that time, not only the one call.</p>
+{{if eq .R.Minutes 0}}<p class="muted">A duration unlocks <code>{{.R.Tool}}</code> of {{.R.Server}} for that time, for any arguments, and no other tool.{{if not .R.Full}} The arguments cannot be shown in full, so a single call cannot be granted: choose a duration or deny.{{end}}</p>
 {{end}}<p class="actions"><button class="primary" name="action" value="grant">Unlock</button> <button class="danger" name="action" value="deny">Deny</button></p>
 </form>
 {{end}}
