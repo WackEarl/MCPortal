@@ -123,8 +123,8 @@ sudo chown root:root secrets/mcportal_secret_key secrets/approk_client_token mcp
 sudo chmod 400 secrets/mcportal_secret_key secrets/approk_client_token
 sudo chmod 600 mcp.json
 
-export MCPORTAL_VERSION=<VERSION>   # a tag from https://github.com/WackEarl/MCPortal/releases
-export APPROK_VERSION=<VERSION>     # a tag from https://github.com/WackEarl/approk/releases
+export MCPORTAL_VERSION=<VERSION>   # an image tag, the release version without the leading v (1.0.0-rc6); releases: https://github.com/WackEarl/MCPortal/releases
+export APPROK_VERSION=<VERSION>     # an image tag, the release version without the leading v (1.0.0-rc9); releases: https://github.com/WackEarl/approk/releases
 ```
 
 Permissions: the secret files have mode `0400`, so no other user of the host and none of the stdio servers can read them. Without `sudo`, make the directories searchable and the files readable by everyone instead (`chmod 755 . secrets actions && chmod 644 secrets/* approk.yaml actions/* mcp.json`). That works, but every user of the host can read the secrets, so only do it on a machine that you alone use; MCPortal also warns about a config file or secret file that every user can read. The named volumes get their owner from the images.
@@ -179,4 +179,4 @@ Then uncomment the three `approk_callback_secret` lines and the line `MCPORTAL_A
 
 ### Accounts from files
 
-Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They are not in MCPortal v1.0.0-rc5 and approk v1.0.0-rc8, the releases the example was checked with, but on the development branches after them; see the changelogs. The callback URL and its signing secret are set with `approk client callback` in any case.
+Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They need MCPortal v1.0.0-rc6 and approk v1.0.0-rc9 or newer, the releases the example was checked with; see the changelogs. The callback URL and its signing secret are set with `approk client callback` in any case.
