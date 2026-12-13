@@ -249,5 +249,17 @@ dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .light-ok::before { background: var(--ok); }
 .light-warn::before { background: var(--warn); }
 .light-failed::before { background: var(--danger); }
+/* The state is also a sign, not only a colour: ✓ ok, ! warning, ✗ failed,
+   – off, … not known yet. */
+.light-list .status::before { content: none; }
+.light-mark { display: inline-flex; align-items: center; justify-content: center; width: 1.2rem; height: 1.2rem; border-radius: var(--radius-sm); border: 2px solid currentColor; font-size: .8rem; line-height: 1; color: var(--muted); }
+.light-mark::before { content: "…"; }
+.light-ok .light-mark { color: var(--ok); }
+.light-ok .light-mark::before { content: "✓"; }
+.light-warn .light-mark { color: var(--warn); }
+.light-warn .light-mark::before { content: "!"; }
+.light-failed .light-mark { color: var(--danger); }
+.light-failed .light-mark::before { content: "✗"; }
+.light-off .light-mark::before { content: "–"; }
 .server-chips { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
 #status-updates ~ p a { text-decoration: underline; text-underline-offset: .2em; }

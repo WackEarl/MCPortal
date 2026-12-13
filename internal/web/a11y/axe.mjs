@@ -18,9 +18,17 @@ if (!base || paths.length === 0) {
 const browser = await chromium.launch({ channel: process.env.MCPORTAL_AXE_CHANNEL || undefined });
 let failed = 0;
 
+// Every page is checked at 1000 px; the status and servers pages also at
+// the width of a phone (390 px).
+const narrow = new Set(["/status", "/servers"]);
 for (const scheme of ["light", "dark"]) {
-  const context = await newContext(browser, base, { colorScheme: scheme, viewport: { width: 1000, height: 800 } });
-  for (const path of paths) {
+ for (const width of [1000, 390]) {
+  const atWidth = width === 1000 ? paths : paths.filter((p) => narrow.has(new URL(p, base).pathname));
+  if (atWidth.length === 0) continue;
+  const context = await newContext(browser, base, { colorScheme: scheme, viewport: { width, height: 800 } });
+  for (const path of atWidth) {
+    const label = `${scheme}, ${width}px`;
+    console.log(`check [${label}] ${path}`);
     const page = await context.newPage();
     await page.goto(new URL(path, base).href, { waitUntil: "load" });
     const results = await new AxeBuilder({ page })
@@ -29,7 +37,7 @@ for (const scheme of ["light", "dark"]) {
     const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
     for (const v of results.violations) {
       const level = bad.includes(v) ? "FAIL" : "note";
-      console.log(`${level} [${scheme}] ${path}: ${v.id} (${v.impact}): ${v.help}`);
+      console.log(`${level} [${label}] ${path}: ${v.id} (${v.impact}): ${v.help}`);
       for (const n of v.nodes.slice(0, 3)) console.log(`       ${n.target.join(" ")}  ${n.failureSummary?.split("\n")[1] ?? ""}`);
     }
     failed += bad.length;
@@ -54,7 +62,7 @@ for (const scheme of ["light", "dark"]) {
     });
     if (!first.ok) {
       failed++;
-      console.log(`FAIL [${scheme}] ${path}: skip link: ${first.why}`);
+      console.log(`FAIL [${label}] ${path}: skip link: ${first.why}`);
     }
     for (let i = 0; i < 12; i++) {
       const outline = await page.evaluate(() => {
@@ -65,13 +73,14 @@ for (const scheme of ["light", "dark"]) {
       });
       if (outline && !outline.visible) {
         failed++;
-        console.log(`FAIL [${scheme}] ${path}: no visible focus on <${outline.tag}> "${outline.text}"`);
+        console.log(`FAIL [${label}] ${path}: no visible focus on <${outline.tag}> "${outline.text}"`);
       }
       await page.keyboard.press("Tab");
     }
     await page.close();
   }
   await context.close();
+ }
 }
 await browser.close();
 console.log(failed === 0 ? "axe: ok" : `axe: ${failed} problem(s)`);

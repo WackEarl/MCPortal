@@ -36,7 +36,7 @@ func TestStatusPageShowsBuildAndChecks(t *testing.T) {
 		o.Checks = func(context.Context) []Check {
 			return []Check{
 				{Label: "Database", State: "ok", Text: "ok"},
-				{Label: "approk", State: "warn", Text: "connected", Detail: "the unlock action does not require an approval"},
+				{Label: "approk", State: "warn", Text: "connected, approval not required", Detail: "the unlock action does not require an approval"},
 				{Label: "Webhook", State: "failed", Text: "refused"},
 				{Label: "Other", State: "off", Text: "off", Detail: "not configured"},
 			}
@@ -50,8 +50,8 @@ func TestStatusPageShowsBuildAndChecks(t *testing.T) {
 	for _, want := range []string{
 		"<h1>Status</h1>", "<dd>v1.2.3</dd>", "<code>0123456789ab</code>", "2026-12-13 10:20 UTC",
 		"12 min 40 s", "(since 2026-12-10 12:00:00 UTC)",
-		`<span class="status light-ok">ok</span>`, `<span class="status light-warn">connected</span>`,
-		`<span class="status light-failed">refused</span>`, `<span class="status light-off">off</span>`,
+		`<span class="status light-ok"><span class="light-mark" aria-hidden="true"></span>ok</span>`, `<span class="status light-warn"><span class="light-mark" aria-hidden="true"></span>connected, approval not required</span>`,
+		`<span class="status light-failed"><span class="light-mark" aria-hidden="true"></span>refused</span>`, `<span class="status light-off"><span class="light-mark" aria-hidden="true"></span>off</span>`,
 		"the unlock action does not require an approval",
 	} {
 		if !strings.Contains(body, want) {
