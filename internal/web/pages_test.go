@@ -66,6 +66,12 @@ func (e *env) setServers(s []ServerStatus) {
 
 func newEnv(t *testing.T, withPassword bool) *env {
 	t.Helper()
+	return newEnvWith(t, withPassword, nil)
+}
+
+// newEnvWith is newEnv with a change to the options of the pages.
+func newEnvWith(t *testing.T, withPassword bool, mod func(*Options)) *env {
+	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
 	if err != nil {
@@ -86,7 +92,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	}, ToolLocked: func(server, tool string) bool { return server == "mail" && tool != "read" }})
 	key, _ := auth.ParseSecretKey(strings.Repeat("ab", 32))
 	e := &env{t: t, clk: clk, st: st, svc: svc, key: key, logs: &syncBuffer{}, ip: "192.0.2.10"}
-	pages := New(Options{
+	opts := Options{
 		Store: st, Unlock: svc, Clock: clk, Logger: slog.New(slog.NewJSONHandler(e.logs, nil)), SecretKey: key,
 		LockedServers: func() []string { return []string{"mail"} }, InsecureCookies: true,
 		Servers: func() []ServerStatus {
@@ -95,7 +101,11 @@ func newEnv(t *testing.T, withPassword bool) *env {
 			return e.servers
 		},
 		ClientIP: func(*http.Request) netip.Addr { return netip.MustParseAddr(e.ip) },
-	})
+	}
+	if mod != nil {
+		mod(&opts)
+	}
+	pages := New(opts)
 	mux := http.NewServeMux()
 	pages.Register(mux)
 	e.srv = httptest.NewServer(mux)

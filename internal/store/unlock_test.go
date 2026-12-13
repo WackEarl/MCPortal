@@ -184,9 +184,23 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	if known, _ := s.DeliveryKnown(ctx, "d1"); known {
 		t.Error("unknown delivery reported as known")
 	}
+	if _, ok, err := s.LastDelivery(ctx); err != nil || ok {
+		t.Errorf("LastDelivery() without deliveries = %v, %v", ok, err)
+	}
 	if err := s.RecordDelivery(ctx, "d1"); err != nil {
 		t.Fatal(err)
 	}
+	if at, ok, err := s.LastDelivery(ctx); err != nil || !ok || !at.Equal(clk.Now()) {
+		t.Errorf("LastDelivery() = %v, %v, %v; want the time of d1", at, ok, err)
+	}
+	clk.Advance(time.Hour)
+	if err := s.RecordDelivery(ctx, "d2"); err != nil {
+		t.Fatal(err)
+	}
+	if at, _, _ := s.LastDelivery(ctx); !at.Equal(clk.Now()) {
+		t.Errorf("LastDelivery() = %v, want the newest delivery %v", at, clk.Now())
+	}
+	clk.Advance(-time.Hour)
 	if known, _ := s.DeliveryKnown(ctx, "d1"); !known {
 		t.Error("recorded delivery not known")
 	}

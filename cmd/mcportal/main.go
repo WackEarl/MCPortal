@@ -14,6 +14,12 @@ import (
 // version is set at build time.
 var version = "dev"
 
+// commit and date are the commit hash and its time (RFC 3339), set the same way.
+var (
+	commit string
+	date   string
+)
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)

@@ -1,0 +1,10 @@
+{
+  "name": "mcportal-a11y",
+  "private": true,
+  "description": "Browser checks of the web interface: axe-core accessibility run and layout checks of the status page. Run by TestAccessibilityAxe and TestStatusPageBrowser.",
+  "type": "module",
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "playwright": "1.65.2"
+  }
+}

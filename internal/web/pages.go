@@ -82,6 +82,12 @@ type Options struct {
 	// http on a LAN. Browsers send Secure cookies only over https (and to
 	// localhost).
 	InsecureCookies bool
+	// Build is shown in the footer of every page and on the status page.
+	Build Build
+	// Checks returns the lights of the status page; nil shows none.
+	Checks func(context.Context) []Check
+	// Updates, if set, adds the update hint to the status page.
+	Updates *UpdateChecker
 }
 
 // Session and login rules (spec 9.1, 9.2).
@@ -105,6 +111,7 @@ type Pages struct {
 	opts     Options
 	log      *slog.Logger
 	throttle *loginThrottle
+	started  time.Time // when the pages were set up: the start of the process
 }
 
 // New returns the password pages.
@@ -124,7 +131,7 @@ func New(opts Options) *Pages {
 			return ap.Addr().Unmap()
 		}
 	}
-	return &Pages{opts: opts, log: opts.Logger, throttle: newLoginThrottle(opts.Clock)}
+	return &Pages{opts: opts, log: opts.Logger, throttle: newLoginThrottle(opts.Clock), started: opts.Clock.Now()}
 }
 
 // Register mounts the pages on mux.
@@ -136,6 +143,7 @@ func (p *Pages) Register(mux *http.ServeMux) {
 	mux.Handle("GET /login", p.secure(p.operator(p.loginForm)))
 	mux.Handle("POST /login", p.secure(p.operator(p.login)))
 	mux.Handle("POST /logout", p.secure(p.operator(p.session(p.logout))))
+	mux.Handle("GET /status", p.secure(p.operator(p.session(p.status))))
 	mux.Handle("GET /servers", p.secure(p.operator(p.session(p.servers))))
 	mux.Handle("GET /servers/live", p.secure(p.operator(p.quietSession(p.serversLive))))
 	mux.Handle("GET /unlock", p.secure(p.operator(p.session(p.overview))))
@@ -276,7 +284,7 @@ func notice(done string) string {
 
 // safeNext keeps redirects after the login on the unlock pages.
 func safeNext(next string) string {
-	if next == "/unlock" || next == "/unlock/audit" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
+	if next == "/unlock" || next == "/unlock/audit" || next == "/status" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
 		return next
 	}
 	return "/unlock"
@@ -617,6 +625,9 @@ func (p *Pages) auditLog(w http.ResponseWriter, r *http.Request, _ store.Operato
 
 func (p *Pages) render(w http.ResponseWriter, status int, name string, data map[string]any) {
 	var buf bytes.Buffer
+	if data != nil {
+		data["Version"] = strings.TrimSpace(p.opts.Build.Version) // the footer of every page
+	}
 	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
 		p.log.Error("rendering a page failed", "page", name, "error", err.Error())
 		http.Error(w, "internal error", http.StatusInternalServerError)

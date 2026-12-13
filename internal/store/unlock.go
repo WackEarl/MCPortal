@@ -851,6 +851,19 @@ func (s *Store) DeliveryKnown(ctx context.Context, id string) (bool, error) {
 	return n > 0, nil
 }
 
+// LastDelivery returns when the newest approk delivery was received; ok is
+// false when there is none.
+func (s *Store) LastDelivery(ctx context.Context) (t time.Time, ok bool, err error) {
+	var at sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(received_at) FROM approk_deliveries`).Scan(&at); err != nil {
+		return time.Time{}, false, fmt.Errorf("read deliveries: %w", err)
+	}
+	if !at.Valid {
+		return time.Time{}, false, nil
+	}
+	return time.UnixMilli(at.Int64), true, nil
+}
+
 // RecordDelivery remembers a processed approk delivery ID.
 func (s *Store) RecordDelivery(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO approk_deliveries (id, received_at) VALUES (?, ?)`, id, ms(s.clock.Now())); err != nil {

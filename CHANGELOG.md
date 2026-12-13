@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every page of the web interface shows the running version in a small footer link to the new status page.
+- The status page (`/status`, behind the sign-in) shows the version, the commit, the build date and how long MCPortal has been running. A traffic light shows the two parts of `/readyz` (database, servers started), the connection to approk (a live read of the unlock action, kept for 30 seconds) and the webhook (on, with the time of the last callback, or off). A short server overview lists how many servers are running, sleeping or down, with their names. It shows no tokens, addresses or paths.
+- Optional update hint: with `MCPORTAL_UPDATE_CHECK=true` the status page tells when a newer stable release exists on GitHub. It is off by default. The latest release is looked up in the background and cached, so a page never waits for it; a failed lookup changes nothing.
+- The release binaries and the container image carry the commit and its date (linker flags `main.commit` and `main.date`); a build from a Git checkout without them uses the build information of the Go toolchain.
+- A browser check of the web interface (`internal/web/a11y`): the new page and the footer at 390 and 1280 px, and an axe-core run over the pages in the light and the dark theme, as the `a11y` job of the CI.
+
 ## [1.0.2] - 2026-12-12
 
 Patch release after 1.0.1: the servers page and the audit log are compact on narrow screens. How to verify the release: [docs/releasing.md](docs/releasing.md).
