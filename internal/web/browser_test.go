@@ -68,7 +68,7 @@ func statusOptions(t *testing.T) func(*Options) {
 			return []Check{
 				{Label: "Database", State: "ok", Text: "ok"},
 				{Label: "Servers", State: "ok", Text: "started"},
-				{Label: "approk", State: "warn", Text: "connected", Detail: "the unlock action does not require an approval"},
+				{Label: "approk", State: "warn", Text: "connected, approval not required", Detail: "the unlock action does not require an approval"},
 				{Label: "Webhook", State: "off", Text: "off", Detail: "no callback secret; MCPortal polls approk"},
 			}
 		}

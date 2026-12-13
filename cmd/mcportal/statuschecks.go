@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -68,37 +69,83 @@ func webhookCheck(ctx context.Context, src statusSources) web.Check {
 
 // approkProbe reads the unlock action from approk, as checkApprokAction does
 // at start, and keeps the answer for a short time so that reloading the page
-// does not hit approk every time.
+// does not hit approk every time. The read runs in the background: the page
+// shows the last answer with its age and never waits for approk.
 type approkProbe struct {
 	reader approvalReader
 	now    func() time.Time
 
-	mu   sync.Mutex
-	at   time.Time
-	last web.Check
+	mu      sync.Mutex
+	at      time.Time // when the last read finished
+	last    web.Check
+	have    bool
+	running bool
+	// done, if set, is called after every refresh (tests wait on it).
+	done func()
 }
 
+// check returns the cached light and starts a refresh when the cache is
+// stale. It does not wait for approk and holds the lock only for the cache.
 func (p *approkProbe) check(ctx context.Context) web.Check {
 	if p.reader == nil {
 		return web.Check{Label: "approk", State: "off", Text: "off", Detail: "unlock requests are decided with the CLI"}
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.at.IsZero() && p.now().Sub(p.at) < approkCheckTTL {
-		return p.last
+	if !p.running && (!p.have || p.now().Sub(p.at) >= approkCheckTTL) {
+		p.running = true
+		go p.refresh(context.WithoutCancel(ctx))
 	}
-	ctx, cancel := context.WithTimeout(ctx, approkCheckTimeout)
+	have, c, at := p.have, p.last, p.at
+	p.mu.Unlock()
+	if !have {
+		return web.Check{Label: "approk", State: "unknown", Text: "checking", Detail: "approk has not answered yet"}
+	}
+	c.Detail = joinDetail(c.Detail, "checked "+ago(p.now().Sub(at)))
+	return c
+}
+
+// refresh reads the unlock action once, without holding the lock, and
+// stores the result.
+func (p *approkProbe) refresh(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, approkCheckTimeout)
 	defer cancel()
 	approval, err := p.reader.ActionApproval(ctx)
 	c := web.Check{Label: "approk", State: "ok", Text: "connected"}
 	switch {
 	case err == nil && approval != "required":
-		c.State, c.Detail = "warn", "the unlock action does not require an approval"
+		c.State, c.Text, c.Detail = "warn", "connected, approval not required", "the unlock action does not require an approval"
 	case errors.Is(err, approk.ErrRefused):
 		c.State, c.Text, c.Detail = "failed", "refused", "check the token and the unlock action"
 	case err != nil:
 		c.State, c.Text = "failed", "not reachable"
 	}
+	p.mu.Lock()
+	p.running = false
+	p.have = true
 	p.at, p.last = p.now(), c
-	return c
+	done := p.done
+	p.mu.Unlock()
+	if done != nil {
+		done()
+	}
+}
+
+func joinDetail(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+// ago formats how long ago something happened.
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%d s ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%d h ago", int(d.Hours()))
 }

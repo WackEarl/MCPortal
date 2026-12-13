@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release binaries and the container image carry the commit and its date (linker flags `main.commit` and `main.date`); a build from a Git checkout without them uses the build information of the Go toolchain.
 - A browser check of the web interface (`internal/web/a11y`): the new page and the footer at 390 and 1280 px, and an axe-core run over the pages in the light and the dark theme, as the `a11y` job of the CI.
 
+### Changed
+
+- The approk light of the status page is refreshed in the background and cached. The page shows the last answer with its age, or "checking" until approk has answered for the first time, and never waits for approk.
+- The lights of the status page show a sign next to the text (ok, warning, failed, off), and a warning has its own text: the approk light says "connected, approval not required" when the unlock action does not require an approval.
+- The axe-core check also runs at 390 px on the status and servers pages.
+
 ## [1.0.2] - 2026-12-12
 
 Patch release after 1.0.1: the servers page and the audit log are compact on narrow screens. How to verify the release: [docs/releasing.md](docs/releasing.md).

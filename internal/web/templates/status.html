@@ -13,7 +13,7 @@
 {{if .Checks}}<section class="card" aria-labelledby="status-checks">
   <h2 id="status-checks">Checks</h2>
   <ul class="light-list">
-    {{range .Checks}}<li><span class="light-label">{{.Label}}</span> <span class="status light-{{.State}}">{{.Text}}</span>{{with .Detail}} <span class="muted">{{.}}</span>{{end}}</li>
+    {{range .Checks}}<li><span class="light-label">{{.Label}}</span> <span class="status light-{{.State}}"><span class="light-mark" aria-hidden="true"></span>{{.Text}}</span>{{with .Detail}} <span class="muted">{{.}}</span>{{end}}</li>
     {{end}}
   </ul>
   <p class="muted">Database and Servers are the two parts of <code>/readyz</code>.</p>

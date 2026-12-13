@@ -75,7 +75,7 @@ async function statusSuite() {
     check(info.kv.Built === "2026-12-13 10:20 UTC", `${tag} built ${info.kv.Built}`);
     check(/^\d+ (s|min \d+ s) \(since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\)$/.test(info.kv["Running for"] || ""), `${tag} uptime "${info.kv["Running for"]}"`);
     check(/^Database ok$/.test(info.lights.Database || ""), `${tag} database light "${info.lights.Database}"`);
-    check(/^approk connected the unlock action does not require an approval$/.test(info.lights.approk || ""), `${tag} approk light "${info.lights.approk}"`);
+    check(/^approk !?\s*connected, approval not required the unlock action does not require an approval$/.test(info.lights.approk || ""), `${tag} approk light "${info.lights.approk}"`);
     check(/^Webhook off no callback secret/.test(info.lights.Webhook || ""), `${tag} webhook light "${info.lights.Webhook}"`);
     check(/3 configured: 1 running, 1 sleeping, 1 down\./.test(info.servers) && info.servers.includes("mail running"), `${tag} server overview "${info.servers}"`);
     check(/newer version is available: v99\.0\.0/.test(info.update) && info.updateLink === "https://github.com/WackEarl/MCPortal/releases/tag/v99.0.0", `${tag} update hint "${info.update}"`);
