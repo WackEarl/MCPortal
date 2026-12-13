@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-13
+
+Feature release after 1.0.2: the running version in the footer, a status page with build information, readiness lights, the connection to approk, the webhook, a server overview and an update hint (on by default), and review fixes of the status page lights.
+
+> **Upgrading from 1.0.2:** nothing to change. The update hint on the status page is on by default and asks the GitHub releases API at most every 6 hours; set MCPORTAL_UPDATE_CHECK=false to switch it off. There are no database migrations.
+
 ### Added
 
 - Every page of the web interface shows the running version in a small footer link to the new status page.
@@ -225,6 +231,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.0.3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.3
 [1.0.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.2
 [1.0.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.1
 [1.0.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.0
