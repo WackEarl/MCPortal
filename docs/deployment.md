@@ -330,7 +330,7 @@ Every page shows the running version in its footer, linked to the status page at
 
 It shows no tokens, addresses or paths.
 
-The update hint is off by default. With `MCPORTAL_UPDATE_CHECK=true` MCPortal asks the public GitHub API (`api.github.com`, no token) for the latest stable release, at most every six hours (every 30 minutes after a failure), in the background: a page shows what is cached and never waits for the network. A development build or a release candidate is not compared. Leave it off where MCPortal has no access to the internet.
+The update hint is on by default. MCPortal asks the public GitHub releases API (`api.github.com`, no token) for the latest stable release, at most every 6 hours (every 30 minutes after a failure), in the background: a page shows what is cached and never waits for the network. GitHub sees the IP address of the server and the user agent `mcportal-update-check`; no token and no version of this installation are sent. A development build or a release candidate is not compared. Set `MCPORTAL_UPDATE_CHECK=false` (also `0`, `no` or `off`, in any letter case) to switch it off, for example where MCPortal has no access to the internet or must not make outgoing requests.
 
 The binaries of a release and the image carry the commit and its date. A build with `go build` inside a Git checkout takes them from the Go build information; otherwise the page shows "unknown".
 

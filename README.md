@@ -219,7 +219,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_METRICS_TOKEN` / `MCPORTAL_METRICS_LISTEN` | Turn on Prometheus [metrics](docs/deployment.md#metrics) at `/metrics` (Bearer token) and/or on a separate address; off by default |
 | `MCPORTAL_OPERATOR_PASSWORD_FILE` | Path of a file with the operator password; set at start if none exists, see [Provisioning from files](#provisioning-from-files) |
 | `MCPORTAL_APPROK_*` | [Approvals through approk](docs/approk.md) (optional) |
-| `MCPORTAL_UPDATE_CHECK` | `true` lets the [status page](docs/deployment.md#status-page) ask GitHub for the latest release (cached, in the background); off by default |
+| `MCPORTAL_UPDATE_CHECK` | The [status page](docs/deployment.md#status-page) asks GitHub for the latest release (at most every 6 h, cached, in the background); on by default; `false`, `0`, `no` or `off` switch it off |
 | `MCPORTAL_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 
 ### Password page

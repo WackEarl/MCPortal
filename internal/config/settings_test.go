@@ -25,10 +25,26 @@ func TestLoadSettingsDefaults(t *testing.T) {
 
 func TestLoadSettingsUpdateCheck(t *testing.T) {
 	s, err := LoadSettings(getenv(nil))
-	if err != nil || s.UpdateCheck {
-		t.Errorf("default: UpdateCheck = %v, %v; want false (off by default)", s.UpdateCheck, err)
+	if err != nil || !s.UpdateCheck {
+		t.Errorf("default: UpdateCheck = %v, %v; want true (on by default)", s.UpdateCheck, err)
 	}
-	for v, want := range map[string]bool{"true": true, "1": true, "false": false, "0": false} {
+	// An empty variable is unset, so the default applies.
+	if s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_UPDATE_CHECK": ""})); err != nil || !s.UpdateCheck {
+		t.Errorf("empty: UpdateCheck = %v, %v; want true", s.UpdateCheck, err)
+	}
+	// The value can come from a file, and an explicit false switches it off.
+	f := filepath.Join(t.TempDir(), "update")
+	if err := os.WriteFile(f, []byte("false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_UPDATE_CHECK_FILE": f})); err != nil || s.UpdateCheck {
+		t.Errorf("file false: UpdateCheck = %v, %v; want false", s.UpdateCheck, err)
+	}
+	for v, want := range map[string]bool{
+		"true": true, "1": true, "false": false, "0": false,
+		"off": false, "no": false, "OFF": false, "No": false, "False": false, " false ": false, "n": false,
+		"on": true, "yes": true, "YES": true, " true ": true,
+	} {
 		s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_UPDATE_CHECK": v}))
 		if err != nil || s.UpdateCheck != want {
 			t.Errorf("MCPORTAL_UPDATE_CHECK=%s: %v, %v; want %v", v, s.UpdateCheck, err, want)
