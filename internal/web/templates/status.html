@@ -1,0 +1,40 @@
+{{define "status.html"}}{{template "head" .}}
+{{with .Status}}
+<h1>Status</h1>
+<section class="card" aria-labelledby="status-build">
+  <h2 id="status-build">Build</h2>
+  <dl class="kv">
+    <dt>Version</dt><dd>{{.Version}}</dd>
+    <dt>Commit</dt><dd><code>{{.Commit}}</code></dd>
+    <dt>Built</dt><dd>{{.Built}}</dd>
+    <dt>Running for</dt><dd>{{.Uptime}} <span class="muted">(since {{.Started}})</span></dd>
+  </dl>
+</section>
+{{if .Checks}}<section class="card" aria-labelledby="status-checks">
+  <h2 id="status-checks">Checks</h2>
+  <ul class="light-list">
+    {{range .Checks}}<li><span class="light-label">{{.Label}}</span> <span class="status light-{{.State}}">{{.Text}}</span>{{with .Detail}} <span class="muted">{{.}}</span>{{end}}</li>
+    {{end}}
+  </ul>
+  <p class="muted">Database and Servers are the two parts of <code>/readyz</code>.</p>
+</section>{{end}}
+<section class="card" aria-labelledby="status-servers">
+  <h2 id="status-servers">Servers</h2>
+  {{with .Servers}}{{if .Total}}
+  <p>{{.Total}} configured:{{range $i, $c := .Counts}}{{if $i}},{{end}} <span class="status status-{{$c.Status}}">{{$c.N}} {{$c.Text}}</span>{{end}}.{{if .Problems}} <strong>{{.Problems}} need attention.</strong>{{end}}</p>
+  <ul class="server-chips">{{range .Servers}}<li>{{.Name}} <span class="status status-{{.Status}}">{{.StatusText}}</span></li>
+  {{end}}</ul>
+  {{else}}<p class="muted">No servers are configured.</p>{{end}}{{end}}
+  <p><a href="/servers">All details on the servers page</a></p>
+</section>
+{{with .Updates}}
+<section class="card" aria-labelledby="status-updates">
+  <h2 id="status-updates">Updates</h2>
+  {{if eq .State "newer"}}<p><strong>A newer version is available:</strong> <a href="{{.URL}}" rel="noopener noreferrer">{{.Latest}}</a></p>
+  {{else if eq .State "current"}}<p>This is the latest release ({{.Latest}}).</p>
+  {{else if .Latest}}<p>The latest release is <a href="{{.URL}}" rel="noopener noreferrer">{{.Latest}}</a>. This build is not a stable release, so the versions are not compared.</p>
+  {{else}}<p class="muted">The latest release is not known yet.</p>{{end}}
+</section>
+{{end}}
+{{end}}
+{{template "foot" .}}{{end}}

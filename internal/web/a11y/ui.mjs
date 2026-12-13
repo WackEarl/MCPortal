@@ -1,0 +1,92 @@
+// Browser checks of the web interface: the version footer and the status
+// page on a desktop (1280 px) and a phone (390 px). Called by
+// TestStatusPageBrowser:
+//   node ui.mjs <base url> status
+// Needs MCPORTAL_UI_PASSWORD: the pages are behind the sign-in.
+// Exit code 1 when a check fails. Screenshots go to MCPORTAL_UI_SHOTS when set.
+import { chromium } from "playwright";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { newContext } from "./signin.mjs";
+
+const [base, suite] = process.argv.slice(2);
+if (!base || suite !== "status") {
+  console.error("usage: node ui.mjs <base url> status");
+  process.exit(2);
+}
+if (!process.env.MCPORTAL_UI_PASSWORD) {
+  console.error("MCPORTAL_UI_PASSWORD is required: the pages are behind the sign-in");
+  process.exit(2);
+}
+const shots = process.env.MCPORTAL_UI_SHOTS || "";
+if (shots) mkdirSync(shots, { recursive: true });
+
+let failed = 0;
+function check(ok, what) {
+  console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
+  if (!ok) failed++;
+}
+async function shot(page, name) {
+  if (shots) await page.screenshot({ path: join(shots, name + ".png"), fullPage: true });
+}
+
+const browser = await chromium.launch({ channel: process.env.MCPORTAL_AXE_CHANNEL || undefined });
+
+// The footer shows the version on every page and leads to the status page,
+// which lists the build, the checks, the servers and the update hint.
+async function statusSuite() {
+  for (const width of [1280, 390]) {
+    const tag = `[${width}px]`;
+    const ctx = await newContext(browser, base, { viewport: { width, height: width < 500 ? 844 : 800 } });
+    const page = await ctx.newPage();
+    for (const path of ["/unlock", "/servers", "/status"]) {
+      await page.goto(base + path, { waitUntil: "load" });
+      const f = await page.evaluate(() => {
+        const a = document.querySelector("footer.site-footer a");
+        if (!a) return null;
+        const r = a.getBoundingClientRect();
+        return { text: a.textContent.trim(), href: a.getAttribute("href"), size: parseFloat(getComputedStyle(a).fontSize), left: r.left, right: r.right, height: r.height, scrollWidth: document.documentElement.scrollWidth, innerWidth };
+      });
+      check(!!f, `${tag} ${path}: the footer has a link`);
+      if (!f) continue;
+      check(f.text === "MCPortal v9.8.7" && f.href === "/status", `${tag} ${path}: footer link "${f.text}" -> ${f.href}`);
+      check(f.size <= 14, `${tag} ${path}: the footer text is small (${f.size}px)`);
+      check(f.left >= 0 && f.right <= f.innerWidth && f.height >= 24, `${tag} ${path}: the footer link is inside the viewport and big enough to tap (${Math.round(f.height)}px)`);
+      check(f.scrollWidth <= f.innerWidth, `${tag} ${path}: no horizontal page scroll (${f.scrollWidth} > ${f.innerWidth})`);
+    }
+    await page.goto(base + "/unlock", { waitUntil: "load" });
+    await page.click("footer.site-footer a");
+    await page.waitForURL("**/status");
+    const info = await page.evaluate(() => {
+      const text = (el) => el.innerText.replace(/\s+/g, " ").trim();
+      const kv = Object.fromEntries([...document.querySelectorAll("dl.kv dt")].map((dt) => [dt.textContent.trim(), text(dt.nextElementSibling)]));
+      const lights = Object.fromEntries([...document.querySelectorAll(".light-list li")].map((li) => [li.querySelector(".light-label").textContent.trim(), text(li)]));
+      const section = (id) => { const h = document.getElementById(id); return h ? text(h.parentElement) : ""; };
+      const upd = document.getElementById("status-updates");
+      return {
+        h1: document.querySelector("h1")?.textContent.trim(), kv, lights, servers: section("status-servers"), update: section("status-updates"),
+        updateLink: upd ? upd.parentElement.querySelector("a")?.getAttribute("href") : "",
+        scrollWidth: document.documentElement.scrollWidth, innerWidth, text: document.body.innerText,
+      };
+    });
+    check(info.h1 === "Status", `${tag} the footer link opens the status page`);
+    check(info.kv.Version === "v9.8.7", `${tag} version ${info.kv.Version}`);
+    check(info.kv.Commit === "0123456789ab", `${tag} commit ${info.kv.Commit}`);
+    check(info.kv.Built === "2026-12-13 10:20 UTC", `${tag} built ${info.kv.Built}`);
+    check(/^\d+ (s|min \d+ s) \(since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\)$/.test(info.kv["Running for"] || ""), `${tag} uptime "${info.kv["Running for"]}"`);
+    check(/^Database ok$/.test(info.lights.Database || ""), `${tag} database light "${info.lights.Database}"`);
+    check(/^approk connected the unlock action does not require an approval$/.test(info.lights.approk || ""), `${tag} approk light "${info.lights.approk}"`);
+    check(/^Webhook off no callback secret/.test(info.lights.Webhook || ""), `${tag} webhook light "${info.lights.Webhook}"`);
+    check(/3 configured: 1 running, 1 sleeping, 1 down\./.test(info.servers) && info.servers.includes("mail running"), `${tag} server overview "${info.servers}"`);
+    check(/newer version is available: v99\.0\.0/.test(info.update) && info.updateLink === "https://github.com/WackEarl/MCPortal/releases/tag/v99.0.0", `${tag} update hint "${info.update}"`);
+    check(info.scrollWidth <= info.innerWidth, `${tag} no horizontal page scroll (${info.scrollWidth} > ${info.innerWidth})`);
+    check(!/\/data|\/config|\/etc\/|bearer|token=|10\.1\.2\.3|connection refused/i.test(info.text.replace(/^[\s\S]*?Status\n/, "")), `${tag} no paths, addresses or secrets on the page`);
+    await shot(page, `status-${width}`);
+    await ctx.close();
+  }
+}
+
+await statusSuite();
+await browser.close();
+console.log(failed === 0 ? "status: ok" : `status: ${failed} problem(s)`);
+process.exit(failed === 0 ? 0 : 1);

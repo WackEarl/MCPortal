@@ -219,6 +219,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_METRICS_TOKEN` / `MCPORTAL_METRICS_LISTEN` | Turn on Prometheus [metrics](docs/deployment.md#metrics) at `/metrics` (Bearer token) and/or on a separate address; off by default |
 | `MCPORTAL_OPERATOR_PASSWORD_FILE` | Path of a file with the operator password; set at start if none exists, see [Provisioning from files](#provisioning-from-files) |
 | `MCPORTAL_APPROK_*` | [Approvals through approk](docs/approk.md) (optional) |
+| `MCPORTAL_UPDATE_CHECK` | `true` lets the [status page](docs/deployment.md#status-page) ask GitHub for the latest release (cached, in the background); off by default |
 | `MCPORTAL_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 
 ### Password page
@@ -307,7 +308,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 **🖥️ Password page**
 - Argon2id password, optional TOTP, sessions with CSRF protection and a strict CSP
 - Mobile-first, light and dark theme, keyboard operable, WCAG AA contrast
-- Self-hosted fonts, no external requests
+- Self-hosted fonts, no external requests by default
 
 </td>
 <td valign="top">

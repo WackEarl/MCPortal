@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,22 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	}
 	if s.ChildUID != nil || s.BotRate != 50 || s.BotBurst != 200 || s.BotConcurrency != 64 || s.TrustedProxies != "" {
 		t.Errorf("LoadSettings() = %+v, want default limits and no child uid", s)
+	}
+}
+
+func TestLoadSettingsUpdateCheck(t *testing.T) {
+	s, err := LoadSettings(getenv(nil))
+	if err != nil || s.UpdateCheck {
+		t.Errorf("default: UpdateCheck = %v, %v; want false (off by default)", s.UpdateCheck, err)
+	}
+	for v, want := range map[string]bool{"true": true, "1": true, "false": false, "0": false} {
+		s, err := LoadSettings(getenv(map[string]string{"MCPORTAL_UPDATE_CHECK": v}))
+		if err != nil || s.UpdateCheck != want {
+			t.Errorf("MCPORTAL_UPDATE_CHECK=%s: %v, %v; want %v", v, s.UpdateCheck, err, want)
+		}
+	}
+	if _, err := LoadSettings(getenv(map[string]string{"MCPORTAL_UPDATE_CHECK": "maybe"})); err == nil || !strings.Contains(err.Error(), "MCPORTAL_UPDATE_CHECK") {
+		t.Errorf("MCPORTAL_UPDATE_CHECK=maybe: error = %v, want one that names the variable", err)
 	}
 }
 

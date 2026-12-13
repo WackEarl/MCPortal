@@ -24,3 +24,6 @@ go.work.sum
 .vscode/
 *.swp
 .DS_Store
+
+# Browser checks (npm ci in internal/web/a11y)
+/internal/web/a11y/node_modules/

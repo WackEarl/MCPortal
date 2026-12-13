@@ -225,7 +225,24 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	mux.Handle("GET /version", web.Version(version))
 	mux.Handle("GET /health", healthHandler(authn, sv, version, hb.Allows))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
+	var reader approvalReader
+	if c, ok := approver.(*approk.Client); ok {
+		reader = c
+	}
+	var updates *web.UpdateChecker
+	if settings.UpdateCheck {
+		updates = web.NewUpdateChecker(supCtx)
+	}
 	web.New(web.Options{
+		Build: web.NewBuild(version, commit, date), Updates: updates,
+		Checks: statusChecks(statusSources{
+			DatabaseOK:   func(ctx context.Context) bool { return db.Ping(ctx) == nil },
+			ServersReady: sv.Ready,
+			Approk:       reader,
+			CallbackOn:   approver != nil && settings.ApprokCallbackSecret != "",
+			LastDelivery: db.LastDelivery,
+			Now:          time.Now,
+		}),
 		Store: db, Unlock: us, LockedServers: lockedServers(sv), Servers: statusPageServers(sv), Logger: log, SecretKey: secretKey,
 		ClientIP: authn.ClientIP, InsecureCookies: strings.HasPrefix(settings.PublicURL, "http://"),
 	}).Register(mux)

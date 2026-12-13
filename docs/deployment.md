@@ -320,6 +320,20 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` need no sign-in either.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 
+## Status page
+
+Every page shows the running version in its footer, linked to the status page at `/status`. It is behind the same sign-in as the other operator pages and shows:
+
+- the version, the commit and the build date of the binary, and how long MCPortal has been running;
+- a traffic light for the database and for the servers (the two parts of `/readyz`), for the connection to [approk](approk.md) (a live read of the unlock action, kept for 30 seconds; amber when the action does not require an approval, red when approk is not reachable or refuses the token) and for the webhook (`/approk/callback`: on with the time of the last callback from the last 24 hours, or off). Without the approk binding both show as off;
+- a short overview of the servers: how many there are, how many in each state, and their names. Errors and details stay on the servers page.
+
+It shows no tokens, addresses or paths.
+
+The update hint is off by default. With `MCPORTAL_UPDATE_CHECK=true` MCPortal asks the public GitHub API (`api.github.com`, no token) for the latest stable release, at most every six hours (every 30 minutes after a failure), in the background: a page shows what is cached and never waits for the network. A development build or a release candidate is not compared. Leave it off where MCPortal has no access to the internet.
+
+The binaries of a release and the image carry the commit and its date. A build with `go build` inside a Git checkout takes them from the Go build information; otherwise the page shows "unknown".
+
 ## Behind a reverse proxy
 
-Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.

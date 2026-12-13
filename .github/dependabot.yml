@@ -18,6 +18,12 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+  - package-ecosystem: npm
+    directory: /internal/web/a11y
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
   - package-ecosystem: docker
     directory: /
     schedule:

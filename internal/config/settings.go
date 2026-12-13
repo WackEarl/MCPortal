@@ -68,6 +68,9 @@ type Settings struct {
 	// lock file, default lock.json inside PackagesDir.
 	PackagesDir  string
 	PackagesLock string
+	// UpdateCheck (MCPORTAL_UPDATE_CHECK) lets the status page ask GitHub,
+	// now and then, for the latest release. Off by default.
+	UpdateCheck bool
 }
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
@@ -157,11 +160,16 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	s.OperatorFile = getenv("MCPORTAL_OPERATOR_PASSWORD_FILE")
 	str(&s.PackagesDir, "MCPORTAL_PACKAGES", "/packages")
 	str(&s.PackagesLock, "MCPORTAL_PACKAGES_LOCK", "")
+	var update string
+	str(&update, "MCPORTAL_UPDATE_CHECK", "false")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
 	if err != nil {
 		return nil, err
+	}
+	if s.UpdateCheck, err = strconv.ParseBool(update); err != nil {
+		return nil, errors.New("MCPORTAL_UPDATE_CHECK must be true or false")
 	}
 	if (s.ChildUID == nil) != (s.ChildGID == nil) {
 		return nil, errors.New("MCPORTAL_CHILD_UID and MCPORTAL_CHILD_GID must be set together")
