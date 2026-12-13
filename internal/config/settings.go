@@ -69,7 +69,7 @@ type Settings struct {
 	PackagesDir  string
 	PackagesLock string
 	// UpdateCheck (MCPORTAL_UPDATE_CHECK) lets the status page ask GitHub,
-	// now and then, for the latest release. Off by default.
+	// now and then, for the latest release. On by default.
 	UpdateCheck bool
 }
 
@@ -161,15 +161,15 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.PackagesDir, "MCPORTAL_PACKAGES", "/packages")
 	str(&s.PackagesLock, "MCPORTAL_PACKAGES_LOCK", "")
 	var update string
-	str(&update, "MCPORTAL_UPDATE_CHECK", "false")
+	str(&update, "MCPORTAL_UPDATE_CHECK", "true")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
 	if err != nil {
 		return nil, err
 	}
-	if s.UpdateCheck, err = strconv.ParseBool(update); err != nil {
-		return nil, errors.New("MCPORTAL_UPDATE_CHECK must be true or false")
+	if s.UpdateCheck, err = parseSwitch(update); err != nil {
+		return nil, fmt.Errorf("MCPORTAL_UPDATE_CHECK must be true or false (also yes/no, on/off or 1/0), not %q", update)
 	}
 	if (s.ChildUID == nil) != (s.ChildGID == nil) {
 		return nil, errors.New("MCPORTAL_CHILD_UID and MCPORTAL_CHILD_GID must be set together")
@@ -248,4 +248,16 @@ func isWildcard(host string) bool {
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip.IsUnspecified()
+}
+
+// parseSwitch reads a yes/no setting: true, yes, on and 1 are true, false,
+// no, off and 0 are false, in any letter case and with surrounding spaces.
+func parseSwitch(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "yes", "on", "1", "t", "y":
+		return true, nil
+	case "false", "no", "off", "0", "f", "n":
+		return false, nil
+	}
+	return false, errors.New("not a yes/no value")
 }
