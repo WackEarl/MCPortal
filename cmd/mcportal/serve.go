@@ -462,9 +462,15 @@ func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
 	}
 }
 
-// toolLockedOf says from the supervisor's current config whether a tool of a
-// server is locked.
-func toolLockedOf(sv *supervisor.Supervisor) func(server, tool string) bool {
+// infoSource is what toolLockedOf needs from the supervisor.
+type infoSource interface {
+	Info(name string) (supervisor.Info, error)
+}
+
+// toolLockedOf says from the supervisor's current config and tool list
+// whether a tool of a server is locked (request_unlock and the unlock in
+// advance ask this, so it must be the decision of the gate).
+func toolLockedOf(sv infoSource) func(server, tool string) bool {
 	return func(server, tool string) bool {
 		info, err := sv.Info(server)
 		return err == nil && info.Config.Error == "" && info.Locked(tool)

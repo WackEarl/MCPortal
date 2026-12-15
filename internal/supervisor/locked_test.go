@@ -9,8 +9,14 @@ import (
 )
 
 func TestInfoLockedReadsAnnotations(t *testing.T) {
+	yes := true
 	tools := []*mcp.Tool{
 		{Name: "read", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "contradiction", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &yes}},
+		{Name: "twice", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "twice"},
+		{Name: "both", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "both", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		{Name: "write", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}},
 		{Name: "plain"},
 	}
@@ -28,6 +34,9 @@ func TestInfoLockedReadsAnnotations(t *testing.T) {
 		{"option on: explicitly not read-only is locked", Info{Config: auto, Tools: tools}, "write", true},
 		{"option on: no annotations is locked", Info{Config: auto, Tools: tools}, "plain", true},
 		{"option on: a tool that is not listed is locked", Info{Config: auto, Tools: tools}, "other", true},
+		{"option on: readOnlyHint with destructiveHint is not believed", Info{Config: auto, Tools: tools}, "contradiction", true},
+		{"option on: a name listed twice is open only if every entry is read-only", Info{Config: auto, Tools: tools}, "both", false},
+		{"option on: a name listed twice with one entry not read-only is locked", Info{Config: auto, Tools: tools}, "twice", true},
 		{"option on: no tool list is locked", Info{Config: auto}, "read", true},
 		{"option on: a pattern wins over the hint", Info{Config: both, Tools: tools}, "read", true},
 		{"option off: the hint changes nothing", Info{Config: off, Tools: tools}, "read", false},

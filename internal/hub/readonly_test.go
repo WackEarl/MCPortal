@@ -177,3 +177,18 @@ func TestLockUnlessReadOnlyKeepsHiddenToolsHidden(t *testing.T) {
 	e.fails(ToolRequestUnlock, map[string]any{"server": "auto", "tool": "echo", "minutes": 5}, CodeUnknownTool)
 	e.fails(ToolCallTool, map[string]any{"server": "auto", "tool": "echo", "arguments": map[string]any{"text": "x"}}, CodeUnknownTool)
 }
+
+// get_tool_schema on a server whose tools were not known reads the list it has
+// just fetched: the answer says read_status is open and echo is locked.
+func TestLockUnlessReadOnlySchemaWithFreshList(t *testing.T) {
+	e := autoLockEnv(t)
+	for tool, want := range map[string]bool{"read_status": false, "echo": true} {
+		var schema struct {
+			Locked bool `json:"locked"`
+		}
+		e.ok(ToolGetToolSchema, map[string]any{"server": "auto", "tool": tool}, &schema)
+		if schema.Locked != want {
+			t.Errorf("get_tool_schema(auto, %s).locked = %v, want %v", tool, schema.Locked, want)
+		}
+	}
+}

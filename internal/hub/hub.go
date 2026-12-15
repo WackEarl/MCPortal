@@ -471,10 +471,12 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		}
 	}
 	entries := []toolEntry{}
+	lockInfo := info // the list just read, not the snapshot taken before it
+	lockInfo.Tools = tools
 	for _, t := range visibleTools(h.toolFilter(ctx, info.Config, a.Server), tools) {
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
-			HasOutputSchema: t.OutputSchema != nil, Locked: info.Config.Locked(t.Name, supervisor.ReadOnlyHint(t)),
+			HasOutputSchema: t.OutputSchema != nil, Locked: lockInfo.Locked(t.Name),
 		})
 	}
 	return result(map[string]any{"server": a.Server, "tools": entries})
@@ -493,6 +495,7 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 	if err != nil {
 		return info, nil, err
 	}
+	info.Tools = tools // the list just read: the lock decision looks at its annotations
 	for _, t := range tools {
 		if t.Name == tool {
 			return info, t, nil
@@ -552,7 +555,7 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	return result(map[string]any{
 		"server": a.Server, "name": t.Name, "title": t.Title, "description": t.Description,
 		"inputSchema": t.InputSchema, "outputSchema": t.OutputSchema, "annotations": t.Annotations,
-		"locked": info.Config.Locked(t.Name, supervisor.ReadOnlyHint(t)),
+		"locked": info.Locked(t.Name),
 	})
 }
 
