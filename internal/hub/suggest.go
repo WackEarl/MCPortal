@@ -39,10 +39,7 @@ func suggestTools(typed string, visible []*mcp.Tool) []string {
 			score = 1
 		default:
 			d := editDistance(name, typed)
-			limit := max(len(typed), len(name)) / 3
-			if limit < 1 {
-				limit = 1
-			}
+			limit := max(max(len(typed), len(name))/3, 1)
 			if d <= limit {
 				score = 1 + d
 			}
