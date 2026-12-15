@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -30,9 +31,7 @@ func (f *fakePins) ToolPins(_ context.Context, server string) (map[string]store.
 		return nil, f.err
 	}
 	out := map[string]store.ToolPin{}
-	for k, v := range f.pins[server] {
-		out[k] = v
-	}
+	maps.Copy(out, f.pins[server])
 	return out, nil
 }
 
@@ -154,7 +153,7 @@ func TestPinnedServerWithoutApprovalsServesNothing(t *testing.T) {
 func TestPinnedServerFailsClosed(t *testing.T) {
 	for name, opt := range map[string]func(*Options){
 		"read error": func(o *Options) { o.Pins = &fakePins{err: errors.New("disk")} },
-		"no store":   func(o *Options) {},
+		"no store":   func(*Options) {},
 	} {
 		h := newHarness(t, pinnedCfg, opt)
 		if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {

@@ -192,6 +192,9 @@ type Supervisor struct {
 
 	mu      sync.RWMutex
 	servers map[string]*server
+	// readPins reads the approved tool definitions of a server (see pinReader);
+	// nil until Run has started.
+	readPins func(server string) (map[string]store.ToolPin, error)
 
 	reloads chan reloadRequest
 	ready   chan struct{} // closed once Run has created the actors
@@ -222,6 +225,9 @@ type reloadRequest struct {
 // returns once every actor has ended. ctx is the supervisor context: every
 // server runtime context derives from it.
 func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
+	sv.mu.Lock()
+	sv.readPins = sv.pinReader(ctx)
+	sv.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, name := range cfg.Names() {
 		sv.add(ctx, &wg, cfg.Servers[name])
@@ -427,7 +433,7 @@ func (sv *Supervisor) List() []Info {
 	sv.mu.RUnlock()
 	out := make([]Info, 0, len(servers))
 	for _, s := range servers {
-		out = append(out, sv.withPins(context.Background(), s.info()))
+		out = append(out, sv.withPins(s.info()))
 	}
 	sv.addMemory(out)
 	slices.SortFunc(out, func(a, b Info) int {
@@ -463,7 +469,7 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return sv.withPins(context.Background(), s.info()), nil
+	return sv.withPins(s.info()), nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -474,7 +480,7 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	if err != nil {
 		return nil, err
 	}
-	if info := sv.withPins(ctx, s.info()); info.ToolsKnown {
+	if info := sv.withPins(s.info()); info.ToolsKnown {
 		return info.Tools, nil
 	}
 	r, err := s.acquire(ctx)
@@ -483,7 +489,7 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	}
 	s.release(r.lease, false)
 	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
-		tools, _ := sv.pinView(ctx, cfg, r.tools)
+		tools, _ := sv.pinView(cfg, r.tools)
 		return tools, nil
 	}
 	return r.tools, nil
@@ -559,7 +565,7 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && !NoRetry(ctx) && readOnly(sv.servedTools(ctx, s, r.tools), tool) {
+		if attempt == 0 && !NoRetry(ctx) && readOnly(sv.servedTools(s, r.tools), tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
@@ -583,9 +589,9 @@ func NoRetry(ctx context.Context) bool {
 // servedTools is the tool list of a session as it is served: for a server with
 // tool pinning only the approved definitions count, so that a server cannot make
 // a tool retryable by changing its annotation.
-func (sv *Supervisor) servedTools(ctx context.Context, s *server, tools []*mcp.Tool) []*mcp.Tool {
+func (sv *Supervisor) servedTools(s *server, tools []*mcp.Tool) []*mcp.Tool {
 	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
-		served, _ := sv.pinView(ctx, cfg, tools)
+		served, _ := sv.pinView(cfg, tools)
 		return served
 	}
 	return tools

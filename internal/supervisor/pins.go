@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -46,28 +47,45 @@ func (p *PinState) Pending() int {
 // every call (no cache), so that an approval of the operator, made in another
 // process, takes effect at once. Fails closed: if they cannot be read, or the
 // supervisor has no store for them, nothing is approved and no tool is served.
-func (sv *Supervisor) pinView(ctx context.Context, cfg *config.Server, tools []*mcp.Tool) ([]*mcp.Tool, *PinState) {
+func (sv *Supervisor) pinView(cfg *config.Server, tools []*mcp.Tool) ([]*mcp.Tool, *PinState) {
+	sv.mu.RLock()
+	read := sv.readPins
+	sv.mu.RUnlock()
 	pins := map[string]store.ToolPin{}
-	if sv.opts.Pins != nil {
-		ctx, cancel := context.WithTimeout(ctx, pinReadTimeout)
-		defer cancel()
-		var err error
-		if pins, err = sv.opts.Pins.ToolPins(ctx, cfg.Name); err != nil {
-			sv.opts.Logger.Error("cannot read the approved tools; serving none", "server", cfg.Name, "error", err.Error())
-			return nil, &PinState{Unreadable: true}
-		}
+	err := errors.New("the supervisor does not run")
+	if read != nil {
+		pins, err = read(cfg.Name)
+	}
+	if err != nil {
+		sv.opts.Logger.Error("cannot read the approved tools; serving none", "server", cfg.Name, "error", err.Error())
+		return nil, &PinState{Unreadable: true}
 	}
 	v := toolpin.Apply(tools, pins, cfg.Filter().Allowed)
 	return v.Tools, &PinState{New: v.New, Changed: v.Changed}
 }
 
+// pinReader returns the function that reads the approvals of a server under
+// ctx, the context of [Supervisor.Run], bounded by pinReadTimeout. It is kept in
+// a field because the readers ([Supervisor.Lookup], [Supervisor.List]) have no
+// context of their own. Without a store nothing is approved.
+func (sv *Supervisor) pinReader(ctx context.Context) func(server string) (map[string]store.ToolPin, error) {
+	return func(server string) (map[string]store.ToolPin, error) {
+		if sv.opts.Pins == nil {
+			return map[string]store.ToolPin{}, nil
+		}
+		ctx, cancel := context.WithTimeout(ctx, pinReadTimeout)
+		defer cancel()
+		return sv.opts.Pins.ToolPins(ctx, server)
+	}
+}
+
 // withPins returns info with the tool list of a server with "pinTools" cut down
 // to what its operator approved (see [toolpin.Apply]). Other servers are
-// returned unchanged. ctx bounds the read of the approvals. It is the one place where the list that bots see and
+// returned unchanged. It is the one place where the list that bots see and
 // that the gate decides on is made, so a tool that is not approved does not
 // exist anywhere: not in a list or a count, not for the schema check, the
 // filter, the unlock gate or the call.
-func (sv *Supervisor) withPins(ctx context.Context, info Info) Info {
+func (sv *Supervisor) withPins(info Info) Info {
 	if info.Config == nil || !info.Config.PinTools || info.Config.Error != "" {
 		return info
 	}
@@ -75,6 +93,6 @@ func (sv *Supervisor) withPins(ctx context.Context, info Info) Info {
 		info.Pins = &PinState{}
 		return info
 	}
-	info.Tools, info.Pins = sv.pinView(ctx, info.Config, info.Tools)
+	info.Tools, info.Pins = sv.pinView(info.Config, info.Tools)
 	return info
 }

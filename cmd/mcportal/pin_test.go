@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -259,9 +260,7 @@ func (f *fakePinStore) ToolPins(context.Context, string) (map[string]store.ToolP
 		return nil, f.err
 	}
 	out := map[string]store.ToolPin{}
-	for k, v := range f.pins {
-		out[k] = v
-	}
+	maps.Copy(out, f.pins)
 	return out, nil
 }
 
