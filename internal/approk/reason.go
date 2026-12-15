@@ -18,12 +18,12 @@ var (
 type Failure int
 
 const (
-	// Unreachable: no connection, or no answer in time.
+	// Unreachable means no connection, or no answer in time.
 	Unreachable Failure = iota
-	// Unexpected: approk answered, but not with what a working approk
+	// Unexpected means approk answered, but not with what a working approk
 	// answers: a redirect, a server error, a body that is not the API's.
 	Unexpected
-	// Refused: approk answered 4xx.
+	// Refused means approk answered 4xx.
 	Refused
 )
 

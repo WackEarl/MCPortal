@@ -35,7 +35,7 @@ func TestActionApprovalFailuresAreToldApart(t *testing.T) {
 		{"no such action", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 		}, Refused, "HTTP 404"},
-		{"too slow", func(w http.ResponseWriter, r *http.Request) {
+		{"too slow", func(_ http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 		}, Unreachable, "no answer in time"},
 	} {
