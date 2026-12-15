@@ -126,16 +126,21 @@ func (p *approkProbe) refresh(parent context.Context) {
 	default:
 		c.State, c.Text, c.Detail = "failed", "not reachable", approk.Reason(err)
 	}
+	// Only one refresh runs at a time (p.running), so p.last is stable here.
+	// The line is written before the result is published: whoever sees the red
+	// light can rely on the log line being there.
 	p.mu.Lock()
-	p.running = false
 	changed := !p.have || p.last.Text != c.Text
-	p.have = true
-	p.at, p.last = p.now(), c
-	done := p.done
 	p.mu.Unlock()
 	if changed && c.State == "failed" && p.log != nil {
 		p.log.Warn("the approk light is red", "state", c.Text, "reason", approk.Reason(err))
 	}
+	p.mu.Lock()
+	p.running = false
+	p.have = true
+	p.at, p.last = p.now(), c
+	done := p.done
+	p.mu.Unlock()
 	if done != nil {
 		done()
 	}

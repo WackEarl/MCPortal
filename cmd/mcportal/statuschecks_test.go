@@ -330,7 +330,7 @@ func TestApprokLightForAClosedPort(t *testing.T) {
 
 // A red approk light is logged once, with the reason, not on every refresh.
 func TestApprokLightLogsWhenItTurnsRed(t *testing.T) {
-	var buf strings.Builder
+	var buf syncBuffer
 	now := time.Now()
 	src := baseSources(&now)
 	src.Log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -350,6 +350,25 @@ func TestApprokLightLogsWhenItTurnsRed(t *testing.T) {
 	if strings.Contains(log, "approk.internal") {
 		t.Errorf("the log has the address:\n%s", log)
 	}
+}
+
+// syncBuffer is a log sink the background refresh writes to while the test
+// reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func waitCalls(t *testing.T, f *fakeApprok, n int) {
