@@ -238,6 +238,13 @@ func TestLineDiff(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("lineDiff = %q, want %q", got, want)
 	}
+	long := make([]string, maxDiffLines+1)
+	for i := range long {
+		long[i] = "x"
+	}
+	if got := lineDiff(long, []string{"y"}); len(got) != len(long)+1 || got[0] != "- x" || got[len(got)-1] != "+ y" {
+		t.Errorf("lineDiff of too many lines: %d lines, first %q, last %q", len(got), got[0], got[len(got)-1])
+	}
 	if got := lineDiff(nil, []string{"a"}); !slices.Equal(got, []string{"+ a"}) {
 		t.Errorf("lineDiff(nil, a) = %q", got)
 	}

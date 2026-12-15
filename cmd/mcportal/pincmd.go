@@ -289,10 +289,25 @@ func splitLines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
+// maxDiffLines is the number of lines per side up to which lineDiff compares
+// line by line. The definitions come from the server that is not trusted, and
+// the comparison needs memory in the product of the two line counts.
+const maxDiffLines = 2000
+
 // lineDiff returns the lines of a and b with "- ", "+ " or "  " in front: a
 // longest-common-subsequence diff, enough for definitions of some hundred
-// lines.
+// lines. Longer ones are shown as removed and added as a whole.
 func lineDiff(a, b []string) []string {
+	if len(a) > maxDiffLines || len(b) > maxDiffLines {
+		var out []string
+		for _, l := range a {
+			out = append(out, "- "+l)
+		}
+		for _, l := range b {
+			out = append(out, "+ "+l)
+		}
+		return out
+	}
 	// lcs[i][j] is the length of the longest common subsequence of a[i:], b[j:].
 	lcs := make([][]int, len(a)+1)
 	for i := range lcs {
