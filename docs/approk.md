@@ -6,6 +6,8 @@ MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval o
 
 approk receives the parameters `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`. `tool` is always the one tool the approval covers: for a request for minutes the unlock is a time window for that tool and no other.
 
+**Reason of the bot.** If the bot gave a `reason` with `request_unlock` (one line, at most 200 characters), the run's reason continues with `; reason, written by the bot: "<text>"`. The text comes from a model: invisible and direction-changing characters are written out as `\uXXXX`, and the label says that the bot wrote it. It is display only, like the arguments; a grant never depends on it. approk's reason limit (2000 characters) is far above the 200 characters of the reason plus the fixed text. A request that is already open keeps the reason it was made with.
+
 For a **single call** the approver also sees what will run, so that the approval shows exactly the call:
 
 - The reason continues with `: one call of <tool> on <server>`.

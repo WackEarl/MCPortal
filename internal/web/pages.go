@@ -396,6 +396,7 @@ func (p *Pages) logout(w http.ResponseWriter, r *http.Request, _ store.Operator,
 type requestView struct {
 	store.UnlockRequest
 	Arguments string // pretty, with invisible characters made visible
+	Reason    string // the bot's reason, with invisible characters made visible
 	Full      bool   // the arguments are shown in full
 	TooLarge  bool   // the arguments were too large to keep
 	Max       int
@@ -405,6 +406,7 @@ type requestView struct {
 func (p *Pages) view(r store.UnlockRequest) requestView {
 	v := requestView{UnlockRequest: r}
 	v.Max, v.Locked = p.opts.Unlock.MaxMinutes(r.Server)
+	v.Reason = unlock.EscapeInvisible(r.Reason)
 	if r.Minutes == 0 && r.ArgsSize <= store.MaxStoredArguments && r.Arguments != "" {
 		v.Arguments, v.Full = prettyArgs(r.Arguments), true
 	}

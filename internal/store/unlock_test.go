@@ -564,3 +564,32 @@ func TestWindowNeedsATool(t *testing.T) {
 		t.Errorf("Decide(deny) = %v", err)
 	}
 }
+
+// The reason of a request is stored with it and read back as it was written.
+func TestRequestKeepsItsReason(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	req := newReq("r1", "alpha", "mail", 30, clk.Now())
+	req.Reason = `send the "weekly" report <b>é</b>`
+	if _, created, err := s.CreateRequest(ctx, req); err != nil || !created {
+		t.Fatalf("CreateRequest() = %v, %v", created, err)
+	}
+	got, err := s.GetRequest(ctx, "r1")
+	if err != nil || got.Reason != req.Reason {
+		t.Errorf("GetRequest() = %q, %v, want the reason %q", got.Reason, err, req.Reason)
+	}
+	// A second request of the bot for the server returns the open one with its
+	// reason, whatever the new one says.
+	other := newReq("r2", "alpha", "mail", 30, clk.Now())
+	other.Reason = "other"
+	if r, created, err := s.CreateRequest(ctx, other); err != nil || created || r.Reason != req.Reason {
+		t.Errorf("CreateRequest(second) = %q, %v, %v, want the open request with its reason", r.Reason, created, err)
+	}
+	// A request without one has none.
+	if _, _, err := s.CreateRequest(ctx, newReq("r3", "beta", "mail", 30, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetRequest(ctx, "r3"); err != nil || got.Reason != "" {
+		t.Errorf("GetRequest(r3) = %q, %v, want no reason", got.Reason, err)
+	}
+}

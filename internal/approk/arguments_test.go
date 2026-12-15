@@ -159,3 +159,34 @@ func TestFallbackReasonSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
 		t.Errorf("reason = %q, want the statement and none of the arguments", reason)
 	}
 }
+
+// The reason of a bot goes to the approver as part of the run's reason, marked
+// as written by the bot, quoted, with invisible characters written out. A
+// request without one adds nothing.
+func TestRunShowsTheReasonOfTheBot(t *testing.T) {
+	e := newEnv(t)
+	minutes := 15
+	st, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail", Minutes: &minutes, Reason: "send the \"weekly\" report ‮evil"})
+	if err != nil || st.ApprovalError != "" || st.Request.RunID == "" {
+		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
+	}
+	params, reason, raw := lastRequest(t, e)
+	want := "MCPortal unlock request " + st.Request.ID[:8] + `; reason, written by the bot: "send the "weekly" report \u202eevil"`
+	if reason != want {
+		t.Errorf("reason = %q, want %q", reason, want)
+	}
+	if strings.Contains(raw, "‮") {
+		t.Errorf("run request carries the raw direction override: %s", raw)
+	}
+	for k := range params {
+		if k == "reason" {
+			t.Errorf("params = %v: the reason travels in the run's reason, not as a parameter the action may not have", params)
+		}
+	}
+
+	e2 := newEnv(t)
+	e2.request(t)
+	if _, reason, _ := lastRequest(t, e2); strings.Contains(reason, "written by the bot") {
+		t.Errorf("reason of a request without a reason = %q", reason)
+	}
+}

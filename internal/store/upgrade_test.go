@@ -110,7 +110,7 @@ func TestUpgradeFromEveryEarlierVersion(t *testing.T) {
 			}
 			if v >= 2 {
 				r, err := s.GetRequest(ctx, "r-pending")
-				if err != nil || r.State != StatePending || r.RunID != "run-pending" || r.Bot != "alpha" || r.Minutes != 30 {
+				if err != nil || r.State != StatePending || r.RunID != "run-pending" || r.Bot != "alpha" || r.Minutes != 30 || r.Reason != "" {
 					t.Errorf("pending request after the upgrade = %+v, %v", r, err)
 				}
 				// The time window of that version had no tool; it ends with the

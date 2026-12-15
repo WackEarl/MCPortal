@@ -96,6 +96,10 @@ type ApprovalRequest struct {
 	// ArgsSize is the size of the canonical arguments in bytes; 0 for a
 	// time window.
 	ArgsSize int
+	// Reason is what the bot said it needs the unlock for: bot-written text,
+	// at most MaxReasonRunes characters, to be shown marked as the bot's own
+	// words and with invisible characters made visible. Empty if none.
+	Reason string
 	// TTL is how long the request stays valid in MCPortal, so that the
 	// approval service can end its approval at the same time.
 	TTL time.Duration
@@ -407,7 +411,7 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
 		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
-		Arguments: r.Arguments, ArgsSize: r.ArgsSize,
+		Arguments: r.Arguments, ArgsSize: r.ArgsSize, Reason: r.Reason,
 		TTL: r.ExpiresAt.Sub(s.opts.Clock.Now()),
 	})
 	if err != nil {
@@ -452,6 +456,10 @@ type Ask struct {
 	Tool string
 	// Minutes is the wished duration; nil means the default (60, capped).
 	Minutes *int
+	// Reason is the optional text of the bot about what it needs the unlock
+	// for (see CleanReason). It is kept only with a new request: when a
+	// request is already open, that one stays as it is.
+	Reason string
 }
 
 // Status answers request_unlock.
@@ -492,6 +500,10 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if err := s.checkTool(a.Server, a.Tool); err != nil {
 		return Status{}, err
 	}
+	reason, err := CleanReason(a.Reason)
+	if err != nil {
+		return Status{}, err
+	}
 	until, ok, err := s.windowUntil(ctx, a.Bot, a.Server, a.Tool)
 	if err != nil {
 		return Status{}, err
@@ -504,7 +516,7 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	}
 	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
 		ID: newID(), Code: newCode(), Bot: a.Bot, Server: a.Server, Tool: a.Tool, Minutes: minutes,
-		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL),
+		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL), Reason: reason,
 	})
 	if err != nil {
 		return Status{}, err

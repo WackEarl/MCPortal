@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // EscapeInvisible makes invisible and direction-changing characters of s
@@ -19,4 +20,30 @@ func EscapeInvisible(s string) string {
 		out.WriteRune(r)
 	}
 	return out.String()
+}
+
+// MaxReasonRunes is the longest reason a bot can give with request_unlock, in
+// characters.
+const MaxReasonRunes = 200
+
+// CleanReason checks the reason a bot gives with request_unlock and returns
+// it without leading and trailing white space; an empty or blank reason is
+// no reason. The text comes from a model and is not trusted: it must be valid
+// UTF-8, at most MaxReasonRunes characters and one line without control
+// characters. Where it is shown it is escaped (see EscapeInvisible for the
+// invisible characters that are allowed here) and marked as written by the
+// bot. The error is ErrNotAllowed and never contains the text.
+func CleanReason(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	switch {
+	case s == "":
+		return "", nil
+	case !utf8.ValidString(s):
+		return "", fmt.Errorf("%w: \"reason\" must be valid UTF-8 text", ErrNotAllowed)
+	case utf8.RuneCountInString(s) > MaxReasonRunes:
+		return "", fmt.Errorf("%w: \"reason\" is longer than %d characters; say it in a short sentence", ErrNotAllowed, MaxReasonRunes)
+	case strings.ContainsFunc(s, unicode.IsControl):
+		return "", fmt.Errorf("%w: \"reason\" must be one line of text without control characters", ErrNotAllowed)
+	}
+	return s, nil
 }

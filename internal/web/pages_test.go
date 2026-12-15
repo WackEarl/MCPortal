@@ -712,3 +712,42 @@ func TestSingleCallRequestShowsItsToolAndTheEffectOfADuration(t *testing.T) {
 		t.Errorf("request page does not say that a duration unlocks the tool for that time:\n%s", body)
 	}
 }
+
+// The reason of a bot is shown on the request page as bot-written text: HTML
+// is escaped, invisible characters are written out, and the label says who
+// wrote it. A request without a reason has no such row.
+func TestRequestPageShowsTheReasonOfTheBot(t *testing.T) {
+	e := newEnv(t, true)
+	ctx := t.Context()
+	minutes := 30
+	st, err := e.svc.RequestUnlock(ctx, unlock.Ask{Bot: "alpha", Server: "mail", Tool: "cancel_job", Minutes: &minutes,
+		Reason: `<script>alert("x")</script> pay <b>now</b> & done` + "\u202e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := e.svc.RequestUnlock(ctx, unlock.Ask{Bot: "beta", Server: "mail", Tool: "cancel_job", Minutes: &minutes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mustLogin()
+
+	_, body := e.get("/unlock/r/" + st.Request.ID)
+	if !strings.Contains(body, "Reason") || !strings.Contains(body, "(written by the bot)") {
+		t.Errorf("request page does not show the reason marked as written by the bot:\n%s", body)
+	}
+	for _, bad := range []string{"<script>alert", "<b>now</b>", "\u202e"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("request page contains the unescaped %q:\n%s", bad, body)
+		}
+	}
+	for _, want := range []string{"&lt;script&gt;alert(", "pay &lt;b&gt;now&lt;/b&gt; &amp;", `\u202e`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("request page lacks %q:\n%s", want, body)
+		}
+	}
+
+	_, plain := e.get("/unlock/r/" + st2.Request.ID)
+	if strings.Contains(plain, "written by the bot") {
+		t.Errorf("request page without a reason has a reason row:\n%s", plain)
+	}
+}
