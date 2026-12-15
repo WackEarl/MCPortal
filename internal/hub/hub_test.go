@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1002,3 +1003,155 @@ func TestLockedCallRefusesAmbiguousArgumentsBeforeRequest(t *testing.T) {
 type rawJSON string
 
 func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
+
+// toolNames lists the tools a bot sees on a server.
+func toolNames(t *testing.T, e *env, server string) []string {
+	t.Helper()
+	var out struct {
+		Tools []toolEntry `json:"tools"`
+	}
+	e.ok(ToolListTools, map[string]any{"server": server}, &out)
+	var names []string
+	for _, tool := range out.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func serverEntryOf(t *testing.T, e *env, server string) serverEntry {
+	t.Helper()
+	var list struct {
+		Servers []serverEntry `json:"servers"`
+	}
+	e.ok(ToolListServers, nil, &list)
+	for _, s := range list.Servers {
+		if s.Name == server {
+			return s
+		}
+	}
+	t.Fatalf("server %q is not listed", server)
+	return serverEntry{}
+}
+
+// A tool filter in the entry of a bot narrows what the bot sees of a server,
+// on top of the server's own filter, and a hidden tool does not exist for the
+// bot anywhere: not in the list or the count, not as a schema, a call, an
+// unlock request or a suggestion, and the answers are those for a tool that
+// is not there.
+func TestBotToolFilterHidesToolsEverywhere(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{
+		"alpha": {"servers": ["local", "mail"], "tools": {"local": {"allowTools": ["echo", "get_secret", "read_*"]}, "mail": {"denyTools": ["send_mail"]}}}
+	}`))
+	beta := e.clientFor("beta") // no entry: sees what the servers show
+
+	// The list and the count: the server's own denyTools (get_secret) still
+	// applies, the bot's allow list narrows the rest.
+	if got := toolNames(t, e, "local"); !slices.Equal(got, []string{"echo", "read_parent_environ", "read_status"}) {
+		t.Errorf("alpha sees %v on local, want echo, read_parent_environ and read_status", got)
+	}
+	if n := serverEntryOf(t, e, "local").ToolCount; n == nil || *n != 3 {
+		t.Errorf("alpha's toolCount of local = %v, want 3", n)
+	}
+	if got := toolNames(t, beta, "local"); !slices.Contains(got, "env") || slices.Contains(got, "get_secret") || len(got) <= 3 {
+		t.Errorf("beta sees %v on local, want every tool but the server's own denied ones", got)
+	}
+	if n := serverEntryOf(t, beta, "local").ToolCount; n == nil || *n != len(toolNames(t, beta, "local")) {
+		t.Errorf("beta's toolCount of local = %v", n)
+	}
+
+	// A hidden tool answers like a tool that does not exist.
+	missing := e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "nope_tool"}, CodeUnknownTool)
+	for _, tool := range []string{ToolCallTool, ToolGetToolSchema, ToolRequestUnlock} {
+		if hidden := e.fails(tool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeUnknownTool); strings.Contains(hidden, "did you mean") {
+			t.Errorf("%s: %q suggests something", tool, hidden)
+		}
+	}
+	hiddenCall := e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "crash"}, CodeUnknownTool)
+	if strings.ReplaceAll(hiddenCall, `"crash"`, `"nope_tool"`) != missing {
+		t.Errorf("hidden tool answer %q differs from the answer for a missing tool %q", hiddenCall, missing)
+	}
+	for _, tool := range []string{ToolGetToolSchema, ToolCallTool} {
+		e.fails(tool, map[string]any{"server": "local", "tool": "env"}, CodeUnknownTool)
+	}
+	// What the bot may call still works.
+	if res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "echo", "arguments": map[string]any{"text": "hi"}}); res.IsError || text(res) != "hi" {
+		t.Errorf("echo = %q (error %v)", text(res), res.IsError)
+	}
+	// The other bot is not affected.
+	beta.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "nope_tool", "minutes": 5}, CodeInvalidArguments)
+	var pending struct{ Status string }
+	beta.ok(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "minutes": 5}, &pending)
+	if pending.Status != "pending" {
+		t.Errorf("beta's request_unlock = %+v, want pending", pending)
+	}
+}
+
+// Nothing a hidden tool is called leaks through a suggestion, the list of
+// locked tools or an unlock request, and the request creates nothing.
+func TestBotToolFilterDoesNotLeakHiddenNames(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["mail"], "tools": {"mail": {"allowTools": ["echo"]}}}}`))
+
+	// The server locks send_*; the bot cannot see such a tool, so the pattern
+	// is not shown to it either.
+	if s := serverEntryOf(t, e, "mail"); len(s.LockedTools) != 0 || !s.Locked {
+		t.Errorf("mail for alpha: locked = %v, lockedTools = %v, want locked without names", s.Locked, s.LockedTools)
+	}
+	if got := serverEntryOf(t, e.clientFor("beta"), "mail").LockedTools; !slices.Equal(got, []string{"send_*"}) {
+		t.Errorf("beta sees lockedTools %v, want [send_*]", got)
+	}
+	// Close misspellings of a hidden tool suggest nothing, also not a name of
+	// another hidden one.
+	for _, typed := range []string{"Send_Mail", "send-mail", "send_mai", "sendmail", "send_mail "} {
+		msg := e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": typed}, CodeUnknownTool)
+		// The typed name is quoted back; nothing else may name the hidden tool.
+		if strings.Contains(strings.ReplaceAll(msg, typed, ""), "send_mail") || strings.Contains(msg, "did you mean") {
+			t.Errorf("tool %q: %q names a hidden tool", typed, msg)
+		}
+	}
+	// A request for a hidden tool creates no request, so nothing for the
+	// operator and nothing in the store.
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "minutes": 5}, CodeUnknownTool)
+	if got, err := e.store.ListRequests(t.Context(), true); err != nil || len(got) != 0 {
+		t.Errorf("open requests = %+v, %v, want none", got, err)
+	}
+	// A wildcard still gets the plain answer for patterns, not "unknown tool".
+	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_*", "minutes": 5}, CodeInvalidArguments)
+}
+
+// A hidden tool never wakes its server, and the filter applies to the next
+// request after a reload of the lists.
+func TestBotToolFilterBeforeWakeAndOnReload(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"], "tools": {"local": {"allowTools": ["echo"]}}}}`))
+	e.fails(ToolCallTool, map[string]any{"server": "local", "tool": "env"}, CodeUnknownTool)
+	if info, _ := e.sv.Info("local"); info.Status != supervisor.StatusSleeping {
+		t.Errorf("a call to a hidden tool started local: status %q", info.Status)
+	}
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"], "tools": {"local": {"allowTools": ["echo", "env"]}}}}`))
+	if res := e.call(ToolCallTool, map[string]any{"server": "local", "tool": "env"}); res.IsError {
+		t.Errorf("env after the reload: %s", text(res))
+	}
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"]}}`))
+	if got := toolNames(t, e, "local"); !slices.Contains(got, "slow") {
+		t.Errorf("without tools the bot sees %v, want every tool", got)
+	}
+	// A broken tools entry closes every server of the bot.
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"], "tools": {"local": {"allowTool": ["echo"]}}}}`))
+	e.fails(ToolListTools, map[string]any{"server": "local"}, CodeUnknownServer)
+}
+
+// request_unlock for a tool that the server's own filter hides answers like
+// call_tool does: the tool does not exist for the bot, and nothing is created.
+func TestRequestUnlockForAToolTheServerHides(t *testing.T) {
+	cmd, args := fakemcp.StdioCommand()
+	e := newEnv(t, map[string]any{
+		"vault": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "denyTools": []string{"send_mail"}, "unlock": map[string]any{"tools": []string{"send_*"}}},
+	})
+	e.fails(ToolRequestUnlock, map[string]any{"server": "vault", "tool": "send_mail", "minutes": 5}, CodeUnknownTool)
+	if got, err := e.store.ListRequests(t.Context(), true); err != nil || len(got) != 0 {
+		t.Errorf("open requests = %+v, %v, want none", got, err)
+	}
+}

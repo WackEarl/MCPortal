@@ -33,3 +33,43 @@ func TestNilFilterAllowsAll(t *testing.T) {
 		t.Error("(*Filter)(nil).Allowed(\"anything\") = false, want true")
 	}
 }
+
+func TestAnd(t *testing.T) {
+	server := New(nil, []string{"get_secret"})
+	bot := New([]string{"get_*", "echo"}, []string{"get_other"})
+	both := server.And(bot)
+	for tool, want := range map[string]bool{
+		"echo":       true,  // both allow it
+		"get_item":   true,  // both allow it
+		"get_secret": false, // the server denies it, the bot's allow list does not bring it back
+		"get_other":  false, // the bot denies it
+		"delete":     false, // not in the bot's allow list
+	} {
+		if got := both.Allowed(tool); got != want {
+			t.Errorf("server.And(bot).Allowed(%q) = %v, want %v", tool, got, want)
+		}
+	}
+	// Neither filter changes, and And is the same from both sides.
+	if !server.Allowed("delete") || !bot.Allowed("echo") || server.Allowed("get_secret") {
+		t.Error("And changed one of its filters")
+	}
+	if got := bot.And(server); got.Allowed("get_secret") || !got.Allowed("echo") {
+		t.Error("bot.And(server) differs from server.And(bot)")
+	}
+	// A chain keeps every filter.
+	third := New(nil, []string{"echo"})
+	if chain := server.And(bot).And(third); chain.Allowed("echo") || !chain.Allowed("get_item") {
+		t.Error("a third filter is not applied")
+	}
+	// nil is "allow everything".
+	var none *Filter
+	if got := none.And(bot); got != bot {
+		t.Error("nil.And(f) is not f")
+	}
+	if got := bot.And(nil); got != bot {
+		t.Error("f.And(nil) is not f")
+	}
+	if !none.And(nil).Allowed("x") {
+		t.Error("nil.And(nil) does not allow everything")
+	}
+}

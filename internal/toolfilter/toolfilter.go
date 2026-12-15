@@ -9,12 +9,28 @@ import "strings"
 type Filter struct {
 	allow []string
 	deny  []string
+	// and is a second filter that must allow the tool too (see And).
+	and *Filter
 }
 
 // New returns a filter. An empty allow list allows all tools; deny wins
 // over allow.
 func New(allow, deny []string) *Filter {
 	return &Filter{allow: allow, deny: deny}
+}
+
+// And returns a filter that lets a tool through only if both f and g do. Either
+// may be nil (allow everything); f and g are not changed.
+func (f *Filter) And(g *Filter) *Filter {
+	switch {
+	case g == nil:
+		return f
+	case f == nil:
+		return g
+	}
+	c := *f
+	c.and = c.and.And(g)
+	return &c
 }
 
 // Allowed reports whether tool is visible.
@@ -25,7 +41,10 @@ func (f *Filter) Allowed(tool string) bool {
 	if len(f.allow) > 0 && !MatchAny(f.allow, tool) {
 		return false
 	}
-	return !MatchAny(f.deny, tool)
+	if MatchAny(f.deny, tool) {
+		return false
+	}
+	return f.and.Allowed(tool)
 }
 
 // MatchAny reports whether tool matches one of the patterns.

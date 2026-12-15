@@ -13,7 +13,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 )
 
@@ -287,7 +286,7 @@ func TestUnknownToolLogEntryIsShort(t *testing.T) {
 	var buf bytes.Buffer
 	h := New(nil, Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))})
 	typed := strings.Repeat("\x00", 1<<20)
-	te := unknownTool("local", typed, &config.Server{}, toolsNamed("echo"))
+	te := unknownTool("local", typed, nil, toolsNamed("echo"))
 	if _, err := h.fail(t.Context(), ToolGetToolSchema, "local", te); err != nil {
 		t.Fatal(err)
 	}

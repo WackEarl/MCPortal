@@ -84,7 +84,7 @@ func TestAccessBrokenEntriesFailClosed(t *testing.T) {
 		"empty name":         {`{"servers": [""]}`, `empty name`},
 		"entry not object":   {`["a"]`, `must be an object`},
 		"entry null":         {`null`, `must be an object`},
-		"extra field":        {`{"servers": ["a"], "tools": ["x"]}`, `unknown field "tools"`},
+		"extra field":        {`{"servers": ["a"], "toolz": ["x"]}`, `unknown field "toolz"`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -151,5 +151,109 @@ func TestAccessDoesNotNeedServedServers(t *testing.T) {
 	}
 	if slices.ContainsFunc(cfg.Warnings, func(w string) bool { return strings.HasPrefix(w, "bots.") }) {
 		t.Errorf("warnings = %v", cfg.Warnings)
+	}
+}
+
+func TestAccessToolFilters(t *testing.T) {
+	cfg, err := parseBots(t, `{"alpha": {"servers": ["a", "b"], "tools": {
+		"a": {"allowTools": ["read_*", "echo"], "denyTools": ["read_secret"]},
+		"b": {"denyTools": ["*"]}}}, "beta": {"servers": ["a"]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range cfg.Warnings {
+		t.Errorf("warning %q", w)
+	}
+	acc := cfg.Access
+	for _, tt := range []struct {
+		bot, server, tool string
+		want              bool
+	}{
+		{"alpha", "a", "read_x", true},
+		{"alpha", "a", "echo", true},
+		{"alpha", "a", "read_secret", false}, // deny wins
+		{"alpha", "a", "write", false},
+		{"alpha", "b", "anything", false},
+		{"beta", "a", "write", true},     // an entry without tools filters nothing
+		{"gamma", "a", "write", true},    // no entry at all
+		{"alpha", "c", "anything", true}, // no filter for c (the server is not on alpha's list anyway)
+	} {
+		if got := acc.Tools(tt.bot, tt.server).Allowed(tt.tool); got != tt.want {
+			t.Errorf("Tools(%s, %s).Allowed(%q) = %v, want %v", tt.bot, tt.server, tt.tool, got, tt.want)
+		}
+	}
+	var nilAccess *Access
+	if !nilAccess.Tools("alpha", "a").Allowed("x") {
+		t.Error("a nil Access must not filter")
+	}
+}
+
+// A mistake in "tools" puts the bot out of service (no servers), never widens
+// what it sees; the warning names the problem, not a value.
+func TestAccessToolFiltersFailClosed(t *testing.T) {
+	for name, tc := range map[string]struct{ tools, want string }{
+		"not an object":          {`["a"]`, `"tools" must be an object of server names`},
+		"null":                   {`null`, `"tools" must be an object of server names`},
+		"entry is a list":        {`{"a": ["x"]}`, `each entry of "tools" must be an object`},
+		"entry is null":          {`{"a": null}`, `each entry of "tools" must be an object`},
+		"empty entry":            {`{"a": {}}`, `has no rule`},
+		"unknown field":          {`{"a": {"allowtools": ["x"]}}`, `unknown field`},
+		"allow not a list":       {`{"a": {"allowTools": "x"}}`, `"allowTools" in "tools" must be a non-empty list`},
+		"allow empty list":       {`{"a": {"allowTools": []}}`, `"allowTools" in "tools" must be a non-empty list`},
+		"deny empty list":        {`{"a": {"denyTools": []}}`, `"denyTools" in "tools" must be a non-empty list`},
+		"allow null":             {`{"a": {"allowTools": null}}`, `"allowTools" in "tools" must be a non-empty list`},
+		"pattern with star mid":  {`{"a": {"allowTools": ["a*b"]}}`, `neither a tool name nor`},
+		"pattern with star lead": {`{"a": {"allowTools": ["*read"]}}`, `neither a tool name nor`},
+		"pattern with two stars": {`{"a": {"denyTools": ["a**"]}}`, `neither a tool name nor`},
+		"empty pattern":          {`{"a": {"allowTools": [""]}}`, `neither a tool name nor`},
+		"pattern with space":     {`{"a": {"allowTools": ["read x"]}}`, `neither a tool name nor`},
+		"pattern with newline":   {`{"a": {"allowTools": ["read\nx"]}}`, `neither a tool name nor`},
+		"pattern not a string":   {`{"a": {"allowTools": [5]}}`, `"allowTools" in "tools" must be a non-empty list`},
+		"too long pattern":       {`{"a": {"allowTools": ["` + strings.Repeat("a", 129) + `"]}}`, `neither a tool name nor`},
+		"empty server name":      {`{"": {"allowTools": ["x"]}}`, `empty server name`},
+		"one good one bad":       {`{"a": {"allowTools": ["x"]}, "b": {"allowTools": []}}`, `must be a non-empty list`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := parseBots(t, `{"alpha": {"servers": ["a", "b"], "tools": `+tc.tools+`}}`)
+			if err != nil {
+				t.Fatalf("Parse() error = %v; a broken entry must not break the file", err)
+			}
+			for _, server := range []string{"a", "b", "c", "other"} {
+				if cfg.Access.Allows("alpha", server) {
+					t.Errorf("Allows(alpha, %q) = true for a broken entry", server)
+				}
+			}
+			e, _ := cfg.Access.Entry("alpha")
+			if !strings.Contains(e.Error, tc.want) {
+				t.Errorf("Error = %q, want it to contain %q", e.Error, tc.want)
+			}
+			if !slices.ContainsFunc(cfg.Warnings, func(w string) bool { return strings.HasPrefix(w, "bots.alpha: ") && strings.Contains(w, "no servers") }) {
+				t.Errorf("warnings = %v, want one for bots.alpha", cfg.Warnings)
+			}
+			for _, w := range cfg.Warnings {
+				if strings.Contains(w, "read x") || strings.Contains(w, "read_secret") {
+					t.Errorf("warning %q repeats a value", w)
+				}
+			}
+		})
+	}
+}
+
+// A filter for a server that does not exist, or that is not on the bot's
+// list, warns; it never opens anything.
+func TestAccessToolFilterWarnings(t *testing.T) {
+	cfg, err := parseBots(t, `{"alpha": {"servers": ["a"], "tools": {"a": {"allowTools": ["x"]}, "b": {"allowTools": ["x"]}, "nope": {"allowTools": ["x"]}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`bots.alpha.tools: server "b" is not in "servers", so the bot cannot use it`,
+		`bots.alpha.tools: server "nope" does not exist`,
+	}
+	if diff := cmp.Diff(want, cfg.Warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+	if cfg.Access.Allows("alpha", "b") || !cfg.Access.Allows("alpha", "a") {
+		t.Error("the filters changed the server list")
 	}
 }

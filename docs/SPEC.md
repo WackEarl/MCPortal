@@ -345,8 +345,21 @@ By default every bot reaches every server. The optional top-level object `bots` 
 - A bot **with** an entry reaches exactly the listed servers and nothing else: unknown names, servers added to `mcpServers` later and servers with a config error are closed to it until they are listed (deny by default). An empty list closes everything.
 - `list_servers` omits the other servers. `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock` and `lock_server` for a server off the list answer exactly like for a server that does not exist (`unknown_server`, same text), so the list cannot be used to find out which servers exist. The check runs **before** anything else: a denied request never wakes a server, never opens an unlock request and is only logged (`server is not on the bot's list`, with bot and server).
 - The lists are not a replacement for `unlock`: a listed server keeps its locked tools and filters.
+- **Tool filters per bot.** An entry can also narrow the tools of a listed server with `tools`:
 
-**Strictness (fail closed):** a problem inside one entry (unknown field such as the typo `server`, missing or malformed `servers`, an empty name) puts **that bot** out of service: it gets no servers, and the config gets a warning `bots.<bot>: …; the bot gets no servers`. A `bots` value that is not an object, or a bot name that is not a valid bot name (`a-z`, `0-9`, `_`, `-`, at most 64 characters, so `Alpha` is rejected), makes the whole config invalid: at start MCPortal does not run, on reload the previous config stays active. A listed server that does not exist is a warning (it may be added later; it stays on the list). `mcportal serve` additionally logs a warning for every bot in `bots` that has no active token (usually a typo in the name).
+  ```json
+  "researcher": {
+    "servers": ["fetch", "mail"],
+    "tools": {
+      "mail":  { "allowTools": ["list_*", "read_*"] },
+      "fetch": { "denyTools": ["fetch_raw"] }
+    }
+  }
+  ```
+
+  Per server `allowTools` and/or `denyTools` (same patterns as 3: an exact name or `prefix*`; at least one of them, each a non-empty list; deny wins). A tool is visible to the bot only if the server's own `allowTools`/`denyTools` **and** this filter allow it: the filter can only narrow, never bring back what the server hides. A server without an entry has no extra filter; a bot without `tools` sees what the server shows. A hidden tool does not exist for the bot: it is not in `list_tools` or the `toolCount` of `list_servers`, `get_tool_schema` and `call_tool` answer `unknown_tool` before anything is woken, checked or sent (order: bot's server list → server and bot filter → schema check → unlock gate), `request_unlock` for it answers `unknown_tool` too and creates no request, and the "did you mean" suggestions come only from visible tools. `lockedTools` in `list_servers` names only the unlock patterns that match a visible tool (none while the tools are not known). The operator's pages still show every tool. `tools` follows the file's hot reload like the lists.
+
+**Strictness (fail closed):** a problem inside one entry (unknown field such as the typo `server`, missing or malformed `servers`, an empty name, or a mistake in `tools`: an unknown field, a pattern that is neither a name nor `prefix*`, an empty list, an entry without a rule) puts **that bot** out of service: it gets no servers, and the config gets a warning `bots.<bot>: …; the bot gets no servers`. A `bots` value that is not an object, or a bot name that is not a valid bot name (`a-z`, `0-9`, `_`, `-`, at most 64 characters, so `Alpha` is rejected), makes the whole config invalid: at start MCPortal does not run, on reload the previous config stays active. A listed server that does not exist is a warning (it may be added later; it stays on the list). A `tools` entry for a server that does not exist or that is not in `servers` is a warning and has no effect. `mcportal serve` additionally logs a warning for every bot in `bots` that has no active token (usually a typo in the name).
 
 **Hot reload:** the lists are part of `mcp.json` and follow the file's reload; they take effect for the next request, also on sessions that are already open, and before the servers of the new config are started or stopped.
 
