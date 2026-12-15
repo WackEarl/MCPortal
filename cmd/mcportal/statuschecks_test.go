@@ -331,18 +331,39 @@ func TestApprokLightForAClosedPort(t *testing.T) {
 // A red approk light is logged once, with the reason, not on every refresh.
 func TestApprokLightLogsWhenItTurnsRed(t *testing.T) {
 	var buf syncBuffer
+	// The refresh runs in the background and reads the clock while the test
+	// moves it, so the clock has a lock.
+	var mu sync.Mutex
 	now := time.Now()
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
 	src := baseSources(&now)
+	src.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
 	src.Log = slog.New(slog.NewTextHandler(&buf, nil))
 	f := &fakeApprok{err: fmt.Errorf("%w: boom at https://approk.internal", approk.ErrUnavailable)}
 	src.Approk = f
 	checks := statusChecks(src)
 	approkLight(t, checks)
-	now = now.Add(approkCheckTTL + time.Second)
+	// Two more refreshes of the same red light: a refresh starts only after
+	// the one before it has finished, so the second has logged (or not) by the
+	// time the third has started.
+	advance(approkCheckTTL + time.Second)
 	checks(t.Context())
 	waitCalls(t, f, 2)
-	now = now.Add(approkCheckTTL + time.Second)
-	approkLight(t, checks)
+	advance(approkCheckTTL + time.Second)
+	for deadline := time.Now().Add(5 * time.Second); f.count() < 3; time.Sleep(5 * time.Millisecond) {
+		checks(t.Context()) // starts a refresh once the one before has finished
+		if time.Now().After(deadline) {
+			t.Fatalf("approk was read %d times, want 3", f.count())
+		}
+	}
 	log := buf.String()
 	if n := strings.Count(log, "the approk light is red"); n != 1 {
 		t.Errorf("logged %d times, want once:\n%s", n, log)
