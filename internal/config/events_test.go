@@ -221,3 +221,142 @@ func TestEventFilterUnknownServerWarns(t *testing.T) {
 		t.Errorf("warnings = %q, want one about the unknown server mial", cfg.Warnings)
 	}
 }
+
+func TestEventHeaders(t *testing.T) {
+	const entry = `"url": "https://hooks.example.com/bot", "secret": "` + eventSecret + `"`
+	cfg, err := parseEventsCfg(t, `{"bot": {`+entry+`, "headers": {"authorization": "Bearer ${HOOK_KEY}", "X-Api-Version": "2", "x-tab": "a\tb"}}}`,
+		map[string]string{"HOOK_KEY": "k3y-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Events) != 1 {
+		t.Fatalf("receivers = %+v, warnings = %q, want one receiver", cfg.Events, cfg.Warnings)
+	}
+	want := map[string]string{"Authorization": "Bearer k3y-value", "X-Api-Version": "2", "X-Tab": "a\tb"}
+	if diff := cmp.Diff(want, cfg.Events[0].Headers); diff != "" {
+		t.Errorf("Headers (-want +got):\n%s", diff)
+	}
+	for _, w := range cfg.Warnings {
+		if strings.Contains(w, "events") {
+			t.Errorf("unexpected warning %q", w)
+		}
+	}
+
+	// Without the field there are no extra headers.
+	cfg, err = parseEventsCfg(t, `{"bot": {`+entry+`}}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Events) != 1 || cfg.Events[0].Headers != nil {
+		t.Errorf("receivers = %+v, want one without headers", cfg.Events)
+	}
+}
+
+// A receiver with a bad "headers" is off; the warning names the problem (and
+// a valid header name) but never a value, a variable's content or the URL.
+func TestEventHeadersInvalidReceiverIsOff(t *testing.T) {
+	const entry = `"url": "https://hooks.example.com/bad", "secret": "` + eventSecret + `"`
+	const ok = `"ok": {"url": "https://hooks.example.com/ok", "secret": "` + eventSecret + `"}`
+	many := make([]string, 0, MaxEventHeaders+1)
+	for i := range MaxEventHeaders + 1 {
+		many = append(many, `"X-H`+string(rune('a'+i))+`": "v"`)
+	}
+	for name, tc := range map[string]struct{ headers, warn string }{
+		"not an object":         {`["a"]`, "non-empty object"},
+		"string":                {`"Authorization: Bearer x"`, "non-empty object"},
+		"null":                  {`null`, "non-empty object"},
+		"empty":                 {`{}`, "non-empty object"},
+		"too many":              {`{` + strings.Join(many, ",") + `}`, "more than"},
+		"value not a string":    {`{"Authorization": 5}`, `"Authorization" must have a non-empty string value`},
+		"value null":            {`{"Authorization": null}`, `"Authorization" must have a non-empty string value`},
+		"value empty":           {`{"Authorization": ""}`, `"Authorization" must have a non-empty string value`},
+		"variable empty":        {`{"Authorization": "${EMPTYVAR}"}`, `"Authorization" is empty`},
+		"variable unset":        {`{"Authorization": "Bearer ${NOPE}"}`, "NOPE"},
+		"bad expression":        {`{"Authorization": "Bearer ${"}`, "invalid ${...} expression"},
+		"line break":            {`{"Authorization": "Bearer ${CRLFVAR}"}`, "control character"},
+		"newline literal":       {`{"Authorization": "Bearer a\nX-Evil: 1"}`, "control character"},
+		"carriage return":       {`{"Authorization": "Bearer a\rb"}`, "control character"},
+		"nul":                   {`{"Authorization": "Bearer a\u0000b"}`, "control character"},
+		"delete":                {`{"Authorization": "Bearer a\u007fb"}`, "control character"},
+		"trailing space":        {`{"Authorization": "Bearer abc "}`, "start or end with a space"},
+		"leading space":         {`{"Authorization": " Bearer abc"}`, "start or end with a space"},
+		"value too long":        {`{"Authorization": "` + strings.Repeat("a", MaxEventHeaderValue+1) + `"}`, "longer than"},
+		"name with colon":       {`{"Authorization:": "x"}`, "invalid header name"},
+		"name with space":       {`{"X Key": "x"}`, "invalid header name"},
+		"name with line break":  {`{"X-A\r\nX-B": "x"}`, "invalid header name"},
+		"name with non-ASCII":   {`{"X-Schlüssel": "x"}`, "invalid header name"},
+		"name empty":            {`{"": "x"}`, "invalid header name"},
+		"name too long":         {`{"` + strings.Repeat("a", MaxEventHeaderName+1) + `": "x"}`, "invalid header name"},
+		"signature":             {`{"X-Mcportal-Signature": "x"}`, `"X-Mcportal-Signature" is set by MCPortal`},
+		"signature lower case":  {`{"x-mcportal-signature": "x"}`, `"X-Mcportal-Signature" is set by MCPortal`},
+		"event":                 {`{"X-Mcportal-Event": "x"}`, `"X-Mcportal-Event" is set by MCPortal`},
+		"delivery":              {`{"X-MCPORTAL-DELIVERY": "x"}`, `"X-Mcportal-Delivery" is set by MCPortal`},
+		"other mcportal header": {`{"X-Mcportal-Anything": "x"}`, `"X-Mcportal-Anything" is set by MCPortal`},
+		"content type":          {`{"content-type": "text/plain"}`, `"Content-Type" is set by MCPortal`},
+		"host":                  {`{"Host": "evil.example"}`, `"Host" is set by MCPortal`},
+		"content length":        {`{"Content-Length": "1"}`, `"Content-Length" is set by MCPortal`},
+		"user agent":            {`{"User-Agent": "x"}`, `"User-Agent" is set by MCPortal`},
+		"transfer encoding":     {`{"Transfer-Encoding": "chunked"}`, `"Transfer-Encoding" is set by MCPortal`},
+		"connection":            {`{"Connection": "close"}`, `"Connection" is set by MCPortal`},
+		"te":                    {`{"TE": "trailers"}`, `"Te" is set by MCPortal`},
+		"duplicate by case":     {`{"Authorization": "Bearer a", "authorization": "Bearer b"}`, `"Authorization" is listed twice`},
+		"duplicate exact":       {`{"Authorization": "Bearer a", "Authorization": "Bearer b"}`, "lists a header name twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vars := map[string]string{"EMPTYVAR": "", "CRLFVAR": "abc\r\nX-Evil: 1"}
+			cfg, err := parseEventsCfg(t, `{`+ok+`, "bad": {`+entry+`, "headers": `+tc.headers+`}}`, vars)
+			if err != nil {
+				t.Fatalf("Parse() error = %v; one bad receiver must not break the file", err)
+			}
+			if len(cfg.Events) != 1 || cfg.Events[0].Name != "ok" {
+				t.Errorf("receivers = %+v, want only \"ok\"", cfg.Events)
+			}
+			var found bool
+			for _, w := range cfg.Warnings {
+				if strings.Contains(w, "events.bad") && strings.Contains(w, tc.warn) {
+					found = true
+				}
+				for _, leak := range []string{eventSecret, "hooks.example.com", "Bearer", "evil.example", "X-Evil", "abc", "Schlüssel", strings.Repeat("a", 30)} {
+					if strings.Contains(w, leak) {
+						t.Errorf("warning %q contains %q", w, leak)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("warnings = %q, want one about events.bad with %q", cfg.Warnings, tc.warn)
+			}
+		})
+	}
+}
+
+// The limits are inclusive: exactly 8 headers, a name of exactly 64 characters
+// and a value of exactly 4096 bytes are accepted.
+func TestEventHeadersAtTheLimits(t *testing.T) {
+	const entry = `"url": "https://hooks.example.com/bot", "secret": "` + eventSecret + `"`
+	name := strings.Repeat("N", MaxEventHeaderName)
+	value := strings.Repeat("v", MaxEventHeaderValue)
+	var eight []string
+	for i := range MaxEventHeaders {
+		eight = append(eight, `"X-H`+string(rune('a'+i))+`": "v"`)
+	}
+	tests := []struct {
+		name, headers string
+		want          int
+	}{
+		{"eight headers", `{` + strings.Join(eight, ",") + `}`, MaxEventHeaders},
+		{"name of 64 characters", `{"` + name + `": "x"}`, 1},
+		{"value of 4096 bytes", `{"X-Big": "` + value + `"}`, 1},
+		{"value of 4096 bytes after expansion", `{"X-Big": "${BIGVAR}"}`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parseEventsCfg(t, `{"bot": {`+entry+`, "headers": `+tt.headers+`}}`, map[string]string{"BIGVAR": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Events) != 1 || len(cfg.Events[0].Headers) != tt.want {
+				t.Fatalf("receivers = %+v, warnings = %q, want one with %d headers", cfg.Events, cfg.Warnings, tt.want)
+			}
+		})
+	}
+}

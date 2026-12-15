@@ -271,6 +271,7 @@ MCPortal can tell other systems what happens: a server went down or is back, an 
 - The secret has at least 16 characters (`openssl rand -hex 32`); keep it in the environment and use `${EVENTS_SECRET}`. `https` is required except for `localhost` and loopback addresses.
 - Every request is signed: `X-Mcportal-Signature: t=<unix>,v1=<hex>` where `v1` is the hex HMAC-SHA256 of `t + "." + body` with the secret; `t` is the Unix time of the attempt in seconds. Check it in constant time and refuse a timestamp older than 5 minutes. `X-Mcportal-Delivery` stays the same across retries; use it to drop duplicates.
 - A failed delivery is retried with growing waits (1 s, 2 s, 4 s, up to 30 s) as often as `retries` says. A slow or unreachable receiver never slows MCPortal down: each receiver has its own queue of 256 events, and when it is full the newer events for that receiver are dropped, counted and logged. Queued events are not kept over a restart.
+- `headers` adds fixed request headers to every delivery of a receiver, for endpoints that want `Authorization: Bearer <key>` and do not check the signature (see [Endpoints that want a bearer token](#endpoints-that-want-a-bearer-token)).
 - `bots` and `servers` narrow a receiver down to the events about those bots and servers (exact names, empty or absent means all). An event without that field does not match: `bots` never matches `server_down` and `server_up`, while `servers` matches those as well. A receiver with a problem in them (empty or duplicated name, `bots` together with server events only) is off with a warning; the other receivers keep working. See [Wake a bot when its unlock is approved](#wake-a-bot-when-its-unlock-is-approved).
 - With metrics on, `mcportal_event_deliveries_total{receiver,outcome}` counts `delivered`, `failed` and `dropped`.
 - Only the running server sends events. `mcportal unlock`, `lock` and `token revoke` run in their own process and change the database without an event; the page, approk and the expiry sweep are covered.
@@ -299,6 +300,30 @@ A bot that asked for an unlock has to learn that the operator approved it, wheth
 - The endpoint has to accept the Stripe-style signature, which is what `X-Mcportal-Signature` is: `t=<unix>,v1=<hex>` with `v1 = HMAC-SHA256(secret, t + "." + body)`. Use the signing secret the endpoint shows as `secret`; the URL may be a secret too, so keep both in the environment.
 - The body is `{"id":"evt_…","type":"unlock_granted","created_at":"…","data":{"bot":"alpha","server":"mail","kind":"window","tool":"send_mail","via":"approk","expires_at":"…"}}`. The bot reads `data.server` and `data.tool` to know what it may use now.
 - Delivery is at least once and a restart loses what is queued, so the bot should also look at its unlock when it wakes up for another reason.
+
+### Endpoints that want a bearer token
+
+Some webhook endpoints (the trigger of a routine or automation of a bot platform, for example) accept only `Authorization: Bearer <key>` and do not know `X-Mcportal-Signature`. Give the receiver fixed `headers`; `X-Mcportal-Signature` is sent as well and the endpoint can ignore it:
+
+```json
+{
+  "events": {
+    "wake-homey": {
+      "url": "${HOMEY_WEBHOOK_URL}",
+      "secret": "${HOMEY_EVENTS_SECRET}",
+      "events": ["unlock_granted"],
+      "bots": ["homey"],
+      "headers": {"Authorization": "Bearer ${HOMEY_WEBHOOK_KEY}"}
+    }
+  }
+}
+```
+
+- **The value of a header is a secret.** Put the key in the environment (`${HOMEY_WEBHOOK_KEY}`), not into `mcp.json`, and keep `mcp.json` readable only by the user MCPortal runs as. MCPortal never writes a header value to a log line, a warning, a metric, the status page or the audit log. The `secret` is still required (it signs `X-Mcportal-Signature`); a receiver that does not verify the signature just gets a secret nobody checks.
+- At most 8 headers per receiver. A value may use `${VAR}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
+- The names MCPortal sets itself cannot be overridden: every `X-Mcportal-*`, `Content-Type`, `Content-Length`, `Host`, `User-Agent`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` and `Expect`. Names are not case-sensitive, so `authorization` and `Authorization` are the same header and may not both be listed.
+- A bad entry switches only that receiver off, with a warning that names the problem and the header name, never the value. A reload that changes a header replaces the receiver (what is queued for the old one is dropped and counted).
+- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
 
 ## Upgrade and backup
 

@@ -293,3 +293,58 @@ func TestBotFilteredUnlockEvents(t *testing.T) {
 	}
 	alphaSink.none(t)
 }
+
+// A receiver with fixed headers (a webhook that wants "Authorization: Bearer
+// <key>") gets them from the config file, with ${VAR} expanded, together with
+// the signature.
+func TestEventReceiverFixedHeadersThroughConfig(t *testing.T) {
+	type seen struct{ auth, custom, sig string }
+	got := make(chan seen, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !approk.Verify(eventsSecret, r.Header.Get(events.HeaderSignature), body, time.Now()) {
+			t.Errorf("delivery has an invalid signature %q", r.Header.Get(events.HeaderSignature))
+		}
+		got <- seen{r.Header.Get("Authorization"), r.Header.Get("X-Api-Version"), r.Header.Get(events.HeaderSignature)}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+
+	js, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{"srv": map[string]any{"command": "x"}},
+		"events": map[string]any{"homey": map[string]any{
+			"url": srv.URL, "secret": eventsSecret, "events": []string{"unlock_granted"}, "bots": []string{"homey"}, "retries": 0,
+			"headers": map[string]string{"Authorization": "Bearer ${HOMEY_WEBHOOK_KEY}", "X-Api-Version": "2"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(js, func(k string) (string, bool) { return "key-from-env", k == "HOMEY_WEBHOOK_KEY" })
+	if err != nil || len(cfg.Events) != 1 {
+		t.Fatalf("Parse() = %d receivers, %v (warnings %q), want 1", len(cfg.Events), err, cfg.Warnings)
+	}
+
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir(), clock.NewFake(time.Unix(1_700_000_000, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	pe := newPortalEvents(ctx, nil, "test")
+	t.Cleanup(func() { pe.close(ctx) })
+	pe.setReceivers(cfg.Events)
+	db.SetGrantObserver(pe.onGrant)
+
+	if _, err := db.GrantWindow(ctx, "g1", "homey", "srv", "send", 10*time.Minute, "approk", "op"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-got:
+		if s.auth != "Bearer key-from-env" || s.custom != "2" || s.sig == "" {
+			t.Errorf("headers = %+v, want the fixed headers and the signature", s)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no delivery within 10 s")
+	}
+}
