@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
+	"github.com/WackEarl/mcportal/internal/toolfilter"
 	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
@@ -279,6 +281,20 @@ func (h *Hub) allowed(ctx context.Context, server string) bool {
 	return h.access.Load().Allows(bot, server)
 }
 
+// toolFilter is the filter of the tools of server for the calling bot: what the
+// server's own allowTools/denyTools let through and, for a bot with "tools" in
+// its entry of "bots", what that lets through as well. Every place that shows
+// or accepts a tool name uses it, so a tool that is hidden from the bot does not
+// exist for it anywhere: not in a list, a count, a suggestion, a schema, an
+// unlock request or a call.
+func (h *Hub) toolFilter(ctx context.Context, cfg *config.Server, server string) *toolfilter.Filter {
+	f := cfg.Filter()
+	if bot, ok := auth.Bot(ctx); ok {
+		f = f.And(h.access.Load().Tools(bot, server))
+	}
+	return f
+}
+
 // serverInfo looks a server up and rejects servers with a config error and
 // servers the bot may not use. A server that is not on the bot's list is
 // reported exactly like one that does not exist, so that the list cannot be
@@ -337,18 +353,25 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 		if cfg.Error != "" {
 			e.Error = cfg.Error
 		} else if info.ToolsKnown {
-			n := len(visibleTools(cfg, info.Tools))
+			n := len(visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools))
 			e.ToolCount = &n
 		}
 		if cfg.Unlock != nil {
 			e.Locked = true
-			e.LockedTools = cfg.Unlock.Tools
+			e.LockedTools = h.visibleLockedTools(ctx, cfg, info)
 			if h.opts.Unlocker != nil && bot != "" {
 				windows, err := h.opts.Unlocker.Windows(ctx, bot, info.Name)
 				if err != nil {
 					h.log.Error("reading grants failed", "server", info.Name, "error", err.Error())
 				}
+				f := h.toolFilter(ctx, cfg, info.Name)
 				for _, w := range windows {
+					// A window for a tool that is hidden from the bot (a filter
+					// added by a reload) is not shown: the tool does not exist
+					// for it.
+					if !f.Allowed(w.Tool) {
+						continue
+					}
 					e.UnlockedTools = append(e.UnlockedTools, unlockedTool{Tool: w.Tool, UnlockedUntil: w.Until.UTC()})
 				}
 			}
@@ -358,8 +381,31 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 	return result(map[string]any{"servers": servers})
 }
 
-func visibleTools(cfg *config.Server, tools []*mcp.Tool) []*mcp.Tool {
-	f := cfg.Filter()
+// visibleLockedTools are the unlock patterns of the server as the calling bot
+// may read them. Where tools are hidden from the bot (by the server's own
+// allowTools/denyTools or by the bot's own filter) they are cut down to the
+// patterns that match a tool the bot can see, because a pattern (or an exact
+// name) of a hidden tool would tell it that the tool exists. If the tools are
+// not known yet, none is named.
+func (h *Hub) visibleLockedTools(ctx context.Context, cfg *config.Server, info supervisor.Info) []string {
+	bot, _ := auth.Bot(ctx)
+	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && h.access.Load().Tools(bot, info.Name) == nil {
+		return cfg.Unlock.Tools // nothing is hidden on this server for this bot
+	}
+	if !info.ToolsKnown {
+		return nil
+	}
+	visible := visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools)
+	var out []string
+	for _, p := range cfg.Unlock.Tools {
+		if slices.ContainsFunc(visible, func(t *mcp.Tool) bool { return toolfilter.Match(p, t.Name) }) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func visibleTools(f *toolfilter.Filter, tools []*mcp.Tool) []*mcp.Tool {
 	out := make([]*mcp.Tool, 0, len(tools))
 	for _, t := range tools {
 		if f.Allowed(t.Name) {
@@ -421,7 +467,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		}
 	}
 	entries := []toolEntry{}
-	for _, t := range visibleTools(info.Config, tools) {
+	for _, t := range visibleTools(h.toolFilter(ctx, info.Config, a.Server), tools) {
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
 			HasOutputSchema: t.OutputSchema != nil, Locked: info.Config.Locked(t.Name),
@@ -435,8 +481,9 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 	if err != nil {
 		return info, nil, err
 	}
-	if !info.Config.Filter().Allowed(tool) {
-		return info, nil, unknownTool(server, tool, info.Config, info.Tools)
+	f := h.toolFilter(ctx, info.Config, server)
+	if !f.Allowed(tool) {
+		return info, nil, unknownTool(server, tool, f, info.Tools)
 	}
 	tools, err := h.b.Tools(ctx, server)
 	if err != nil {
@@ -447,7 +494,7 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 			return info, t, nil
 		}
 	}
-	return info, nil, unknownTool(server, tool, info.Config, tools)
+	return info, nil, unknownTool(server, tool, f, tools)
 }
 
 // unknownTool is the error for a tool the bot cannot call. tools are the
@@ -458,11 +505,11 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 // name has (validToolName: 128): the message shows only its first maxTypedLen
 // bytes, as it is quoted (up to four times the size for control bytes), sent
 // twice (text and structured content) and logged.
-func unknownTool(server, tool string, cfg *config.Server, tools []*mcp.Tool) *toolError {
+func unknownTool(server, tool string, f *toolfilter.Filter, tools []*mcp.Tool) *toolError {
 	shown := shorten(tool, maxTypedLen)
 	msg := fmt.Sprintf("server %q has no tool %q; call list_tools for its tools", server, shown)
 	if len(tools) > 0 {
-		if s := suggestTools(tool, visibleTools(cfg, tools)); len(s) > 0 {
+		if s := suggestTools(tool, visibleTools(f, tools)); len(s) > 0 {
 			msg = fmt.Sprintf("server %q has no tool %q; did you mean %s? Call list_tools for its tools", server, shown, strings.Join(quoteAll(s), ", "))
 		}
 	}
@@ -544,7 +591,7 @@ func (h *Hub) callEvent(ctx context.Context, req *mcp.CallToolRequest, res *mcp.
 		ev.Outcome = OutcomeDenied
 		return ev
 	}
-	if hasTool(info.Tools, a.Tool) && info.Config.Filter().Allowed(a.Tool) {
+	if hasTool(info.Tools, a.Tool) && h.toolFilter(ctx, info.Config, a.Server).Allowed(a.Tool) {
 		ev.Tool = a.Tool
 	}
 	return ev
@@ -560,11 +607,12 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 		return h.fail(ctx, ToolCallTool, a.Server, err)
 	}
 	// Filter before any wake: filtered tools do not exist for bots.
-	if !info.Config.Filter().Allowed(a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool, info.Config, info.Tools)), nil
+	f := h.toolFilter(ctx, info.Config, a.Server)
+	if !f.Allowed(a.Tool) {
+		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
 	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool, info.Config, info.Tools)), nil
+		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
 	// What the operator sees, what is hashed and what the server receives
 	// are the same bytes: the canonical form. Arguments that parsers read
@@ -696,6 +744,11 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	}
 	if a.Tool == "" || !validToolName(a.Tool) {
 		return errorResult(errorf(CodeInvalidArguments, "\"tool\" is required: a time window covers one tool; give a tool name from list_tools")), nil
+	}
+	// A tool that is hidden from the bot does not exist for it: the answer is
+	// the one for an unknown tool, whether the tool is locked or not.
+	if f := h.toolFilter(ctx, info.Config, a.Server); !strings.Contains(a.Tool, "*") && !f.Allowed(a.Tool) {
+		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
 	bot, ok := auth.Bot(ctx)
 	if !ok || h.opts.Unlocker == nil {

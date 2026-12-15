@@ -2,10 +2,13 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+
+	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
 
 // botNamePattern is the pattern of bot names (the same as auth.ValidBotName;
@@ -17,6 +20,11 @@ type BotAccess struct {
 	// Servers are the servers the bot may see and call, sorted, without
 	// duplicates. An empty list allows none.
 	Servers []string
+	// Tools are the tool filters of the bot per server ("tools"): a tool is
+	// visible to the bot only if the filter of the server and this one both
+	// allow it. A server without an entry has no extra filter. They only ever
+	// narrow what the server's own filter shows.
+	Tools map[string]*toolfilter.Filter
 	// Error is set when the entry is unusable. The bot then gets no server
 	// at all: a typo must never widen access.
 	Error string
@@ -44,6 +52,20 @@ func (a *Access) Allows(bot, server string) bool {
 	}
 	_, found := slices.BinarySearch(e.Servers, server)
 	return found
+}
+
+// Tools returns the extra tool filter of bot for server, or nil if the bot has
+// none there (nil allows every tool). Call it only for a server the bot may
+// use (Allows): a bot with an unusable entry has no servers at all.
+func (a *Access) Tools(bot, server string) *toolfilter.Filter {
+	if a == nil {
+		return nil
+	}
+	e, ok := a.bots[bot]
+	if !ok {
+		return nil
+	}
+	return e.Tools[server]
 }
 
 // Restricted reports whether bot has an access list.
@@ -76,7 +98,7 @@ func (a *Access) Entry(bot string) (BotAccess, bool) {
 }
 
 // botFields are the fields of an entry in "bots".
-var botFields = map[string]bool{"servers": true}
+var botFields = map[string]bool{"servers": true, "tools": true}
 
 // parseAccess reads the "bots" object. The object itself and the bot names
 // are checked strictly (an error makes the whole config invalid, so a reload
@@ -111,7 +133,7 @@ func parseAccess(raw json.RawMessage, servers map[string]*Server) (*Access, []st
 func parseBotAccess(raw json.RawMessage) *BotAccess {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return &BotAccess{Error: "the entry must be an object with \"servers\""}
+		return &BotAccess{Error: "the entry must be an object with \"servers\" (and optionally \"tools\")"}
 	}
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		if !botFields[k] {
@@ -130,5 +152,80 @@ func parseBotAccess(raw json.RawMessage) *BotAccess {
 		return &BotAccess{Error: "\"servers\" contains an empty name"}
 	}
 	slices.Sort(names)
-	return &BotAccess{Servers: slices.Compact(names)}
+	e := &BotAccess{Servers: slices.Compact(names)}
+	if rawTools, ok := fields["tools"]; ok {
+		tools, err := parseBotTools(rawTools)
+		if err != nil {
+			return &BotAccess{Error: err.Error()}
+		}
+		// A filter for a server the bot is not listed for can never take
+		// effect; it is nearly always a typo in the name (mial for mail), and
+		// the bot would then see every tool of the server it meant. So it is
+		// an error, like every other mistake in the entry. A listed server that
+		// does not exist (yet) only warns, at "servers".
+		for _, server := range slices.Sorted(maps.Keys(tools)) {
+			if _, listed := slices.BinarySearch(e.Servers, server); !listed {
+				return &BotAccess{Error: "\"tools\" names a server that is not in \"servers\""}
+			}
+		}
+		e.Tools = tools
+	}
+	return e
+}
+
+// toolPatternRE is what allowTools/denyTools of a bot may hold: a tool name or
+// a prefix followed by "*" (just "*" is every tool).
+var toolPatternRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{0,127}\*?$`)
+
+// parseBotTools reads "tools" of a bot: server name to {allowTools?,
+// denyTools?}. It is strict, because a mistake must not widen access: an
+// unknown field, a pattern that is neither a name nor "prefix*", an empty list
+// or an entry without any rule makes the whole entry of the bot unusable. The
+// errors name the problem, not the values.
+func parseBotTools(raw json.RawMessage) (map[string]*toolfilter.Filter, error) {
+	perServer, err := decodeHeaderObject(raw)
+	switch {
+	case errors.Is(err, errDuplicateKey):
+		return nil, errors.New("\"tools\" lists a server twice")
+	case err != nil:
+		return nil, errors.New("\"tools\" must be an object of server names")
+	}
+	out := make(map[string]*toolfilter.Filter, len(perServer))
+	for _, server := range slices.Sorted(maps.Keys(perServer)) {
+		if server == "" {
+			return nil, errors.New("\"tools\" contains an empty server name")
+		}
+		rules, err := decodeHeaderObject(perServer[server])
+		switch {
+		case errors.Is(err, errDuplicateKey):
+			return nil, errors.New("an entry of \"tools\" lists a field twice")
+		case err != nil:
+			return nil, errors.New("each entry of \"tools\" must be an object with \"allowTools\" and/or \"denyTools\"")
+		}
+		var allow, deny []string
+		for _, k := range slices.Sorted(maps.Keys(rules)) {
+			var dst *[]string
+			switch k {
+			case "allowTools":
+				dst = &allow
+			case "denyTools":
+				dst = &deny
+			default:
+				return nil, errors.New("an entry of \"tools\" has an unknown field (only allowTools and denyTools)")
+			}
+			if err := json.Unmarshal(rules[k], dst); err != nil || len(*dst) == 0 {
+				return nil, fmt.Errorf("%q in \"tools\" must be a non-empty list of tool names or prefix patterns", k)
+			}
+			for _, p := range *dst {
+				if p == "" || !toolPatternRE.MatchString(p) {
+					return nil, fmt.Errorf("%q in \"tools\" has a pattern that is neither a tool name nor \"prefix*\"", k)
+				}
+			}
+		}
+		if len(allow) == 0 && len(deny) == 0 {
+			return nil, errors.New("an entry of \"tools\" has no rule (allowTools or denyTools)")
+		}
+		out[server] = toolfilter.New(allow, deny)
+	}
+	return out, nil
 }
