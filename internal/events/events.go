@@ -48,10 +48,11 @@ const (
 	UnlockGranted = "unlock_granted"
 	UnlockExpired = "unlock_expired"
 	UnlockRevoked = "unlock_revoked"
+	ToolChanged   = "tool_changed"
 )
 
 // Types lists all event types.
-var Types = []string{ServerDown, ServerUp, UnlockGranted, UnlockExpired, UnlockRevoked}
+var Types = []string{ServerDown, ServerUp, UnlockGranted, UnlockExpired, UnlockRevoked, ToolChanged}
 
 // ValidType reports whether s is an event type.
 func ValidType(s string) bool { return slices.Contains(Types, s) }

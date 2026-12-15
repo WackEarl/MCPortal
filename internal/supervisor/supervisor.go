@@ -123,6 +123,14 @@ type Options struct {
 	Logger    *slog.Logger
 	// Containers is nil when no Docker socket proxy is configured.
 	Containers Containers
+	// Pins holds the approved tool definitions of the servers with "pinTools".
+	// Without it such a server serves no tool.
+	Pins PinStore
+	// OnTools is called with the tool list of a server after every successful
+	// tools/list, from a goroutine of the connect: it must not call back into
+	// the supervisor. The list is what the server sent, before tool pinning.
+	// ctx belongs to the session; it ends if the session does.
+	OnTools func(ctx context.Context, cfg *config.Server, tools []*mcp.Tool)
 
 	DefaultIdle      time.Duration // 60 min
 	WakeTimeout      time.Duration // 120 s, stdio start budget
@@ -399,6 +407,9 @@ type Info struct {
 	// since the previous status request, in percent of one core; nil when
 	// there is no previous request to compare with (or as for MemoryBytes).
 	CPUPercent *float64
+	// Pins is set for a server with "pinTools": what pinning holds back.
+	// Tools is then the list that is served, not the one the server sent.
+	Pins *PinState
 	// Since is when the current session came up; zero if none is up.
 	Since time.Time
 	// LastError is why the last start failed or the connection was lost;
@@ -416,7 +427,7 @@ func (sv *Supervisor) List() []Info {
 	sv.mu.RUnlock()
 	out := make([]Info, 0, len(servers))
 	for _, s := range servers {
-		out = append(out, s.info())
+		out = append(out, sv.withPins(context.Background(), s.info()))
 	}
 	sv.addMemory(out)
 	slices.SortFunc(out, func(a, b Info) int {
@@ -452,7 +463,7 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return s.info(), nil
+	return sv.withPins(context.Background(), s.info()), nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -463,7 +474,7 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	if err != nil {
 		return nil, err
 	}
-	if info := s.info(); info.ToolsKnown {
+	if info := sv.withPins(ctx, s.info()); info.ToolsKnown {
 		return info.Tools, nil
 	}
 	r, err := s.acquire(ctx)
@@ -471,6 +482,10 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 		return nil, err
 	}
 	s.release(r.lease, false)
+	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+		tools, _ := sv.pinView(ctx, cfg, r.tools)
+		return tools, nil
+	}
 	return r.tools, nil
 }
 
@@ -544,7 +559,7 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && readOnly(r.tools, tool) && !NoRetry(ctx) {
+		if attempt == 0 && !NoRetry(ctx) && readOnly(sv.servedTools(ctx, s, r.tools), tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
@@ -563,6 +578,17 @@ func WithoutRetry(ctx context.Context) context.Context {
 func NoRetry(ctx context.Context) bool {
 	v, _ := ctx.Value(noRetryKey{}).(bool)
 	return v
+}
+
+// servedTools is the tool list of a session as it is served: for a server with
+// tool pinning only the approved definitions count, so that a server cannot make
+// a tool retryable by changing its annotation.
+func (sv *Supervisor) servedTools(ctx context.Context, s *server, tools []*mcp.Tool) []*mcp.Tool {
+	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+		served, _ := sv.pinView(ctx, cfg, tools)
+		return served
+	}
+	return tools
 }
 
 func readOnly(tools []*mcp.Tool, name string) bool {

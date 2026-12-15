@@ -38,6 +38,7 @@ commands:
   healthcheck               ask the running server for /livez (the image's health check)
   parity --previous URL --next URL  compare the previous hub with MCPortal (migration)
   unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
+  pin list|show|approve|revoke  approve the tools of servers with pinTools (see "mcportal pin")
   token create|list|rotate|revoke  manage the bots' tokens (see "mcportal token")
   audit [--limit N] [--bot BOT]  print the newest audit entries
   passwd                    set the operator password of the password page
@@ -72,6 +73,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return parityCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "unlock":
 		return unlockCmd(ctx, args[1:], stdout, stderr, getenv)
+	case "pin":
+		return pinCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "token":
 		return tokenCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "passwd":
