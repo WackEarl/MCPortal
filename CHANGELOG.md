@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI runs the approk contract test (`TestContractWithRealApprok` and the other contract tests, amd64 and arm64) against approk v1.0.5 instead of v1.0.0; the docs name the current versions.
 - A server that fails to start now says why in the log. `connect failed` has the cause (wrong token, TLS or DNS error, refused connection, the exit status of a crashed child) instead of only "handshake failed", the servers page shows it as "Last error", and for stdio and docker servers the last 10 lines of the child's stderr are logged at warn level (`child stderr before the failed start`), also when the start times out. Values from the server's `env`, `--name=value` arguments, `headers` and `url` are scrubbed from the cause and from all stderr lines, including the `debug` ones. Bots still only get `server_down` or `wake_timeout`.
 - Arguments that do not fit a tool's schema (a missing required field, a wrong type, an unknown property if the schema forbids them) used to reach the server and fail there; now they fail in MCPortal. Callers that relied on a server being lenient must send valid arguments.
 - The running version is no longer shown in a footer on every page; the status page shows it. The navigation of the signed-in pages has a "Status" link instead (the short message pages, such as an unknown request, have no navigation); the "Unlock" link is now marked as the current page on the unlock pages.
