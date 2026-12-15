@@ -8,6 +8,7 @@
 package ratelimit
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -102,8 +103,8 @@ func (l *Limiter) Release(k Key, r Reservation) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	hist := l.calls[k]
-	for i := len(hist) - 1; i >= 0; i-- {
-		if hist[i].Equal(r.at) {
+	for i, t := range slices.Backward(hist) {
+		if t.Equal(r.at) {
 			l.store(k, append(hist[:i:i], hist[i+1:]...))
 			return
 		}
