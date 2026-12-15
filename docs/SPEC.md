@@ -70,6 +70,8 @@ File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and 
 
 **Strict / fail-closed:** unknown fields inside `unlock` → the server is **not** served (`config_error`), so that a typo can never leave a server unlocked. Other unknown fields (`hub`, `oauth`, `keepAlive`, `subscriptions`, …): warning at load; for `oauth`/`type: sse`/`type: unix|tcp` additionally `config_error` for that one server (it is missing, the others run). Invalid JSON at top level: start aborts; on reload the old config stays active and `/health` shows the error.
 
+**Default file.** `serve` creates the config file when it does not exist or holds only white space, with the content of `examples/mcp.json` (embedded with `go:embed`, so the image carries exactly the file of the repository; a test compares both). It never changes a file with content, writes atomically (temporary file in the same directory, synced, hard-linked or renamed into place, mode 0600), does not create the parent directory and logs what it did. A failure is only a warning; loading the file then reports the problem. `validate`, `doctor` and the other commands never write the file.
+
 ### 3.2 `${VAR}` substitution
 
 In **all** string values of `command`, `args`, `env`, `url`, `headers`. Syntax `${VAR}` and `${VAR:-default}`, escape `$${`. Source is only the process environment of MCPortal, applied once (no recursion). Missing variable without default → `config_error` for the server, naming the variable (never its value); no silent empty replacement. Resolved values never appear in logs, errors or `/health`.
