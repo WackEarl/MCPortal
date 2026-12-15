@@ -26,6 +26,12 @@ func MaybeRunStdio(ctx context.Context) {
 		return
 	}
 	if os.Getenv("FAKE_FAIL_START") == "1" {
+		if os.Getenv("FAKE_FAIL_STDERR") == "1" {
+			// Like a server that reports its configuration problem, and
+			// echoes a secret while doing so.
+			fmt.Fprintln(os.Stderr, "fatal: cannot start")
+			fmt.Fprintln(os.Stderr, "auth failed for token "+os.Getenv("API_TOKEN"))
+		}
 		os.Exit(7)
 	}
 	fmt.Fprintln(os.Stderr, "fake server starting")

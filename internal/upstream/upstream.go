@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -107,6 +108,17 @@ type child interface {
 	shutdown(ctx context.Context)
 	// stderrText returns the last lines the child wrote to stderr.
 	stderrText() string
+	// drainStderr waits, for at most wait, until the child's stderr has
+	// been read to its end (after shutdown), so that stderrText is
+	// complete.
+	drainStderr(wait time.Duration)
+}
+
+// exitReporter is implemented by a child that can say how it exited.
+type exitReporter interface {
+	// exitedWithin waits at most wait for the child to exit on its own and
+	// describes how it did, or returns "" when it is still running.
+	exitedWithin(wait time.Duration) string
 }
 
 // Session is an established connection to one upstream server. Its methods
@@ -179,8 +191,14 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	}
 	hctx, cancel := context.WithTimeout(ctx, handshake)
 	defer cancel()
+	scrub := newScrubber(srv)
 	cs, err := client.Connect(hctx, transport, nil)
 	if err != nil {
+		// A child that is gone by itself did not fail because we stopped it.
+		var exit string
+		if er, ok := kid.(exitReporter); ok && ctx.Err() == nil && hctx.Err() == nil {
+			exit = er.exitedWithin(exitWait)
+		}
 		if kid != nil {
 			// The child never became a session: the whole cleanup gets one
 			// grace period instead of one per stop step, so that a hung
@@ -193,12 +211,18 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		c.logChildStderr(srv.Name, kid, scrub)
 		if hctx.Err() != nil {
 			return nil, fmt.Errorf("handshake: %w", context.DeadlineExceeded)
 		}
-		return nil, fmt.Errorf("%w: handshake failed", ErrTransport)
+		// The cause (wrong token, TLS, DNS, a crashed child) is for the
+		// operator: it ends up in the log and on the status page, scrubbed
+		// of the server's secrets. It is not wrapped, so the error classes
+		// that callers test for stay as they are, and the supervisor never
+		// hands the text to a bot.
+		return nil, fmt.Errorf("%w: handshake failed: %s", ErrTransport, failureCause(scrub, err, exit))
 	}
-	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, kid: kid, closeIdle: closeIdle, scrub: newScrubber(srv), done: make(chan struct{})}
+	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, kid: kid, closeIdle: closeIdle, scrub: scrub, done: make(chan struct{})}
 	// Ends when the session ends: on Close, on a broken connection or when
 	// the child exits.
 	go func() {
@@ -206,6 +230,62 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		close(s.done)
 	}()
 	return s, nil
+}
+
+// Bounds of what a failed start tells the operator.
+const (
+	// exitWait is how long a failed handshake waits for a child whose pipes
+	// are gone to be reaped, to report its exit status.
+	exitWait = 200 * time.Millisecond
+	// stderrDrainWait is how long it waits for the rest of a dead child's
+	// stderr.
+	stderrDrainWait = 500 * time.Millisecond
+	// causeLimit cuts the cause in the error, tailLines and tailLineLimit
+	// the stderr in the log.
+	causeLimit    = 500
+	tailLines     = 10
+	tailLineLimit = 300
+)
+
+// failureCause is the operator's text for a failed handshake: the error of
+// the SDK and, for a child that exited by itself, how it exited. It is
+// scrubbed, on one line and short.
+func failureCause(scrub scrubber, err error, exit string) string {
+	cause := scrub.text(err.Error())
+	if exit != "" {
+		cause += " (" + exit + ")"
+	}
+	return clip(oneLine(cause), causeLimit)
+}
+
+// logChildStderr writes the last lines a child wrote to stderr before its
+// start failed to the log at warn level: without them the operator cannot
+// tell a missing package from a wrong password. The lines come from third-
+// party code, so they are scrubbed of the server's configured values, cut and
+// limited in number.
+func (c *Connector) logChildStderr(server string, kid child, scrub scrubber) {
+	if kid == nil {
+		return
+	}
+	kid.drainStderr(stderrDrainWait)
+	lines := strings.Split(scrub.text(kid.stderrText()), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "" })
+	lines = lines[max(0, len(lines)-tailLines):]
+	log := c.opts.Logger.With("server", server)
+	for _, l := range lines {
+		log.Warn("child stderr before the failed start", "line", clip(strings.TrimRight(l, "\r"), tailLineLimit))
+	}
+}
+
+// oneLine joins the lines of s with single spaces.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// clip cuts s to at most limit bytes (on a character boundary) and marks the cut.
+func clip(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "…"
 }
 
 // fromPackage returns a copy of srv that runs the executable of its installed
