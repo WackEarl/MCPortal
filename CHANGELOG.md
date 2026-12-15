@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `call_tool` checks the arguments against the tool's `inputSchema` before it forwards the call. A call that does not fit is refused with `invalid_arguments` and a message that names the problem and points to `get_tool_schema`. The check runs after the tool filter and before the unlock gate: it never tells a bot anything about a tool it may not see, and a call that does not fit never uses up a single-call approval. A tool whose schema cannot be used is let through (and noted in the log); the check only runs once the server's tools are known, so waking a sleeping server is not changed.
+
+### Changed
+
+- Arguments that do not fit a tool's schema (a missing required field, a wrong type, an unknown property if the schema forbids them) used to reach the server and fail there; now they fail in MCPortal. Callers that relied on a server being lenient must send valid arguments.
+
 ## [1.0.3] - 2026-12-13
 
 Feature release after 1.0.2: the running version in the footer, a status page with build information, readiness lights, the connection to approk, the webhook, a server overview and an update hint (on by default), and review fixes of the status page lights.
