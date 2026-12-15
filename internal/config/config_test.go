@@ -118,7 +118,7 @@ func TestParseFixture(t *testing.T) {
 	if diff := cmp.Diff(&Unlock{Tools: []string{"send_*"}, MaxMinutes: 30}, mail.Unlock); diff != "" {
 		t.Errorf("mail unlock mismatch (-want +got):\n%s", diff)
 	}
-	if !mail.Locked("send_mail") || mail.Locked("list_mail") {
+	if !mail.Locked("send_mail", false) || mail.Locked("list_mail", false) {
 		t.Error("mail.Locked does not follow unlock.tools")
 	}
 	if !cfg.HasUnlock() {

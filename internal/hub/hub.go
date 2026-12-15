@@ -334,6 +334,9 @@ type serverEntry struct {
 	Error       string   `json:"error,omitempty"`
 	Locked      bool     `json:"locked,omitempty"`
 	LockedTools []string `json:"lockedTools,omitempty"`
+	// LockedUnlessReadOnly is set if the server also locks every tool that
+	// it does not report as read-only; list_tools says which tools that are.
+	LockedUnlessReadOnly bool `json:"lockedUnlessReadOnly,omitempty"`
 	// UnlockedTools are the tools the calling bot holds a time window for.
 	UnlockedTools []unlockedTool `json:"unlockedTools,omitempty"`
 }
@@ -359,6 +362,7 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 		if cfg.Unlock != nil {
 			e.Locked = true
 			e.LockedTools = h.visibleLockedTools(ctx, cfg, info)
+			e.LockedUnlessReadOnly = cfg.Unlock.LockUnlessReadOnly
 			if h.opts.Unlocker != nil && bot != "" {
 				windows, err := h.opts.Unlocker.Windows(ctx, bot, info.Name)
 				if err != nil {
@@ -470,7 +474,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	for _, t := range visibleTools(h.toolFilter(ctx, info.Config, a.Server), tools) {
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
-			HasOutputSchema: t.OutputSchema != nil, Locked: info.Config.Locked(t.Name),
+			HasOutputSchema: t.OutputSchema != nil, Locked: info.Config.Locked(t.Name, supervisor.ReadOnlyHint(t)),
 		})
 	}
 	return result(map[string]any{"server": a.Server, "tools": entries})
@@ -548,7 +552,7 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	return result(map[string]any{
 		"server": a.Server, "name": t.Name, "title": t.Title, "description": t.Description,
 		"inputSchema": t.InputSchema, "outputSchema": t.OutputSchema, "annotations": t.Annotations,
-		"locked": info.Config.Locked(t.Name),
+		"locked": info.Config.Locked(t.Name, supervisor.ReadOnlyHint(t)),
 	})
 }
 
@@ -639,8 +643,9 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
-	// Gate before every forward to a locked tool (fail closed).
-	if info.Config.Locked(a.Tool) {
+	// Gate before every forward to a locked tool (fail closed: with
+	// lockUnlessReadOnly a tool whose annotations are not known is locked).
+	if info.Locked(a.Tool) {
 		via, te := h.gate(ctx, a)
 		if te != nil {
 			return errorResult(te), nil

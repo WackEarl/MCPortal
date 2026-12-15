@@ -342,6 +342,32 @@ func (sv *Supervisor) lookup(name string) (*server, error) {
 	return s, nil
 }
 
+// ReadOnlyHint reports whether the server describes t as read-only. It is the
+// server's own claim, not a fact: a tool without annotations is not read-only.
+func ReadOnlyHint(t *mcp.Tool) bool {
+	return t != nil && t.Annotations != nil && t.Annotations.ReadOnlyHint
+}
+
+// Locked reports whether tool of this server is locked: by the patterns of its
+// unlock settings and, with lockUnlessReadOnly, by its annotations in the tool
+// list. Fails closed: with the option on, a tool that is not in the list (the
+// list is not known yet) counts as not read-only and is locked.
+func (i Info) Locked(tool string) bool {
+	if i.Config.Unlock == nil {
+		return false
+	}
+	readOnly := false
+	if i.Config.Unlock.LockUnlessReadOnly {
+		for _, t := range i.Tools {
+			if t.Name == tool {
+				readOnly = ReadOnlyHint(t)
+				break
+			}
+		}
+	}
+	return i.Config.Locked(tool, readOnly)
+}
+
 // Info describes a server.
 type Info struct {
 	Name   string
