@@ -46,6 +46,7 @@ async function statusSuite() {
         const r = a.getBoundingClientRect();
         return {
           text: a.textContent.trim(), current: a.getAttribute("aria-current"), left: r.left, right: r.right, height: r.height,
+          marked: [...document.querySelectorAll('nav[aria-label="Pages"] a[aria-current="page"]')].map((x) => x.getAttribute("href")),
           footer: !!document.querySelector("footer"), version: document.body.innerText.includes("v9.8.7"),
           scrollWidth: document.documentElement.scrollWidth, innerWidth,
         };
@@ -54,6 +55,7 @@ async function statusSuite() {
       if (!f) continue;
       check(f.text === "Status" && (path === "/status") === (f.current === "page"), `${tag} ${path}: link "${f.text}", current page: ${f.current}`);
       check(f.left >= 0 && f.right <= f.innerWidth && f.height >= 24, `${tag} ${path}: the link is inside the viewport and big enough to tap (${Math.round(f.height)}px)`);
+      check(f.marked.length === 1 && f.marked[0] === path, `${tag} ${path}: only its own navigation link is the current page (${f.marked.join(", ") || "none"})`);
       check(!f.footer, `${tag} ${path}: no footer`);
       check(f.version === (path === "/status"), `${tag} ${path}: the version is shown on the status page only`);
       check(f.scrollWidth <= f.innerWidth, `${tag} ${path}: no horizontal page scroll (${f.scrollWidth} > ${f.innerWidth})`);

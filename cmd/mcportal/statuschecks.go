@@ -33,7 +33,9 @@ type statusSources struct {
 	// LastDelivery is when the newest approk callback arrived.
 	LastDelivery func(context.Context) (time.Time, bool, error)
 	Now          func() time.Time
-	// Log, if set, gets a line when the approk light changes for the worse.
+	// Log, if set, gets a line when the approk light turns red or changes its
+	// reason, and when it is back to normal. The light is read when the status
+	// page is opened, so that is when a line can appear.
 	Log *slog.Logger
 }
 
@@ -128,12 +130,18 @@ func (p *approkProbe) refresh(parent context.Context) {
 	}
 	// Only one refresh runs at a time (p.running), so p.last is stable here.
 	// The line is written before the result is published: whoever sees the red
-	// light can rely on the log line being there.
+	// light can rely on the log line being there. A red light is logged when it
+	// turns red or its reason changes, a return to normal once.
 	p.mu.Lock()
-	changed := !p.have || p.last.Text != c.Text
+	was, have := p.last, p.have
 	p.mu.Unlock()
-	if changed && c.State == "failed" && p.log != nil {
-		p.log.Warn("the approk light is red", "state", c.Text, "reason", approk.Reason(err))
+	if p.log != nil {
+		switch {
+		case c.State == "failed" && (!have || was.Text != c.Text || was.Detail != c.Detail):
+			p.log.Warn("the approk light is red", "state", c.Text, "reason", approk.Reason(err))
+		case c.State != "failed" && have && was.State == "failed":
+			p.log.Info("the approk light is back to normal", "state", c.Text)
+		}
 	}
 	p.mu.Lock()
 	p.running = false

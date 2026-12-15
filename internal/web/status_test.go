@@ -103,6 +103,14 @@ func TestNavigationLinksToStatusPage(t *testing.T) {
 	if !strings.Contains(body, current) {
 		t.Error("the status page does not mark its own navigation link as the current page")
 	}
+	// Exactly one link is the current page: Unlock for the overview, the audit
+	// log and a request, Servers for the servers.
+	for path, href := range map[string]string{"/unlock": "/unlock", "/unlock/audit": "/unlock", "/servers": "/servers", "/status": "/status"} {
+		_, body := e.get(path)
+		if n := strings.Count(body, `aria-current="page"`); n != 1 || !strings.Contains(body, `<a href="`+href+`" aria-current="page">`) {
+			t.Errorf("%s: %d navigation links are marked as the current page, want only %s", path, n, href)
+		}
+	}
 	if !strings.Contains(body, "v1.2.3") {
 		t.Error("the status page does not show the version")
 	}

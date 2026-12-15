@@ -466,7 +466,7 @@ func (p *Pages) overviewData(ctx context.Context, s store.Session) (map[string]a
 	servers := slices.Clone(p.opts.LockedServers())
 	slices.Sort(servers)
 	return map[string]any{
-		"Title": "Unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries, "Servers": servers,
+		"Title": "Unlock", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries, "Servers": servers,
 	}, nil
 }
 
@@ -503,7 +503,7 @@ func (p *Pages) request(w http.ResponseWriter, r *http.Request, _ store.Operator
 	}
 	now := p.opts.Clock.Now()
 	p.render(w, http.StatusOK, "request.html", map[string]any{
-		"Title": "Unlock request", "CSRF": s.CSRF, "Now": now, "R": p.view(rq),
+		"Title": "Unlock request", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "R": p.view(rq),
 		"Open":  rq.State == store.StatePending && rq.ExpiresAt.After(now),
 		"Fresh": now.Sub(s.AuthAt) <= freshLogin,
 	})
@@ -618,7 +618,7 @@ func (p *Pages) auditLog(w http.ResponseWriter, r *http.Request, _ store.Operato
 		return
 	}
 	p.render(w, http.StatusOK, "audit.html", map[string]any{
-		"Title": "Audit log", "CSRF": s.CSRF, "Audit": entries, "Page": page,
+		"Title": "Audit log", "Nav": "unlock", "CSRF": s.CSRF, "Audit": entries, "Page": page,
 		"Newer": page - 1, "Older": page + 1, "HasOlder": more,
 	})
 }
