@@ -212,6 +212,9 @@ func TestAccessToolFiltersFailClosed(t *testing.T) {
 		"too long pattern":       {`{"a": {"allowTools": ["` + strings.Repeat("a", 129) + `"]}}`, `neither a tool name nor`},
 		"empty server name":      {`{"": {"allowTools": ["x"]}}`, `empty server name`},
 		"one good one bad":       {`{"a": {"allowTools": ["x"]}, "b": {"allowTools": []}}`, `must be a non-empty list`},
+		"typo in the server":     {`{"mial": {"allowTools": ["x"]}}`, `not in "servers"`},
+		"server twice":           {`{"a": {"allowTools": ["x"]}, "a": {"denyTools": ["y"]}}`, `lists a server twice`},
+		"field twice":            {`{"a": {"allowTools": ["x"], "allowTools": ["y"]}}`, `lists a field twice`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := parseBots(t, `{"alpha": {"servers": ["a", "b"], "tools": `+tc.tools+`}}`)
@@ -239,21 +242,43 @@ func TestAccessToolFiltersFailClosed(t *testing.T) {
 	}
 }
 
-// A filter for a server that does not exist, or that is not on the bot's
-// list, warns; it never opens anything.
-func TestAccessToolFilterWarnings(t *testing.T) {
-	cfg, err := parseBots(t, `{"alpha": {"servers": ["a"], "tools": {"a": {"allowTools": ["x"]}, "b": {"allowTools": ["x"]}, "nope": {"allowTools": ["x"]}}}}`)
+// A filter for a server that is not in the bot's "servers" can never take
+// effect and is nearly always a typo (mial for mail), which would leave the
+// bot every tool of the server it meant: the whole entry is unusable. A listed
+// server that does not exist only warns, once, at "servers".
+func TestAccessToolFilterForAnUnlistedServerFailsClosed(t *testing.T) {
+	cfg, err := parseBots(t, `{"alpha": {"servers": ["a"], "tools": {"b": {"allowTools": ["x"]}}}, "beta": {"servers": ["a", "gone"], "tools": {"gone": {"allowTools": ["x"]}}}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, server := range []string{"a", "b"} {
+		if cfg.Access.Allows("alpha", server) {
+			t.Errorf("Allows(alpha, %q) = true although tools names a server that is not listed", server)
+		}
+	}
+	e, _ := cfg.Access.Entry("alpha")
+	if !strings.Contains(e.Error, `not in "servers"`) || strings.Contains(e.Error, `"b"`) {
+		t.Errorf("Error = %q, want the problem without the server name", e.Error)
+	}
+	if !cfg.Access.Allows("beta", "a") || cfg.Access.Tools("beta", "gone") == nil {
+		t.Error("a listed server that does not exist (yet) must keep its entry")
+	}
 	want := []string{
-		`bots.alpha.tools: server "b" is not in "servers", so the bot cannot use it`,
-		`bots.alpha.tools: server "nope" does not exist`,
+		`bots.alpha: "tools" names a server that is not in "servers"; the bot gets no servers`,
+		`bots.beta: server "gone" does not exist`,
 	}
 	if diff := cmp.Diff(want, cfg.Warnings); diff != "" {
 		t.Errorf("warnings (-want +got):\n%s", diff)
 	}
-	if cfg.Access.Allows("alpha", "b") || !cfg.Access.Allows("alpha", "a") {
-		t.Error("the filters changed the server list")
+}
+
+// "tools" without a server is allowed and filters nothing.
+func TestAccessEmptyToolsFilterNothing(t *testing.T) {
+	cfg, err := parseBots(t, `{"alpha": {"servers": ["a"], "tools": {}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Access.Allows("alpha", "a") || !cfg.Access.Tools("alpha", "a").Allowed("anything") {
+		t.Error("an empty tools object must filter nothing")
 	}
 }

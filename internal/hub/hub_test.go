@@ -1193,3 +1193,49 @@ func TestRequestUnlockTakesAReason(t *testing.T) {
 		t.Errorf("stored request = %+v, %v, want the trimmed reason", r, err)
 	}
 }
+
+// A time window the bot holds for a tool that a reload then hides from it is
+// not listed in unlockedTools: the tool does not exist for the bot.
+func TestBotToolFilterHidesUnlockedToolsToo(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	var pending struct {
+		Unlock unlockInfo `json:"unlock"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "minutes": 30}, &pending)
+	if _, err := e.unlock.Decide(ctx, pending.Unlock.RequestID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if got := serverEntryOf(t, e, "mail").UnlockedTools; len(got) != 1 || got[0].Tool != "send_mail" {
+		t.Fatalf("unlockedTools = %v, want send_mail", got)
+	}
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["mail"], "tools": {"mail": {"denyTools": ["send_mail"]}}}}`))
+	if got := serverEntryOf(t, e, "mail").UnlockedTools; len(got) != 0 {
+		t.Errorf("unlockedTools after the tool was hidden = %v, want none", got)
+	}
+	e.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send_mail"}, CodeUnknownTool)
+	// The window itself is still there: showing the tool again shows it.
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["mail"]}}`))
+	if got := serverEntryOf(t, e, "mail").UnlockedTools; len(got) != 1 {
+		t.Errorf("unlockedTools after the filter was removed = %v, want send_mail again", got)
+	}
+}
+
+// Unlock patterns of tools that the server itself hides are not named to a bot
+// either, also a bot without its own tool filter. A server that hides nothing
+// is shown as before.
+func TestLockedToolsOfAServerThatHidesTools(t *testing.T) {
+	cmd, args := fakemcp.StdioCommand()
+	e := newEnv(t, map[string]any{
+		"vault": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "denyTools": []string{"send_mail"}, "unlock": map[string]any{"tools": []string{"send_*", "echo"}}},
+	})
+	// Tools known after the first list_tools.
+	e.ok(ToolListTools, map[string]any{"server": "vault"}, &struct{}{})
+	s := serverEntryOf(t, e, "vault")
+	if !s.Locked || !slices.Equal(s.LockedTools, []string{"echo"}) {
+		t.Errorf("vault: locked = %v, lockedTools = %v, want locked with only echo (send_* matches nothing the bot can see)", s.Locked, s.LockedTools)
+	}
+	if got := serverEntryOf(t, e, "mail").LockedTools; !slices.Equal(got, []string{"send_*"}) {
+		t.Errorf("mail (no hidden tools) lockedTools = %v, want [send_*]", got)
+	}
+}

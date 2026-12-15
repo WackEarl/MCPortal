@@ -126,13 +126,6 @@ func parseAccess(raw json.RawMessage, servers map[string]*Server) (*Access, []st
 				warnings = append(warnings, fmt.Sprintf("bots.%s: server %q does not exist", bot, s))
 			}
 		}
-		for _, s := range slices.Sorted(maps.Keys(e.Tools)) {
-			if _, ok := servers[s]; !ok {
-				warnings = append(warnings, fmt.Sprintf("bots.%s.tools: server %q does not exist", bot, s))
-			} else if _, listed := slices.BinarySearch(e.Servers, s); !listed {
-				warnings = append(warnings, fmt.Sprintf("bots.%s.tools: server %q is not in \"servers\", so the bot cannot use it", bot, s))
-			}
-		}
 	}
 	return acc, warnings, nil
 }
@@ -165,6 +158,16 @@ func parseBotAccess(raw json.RawMessage) *BotAccess {
 		if err != nil {
 			return &BotAccess{Error: err.Error()}
 		}
+		// A filter for a server the bot is not listed for can never take
+		// effect; it is nearly always a typo in the name (mial for mail), and
+		// the bot would then see every tool of the server it meant. So it is
+		// an error, like every other mistake in the entry. A listed server that
+		// does not exist (yet) only warns, at "servers".
+		for _, server := range slices.Sorted(maps.Keys(tools)) {
+			if _, listed := slices.BinarySearch(e.Servers, server); !listed {
+				return &BotAccess{Error: "\"tools\" names a server that is not in \"servers\""}
+			}
+		}
 		e.Tools = tools
 	}
 	return e
@@ -180,8 +183,11 @@ var toolPatternRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{0,127}\*?$`)
 // or an entry without any rule makes the whole entry of the bot unusable. The
 // errors name the problem, not the values.
 func parseBotTools(raw json.RawMessage) (map[string]*toolfilter.Filter, error) {
-	var perServer map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &perServer); err != nil || perServer == nil {
+	perServer, err := decodeHeaderObject(raw)
+	switch {
+	case errors.Is(err, errDuplicateKey):
+		return nil, errors.New("\"tools\" lists a server twice")
+	case err != nil:
 		return nil, errors.New("\"tools\" must be an object of server names")
 	}
 	out := make(map[string]*toolfilter.Filter, len(perServer))
@@ -189,8 +195,11 @@ func parseBotTools(raw json.RawMessage) (map[string]*toolfilter.Filter, error) {
 		if server == "" {
 			return nil, errors.New("\"tools\" contains an empty server name")
 		}
-		var rules map[string]json.RawMessage
-		if err := json.Unmarshal(perServer[server], &rules); err != nil || rules == nil {
+		rules, err := decodeHeaderObject(perServer[server])
+		switch {
+		case errors.Is(err, errDuplicateKey):
+			return nil, errors.New("an entry of \"tools\" lists a field twice")
+		case err != nil:
 			return nil, errors.New("each entry of \"tools\" must be an object with \"allowTools\" and/or \"denyTools\"")
 		}
 		var allow, deny []string

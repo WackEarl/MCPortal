@@ -364,7 +364,14 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 				if err != nil {
 					h.log.Error("reading grants failed", "server", info.Name, "error", err.Error())
 				}
+				f := h.toolFilter(ctx, cfg, info.Name)
 				for _, w := range windows {
+					// A window for a tool that is hidden from the bot (a filter
+					// added by a reload) is not shown: the tool does not exist
+					// for it.
+					if !f.Allowed(w.Tool) {
+						continue
+					}
 					e.UnlockedTools = append(e.UnlockedTools, unlockedTool{Tool: w.Tool, UnlockedUntil: w.Until.UTC()})
 				}
 			}
@@ -375,14 +382,15 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 }
 
 // visibleLockedTools are the unlock patterns of the server as the calling bot
-// may read them. For a bot with its own tool filter on the server they are cut
-// down to the patterns that match a tool the bot can see, because a pattern
-// (or an exact name) of a hidden tool would tell it that the tool exists. If
-// the tools are not known yet, none is named.
+// may read them. Where tools are hidden from the bot (by the server's own
+// allowTools/denyTools or by the bot's own filter) they are cut down to the
+// patterns that match a tool the bot can see, because a pattern (or an exact
+// name) of a hidden tool would tell it that the tool exists. If the tools are
+// not known yet, none is named.
 func (h *Hub) visibleLockedTools(ctx context.Context, cfg *config.Server, info supervisor.Info) []string {
-	bot, ok := auth.Bot(ctx)
-	if !ok || h.access.Load().Tools(bot, info.Name) == nil {
-		return cfg.Unlock.Tools
+	bot, _ := auth.Bot(ctx)
+	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && h.access.Load().Tools(bot, info.Name) == nil {
+		return cfg.Unlock.Tools // nothing is hidden on this server for this bot
 	}
 	if !info.ToolsKnown {
 		return nil
