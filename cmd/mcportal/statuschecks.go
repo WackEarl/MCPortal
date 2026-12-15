@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -16,7 +16,7 @@ import (
 // not configured. The texts are fixed words: nothing from an error (an
 // address, a token) reaches the page.
 const (
-	approkCheckTimeout = 3 * time.Second
+	approkCheckTimeout = 10 * time.Second
 	approkCheckTTL     = 30 * time.Second
 )
 
@@ -33,11 +33,15 @@ type statusSources struct {
 	// LastDelivery is when the newest approk callback arrived.
 	LastDelivery func(context.Context) (time.Time, bool, error)
 	Now          func() time.Time
+	// Log, if set, gets a line when the approk light turns red or changes its
+	// reason, and when it is back to normal. The light is read when the status
+	// page is opened, so that is when a line can appear.
+	Log *slog.Logger
 }
 
 // statusChecks returns the function behind the lights of the status page.
 func statusChecks(src statusSources) func(context.Context) []web.Check {
-	probe := &approkProbe{reader: src.Approk, now: src.Now}
+	probe := &approkProbe{reader: src.Approk, now: src.Now, log: src.Log}
 	return func(ctx context.Context) []web.Check {
 		db := web.Check{Label: "Database", State: "ok", Text: "ok"}
 		if !src.DatabaseOK(ctx) {
@@ -74,6 +78,7 @@ func webhookCheck(ctx context.Context, src statusSources) web.Check {
 type approkProbe struct {
 	reader approvalReader
 	now    func() time.Time
+	log    *slog.Logger
 
 	mu      sync.Mutex
 	at      time.Time // when the last read finished
@@ -114,10 +119,29 @@ func (p *approkProbe) refresh(parent context.Context) {
 	switch {
 	case err == nil && approval != "required":
 		c.State, c.Text, c.Detail = "warn", "connected, approval not required", "the unlock action does not require an approval"
-	case errors.Is(err, approk.ErrRefused):
-		c.State, c.Text, c.Detail = "failed", "refused", "check the token and the unlock action"
-	case err != nil:
-		c.State, c.Text = "failed", "not reachable"
+	case err == nil:
+	case approk.Classify(err) == approk.Refused:
+		c.State, c.Text, c.Detail = "failed", "refused", "check the token and the unlock action: "+approk.Reason(err)
+	case approk.Classify(err) == approk.Unexpected:
+		// approk is there, but it did not answer like approk: say what.
+		c.State, c.Text, c.Detail = "failed", "unexpected answer", approk.Reason(err)
+	default:
+		c.State, c.Text, c.Detail = "failed", "not reachable", approk.Reason(err)
+	}
+	// Only one refresh runs at a time (p.running), so p.last is stable here.
+	// The line is written before the result is published: whoever sees the red
+	// light can rely on the log line being there. A red light is logged when it
+	// turns red or its reason changes, a return to normal once.
+	p.mu.Lock()
+	was, have := p.last, p.have
+	p.mu.Unlock()
+	if p.log != nil {
+		switch {
+		case c.State == "failed" && (!have || was.Text != c.Text || was.Detail != c.Detail):
+			p.log.Warn("the approk light is red", "state", c.Text, "reason", approk.Reason(err))
+		case c.State != "failed" && have && was.State == "failed":
+			p.log.Info("the approk light is back to normal", "state", c.Text)
+		}
 	}
 	p.mu.Lock()
 	p.running = false

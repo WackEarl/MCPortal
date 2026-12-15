@@ -236,9 +236,7 @@ pre.args { font-size: .84rem; line-height: 1.55; margin: .5rem 0; padding: .7rem
 .server-error { color: var(--danger); overflow-wrap: anywhere; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* Status page and footer. */
-.site-footer { max-width: 60rem; margin: 0 auto; padding: 0 1rem 1.5rem; text-align: center; font-size: .8rem; }
-.site-footer a { display: inline-block; padding: .5rem .75rem; color: var(--muted); }
+/* Status page. */
 dl.kv { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: .2rem 1rem; margin: .5rem 0; }
 dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

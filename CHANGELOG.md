@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Arguments that do not fit a tool's schema (a missing required field, a wrong type, an unknown property if the schema forbids them) used to reach the server and fail there; now they fail in MCPortal. Callers that relied on a server being lenient must send valid arguments.
+- The running version is no longer shown in a footer on every page; the status page shows it. The navigation of the signed-in pages has a "Status" link instead (the short message pages, such as an unknown request, have no navigation); the "Unlock" link is now marked as the current page on the unlock pages.
+- The approk light of the status page says what is wrong instead of "not reachable" for everything: "not reachable" is only a connection that fails or does not answer in time (now 10 s instead of 3 s); a redirect, an HTTP error, a page that is not approk's API or a TLS handshake that fails (wrong scheme, untrusted certificate) shows as "unexpected answer" with the HTTP status and a hint (for example to check the scheme in `MCPORTAL_APPROK_URL`), a rejected token or an unknown unlock action as "refused". The log has a warning when the status page finds the light red or its reason changed, and a line when it is back to normal (the light is read when the page is opened). A `200` answer without `summary.approval` is no longer taken as "approval not required", but as "unexpected answer".
 
 ## [1.0.3] - 2026-12-13
 

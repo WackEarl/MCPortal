@@ -83,22 +83,47 @@ func TestStatusPageNeedsASession(t *testing.T) {
 	}
 }
 
-func TestFooterShowsVersionOnEveryPage(t *testing.T) {
+// The status page is linked in the navigation of every signed-in page, and
+// the version is shown on the status page only.
+func TestNavigationLinksToStatusPage(t *testing.T) {
 	e := newEnvWith(t, true, func(o *Options) { o.Build = Build{Version: "v1.2.3"} })
-	const footer = `<footer class="site-footer"><a href="/status" aria-label="Status, MCPortal v1.2.3">MCPortal v1.2.3</a></footer>`
-	if _, body := e.get("/login"); !strings.Contains(body, footer) {
-		t.Error("the sign-in page has no footer with the version")
-	}
+	const link = `<a href="/status">Status</a>`
+	const current = `<a href="/status" aria-current="page">Status</a>`
 	e.mustLogin()
-	for _, path := range []string{"/unlock", "/unlock/audit", "/servers", "/status", "/unlock/r/no-such-request"} {
-		if _, body := e.get(path); !strings.Contains(body, footer) {
-			t.Errorf("%s has no footer with the version", path)
+	for _, path := range []string{"/unlock", "/unlock/audit", "/servers"} {
+		_, body := e.get(path)
+		if !strings.Contains(body, link) {
+			t.Errorf("%s has no link to the status page in the navigation", path)
+		}
+		if strings.Contains(body, "v1.2.3") || strings.Contains(body, "site-footer") {
+			t.Errorf("%s shows the version or a footer; only the status page shows the version", path)
 		}
 	}
-	// The password page that is off says so with the footer too.
-	off := newEnvWith(t, false, func(o *Options) { o.Build = Build{Version: "v1.2.3"} })
-	if _, body := off.get("/login"); !strings.Contains(body, footer) {
-		t.Error("the message page has no footer with the version")
+	_, body := e.get("/status")
+	if !strings.Contains(body, current) {
+		t.Error("the status page does not mark its own navigation link as the current page")
+	}
+	// Exactly one link is the current page: Unlock for the overview, the audit
+	// log and a request, Servers for the servers.
+	for path, href := range map[string]string{"/unlock": "/unlock", "/unlock/audit": "/unlock", "/servers": "/servers", "/status": "/status"} {
+		_, body := e.get(path)
+		if n := strings.Count(body, `aria-current="page"`); n != 1 || !strings.Contains(body, `<a href="`+href+`" aria-current="page">`) {
+			t.Errorf("%s: %d navigation links are marked as the current page, want only %s", path, n, href)
+		}
+	}
+	if !strings.Contains(body, "v1.2.3") {
+		t.Error("the status page does not show the version")
+	}
+}
+
+// Visitors without a session see no navigation, no footer and no version.
+func TestSignInPageShowsNoVersion(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		e := newEnvWith(t, on, func(o *Options) { o.Build = Build{Version: "v1.2.3"} })
+		_, body := e.get("/login")
+		if strings.Contains(body, "v1.2.3") || strings.Contains(body, "site-footer") || strings.Contains(body, `href="/status"`) {
+			t.Errorf("the sign-in page (password page on: %v) shows the version, a footer or a status link", on)
+		}
 	}
 }
 
