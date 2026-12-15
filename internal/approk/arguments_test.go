@@ -166,7 +166,7 @@ func TestFallbackReasonSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
 func TestRunShowsTheReasonOfTheBot(t *testing.T) {
 	e := newEnv(t)
 	minutes := 15
-	st, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail", Minutes: &minutes, Reason: "send the \"weekly\" report ‮evil"})
+	st, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail", Minutes: &minutes, Reason: "send the \"weekly\" report \u202eevil"})
 	if err != nil || st.ApprovalError != "" || st.Request.RunID == "" {
 		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
 	}
@@ -175,7 +175,7 @@ func TestRunShowsTheReasonOfTheBot(t *testing.T) {
 	if reason != want {
 		t.Errorf("reason = %q, want %q", reason, want)
 	}
-	if strings.Contains(raw, "‮") {
+	if strings.Contains(raw, "\u202e") {
 		t.Errorf("run request carries the raw direction override: %s", raw)
 	}
 	for k := range params {

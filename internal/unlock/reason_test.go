@@ -24,7 +24,7 @@ func TestCleanReason(t *testing.T) {
 		{"escape sequence", "\x1b[31mred", "", true},
 		{"invalid UTF-8", "a\xffb", "", true},
 		{"markup is text, not refused", "<script>alert(1)</script>", "<script>alert(1)</script>", false},
-		{"direction override is kept for display escaping", "a‮b", "a‮b", false},
+		{"direction override is kept for display escaping", "a\u202eb", "a\u202eb", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
