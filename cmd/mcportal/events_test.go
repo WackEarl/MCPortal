@@ -94,7 +94,12 @@ func eventsConfig(t *testing.T, url string, types ...string) string {
 func callTool(t *testing.T, cs *mcp.ClientSession, tool string) {
 	t.Helper()
 	// A crash ends the connection mid-call; that error is expected.
-	_, _ = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "s", "tool": tool, "arguments": map[string]any{}}})
+	// The arguments must fit the tool's input schema: echo needs text, the others take none.
+	args := map[string]any{}
+	if tool == "echo" {
+		args["text"] = "x"
+	}
+	_, _ = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"server": "s", "tool": tool, "arguments": args}})
 }
 
 // A server that crashes and comes back produces signed server_down and

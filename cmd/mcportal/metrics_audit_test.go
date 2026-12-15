@@ -47,7 +47,12 @@ func TestToolCallOutcomesAreAllCounted(t *testing.T) {
 		return res
 	}
 	tool := func(server, name string) *mcp.CallToolResult {
-		return call(map[string]any{"server": server, "tool": name, "arguments": map[string]any{"text": "x"}})
+		// The arguments must fit the tool's input schema: echo needs text, the others take none.
+		args := map[string]any{}
+		if name == "echo" {
+			args["text"] = "x"
+		}
+		return call(map[string]any{"server": server, "tool": name, "arguments": args})
 	}
 	tool("http", "echo")
 	tool("http", "fail")
