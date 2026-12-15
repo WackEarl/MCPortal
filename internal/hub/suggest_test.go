@@ -210,6 +210,12 @@ func TestEditDistanceMatchesFullMatrix(t *testing.T) {
 // message and the log entry must stay short whatever the bot sends.
 func TestUnknownToolShortensTheTypedName(t *testing.T) {
 	e := newEnv(t, nil)
+	// Until the tools of the server are known, call_tool forwards the name
+	// and the answer comes from upstream: list them first.
+	var listed struct {
+		Tools []toolEntry `json:"tools"`
+	}
+	e.ok(ToolListTools, map[string]any{"server": "local"}, &listed)
 	for name, typed := range map[string]string{
 		// The test hub takes bodies up to 1 MB; the control bytes grow to six
 		// bytes each in JSON.
