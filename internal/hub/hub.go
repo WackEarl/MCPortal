@@ -373,12 +373,21 @@ func oneLine(s string) string {
 	return truncate(strings.TrimSpace(s), 120)
 }
 
+// truncate cuts s to at most n characters (runes), the last one being the
+// ellipsis that marks a cut. It walks the string once and slices by byte
+// index, so a huge s is not copied.
 func truncate(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
+	cut, count := 0, 0
+	for i := range s {
+		if count == n-1 {
+			cut = i
+		}
+		if count == n {
+			return s[:cut] + "…"
+		}
+		count++
 	}
-	r := []rune(s)
-	return string(r[:n-1]) + "…"
+	return s
 }
 
 type toolEntry struct {
