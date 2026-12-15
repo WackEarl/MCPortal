@@ -1,9 +1,32 @@
 package hub
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// schemaTool is a tool with the given input schema (as the JSON text a server
+// would send, decoded the way the client decodes it).
+func schemaTool(t *testing.T, name, schema string) *mcp.Tool {
+	t.Helper()
+	var in any
+	if err := json.Unmarshal([]byte(schema), &in); err != nil {
+		t.Fatal(err)
+	}
+	return &mcp.Tool{Name: name, InputSchema: in}
+}
+
+func bareHub(log *bytes.Buffer) *Hub {
+	return &Hub{log: slog.New(slog.NewTextHandler(log, nil))}
+}
 
 func TestCallToolChecksArgumentsAgainstInputSchema(t *testing.T) {
 	e := newEnv(t, nil)
@@ -79,4 +102,147 @@ func TestSchemaCheckComesBeforeGate(t *testing.T) {
 		t.Fatalf("approved call after refused ones = %q (error %v), want it to go through", text(res), res.IsError)
 	}
 	e.fails(ToolCallTool, good, CodeLocked) // now used up
+}
+
+// A schema that names a JSON Schema version the validator cannot apply
+// (draft-04, 2019-09, ...) would make every call to the tool fail: the call
+// passes unchecked, and the log says why. The supported versions still check.
+func TestUnsupportedSchemaVersionPassesThrough(t *testing.T) {
+	const body = `"type":"object","properties":{"y":{"type":"string"}},"required":["y"]`
+	for _, tc := range []struct {
+		dialect   string
+		supported bool
+	}{
+		{"", true},
+		{"http://json-schema.org/draft-07/schema#", true},
+		{"https://json-schema.org/draft-07/schema#", true},
+		{"https://json-schema.org/draft/2020-12/schema", true},
+		{"http://json-schema.org/draft-04/schema#", false},
+		{"http://json-schema.org/draft-06/schema#", false},
+		{"https://json-schema.org/draft/2019-09/schema", false},
+		{"http://json-schema.org/draft-07/schema", false}, // without the "#" the validator refuses it
+		{"https://example.com/my-dialect", false},
+	} {
+		var logs bytes.Buffer
+		h := bareHub(&logs)
+		schema := "{" + body + "}"
+		if tc.dialect != "" {
+			schema = fmt.Sprintf(`{"$schema":%q,%s}`, tc.dialect, body)
+		}
+		tool := schemaTool(t, "t", schema)
+		te := h.validateArguments("s", tool, json.RawMessage(`{}`))
+		if tc.supported && (te == nil || te.code != CodeInvalidArguments) {
+			t.Errorf("$schema %q: arguments without the required property = %v, want invalid_arguments", tc.dialect, te)
+		}
+		if !tc.supported {
+			if te != nil {
+				t.Errorf("$schema %q: call refused (%s), want it passed through", tc.dialect, te.msg)
+			}
+			if !strings.Contains(logs.String(), "not supported") || !strings.Contains(logs.String(), "s/t") {
+				t.Errorf("$schema %q: log %q does not say that the check is off for s/t", tc.dialect, logs.String())
+			}
+		} else if logs.Len() > 0 {
+			t.Errorf("$schema %q: unexpected log %q", tc.dialect, logs.String())
+		}
+	}
+}
+
+// The message says which rule failed and where, never the offending value.
+func TestValidationMessageNeverRepeatsValues(t *testing.T) {
+	const secret = "s3cr3t-token-value"
+	h := bareHub(&bytes.Buffer{})
+	for name, tc := range map[string]struct{ schema, args, want string }{
+		"type":       {`{"type":"object","properties":{"a":{"type":"integer"}}}`, `{"a":"` + secret + `"}`, `type: has type "string", want "integer"`},
+		"pattern":    {`{"type":"object","properties":{"a":{"type":"string","pattern":"^x+$"}}}`, `{"a":"` + secret + `"}`, "pattern:"},
+		"enum":       {`{"type":"object","properties":{"a":{"enum":["red","blue"]}}}`, `{"a":"` + secret + `"}`, "enum:"},
+		"const":      {`{"type":"object","properties":{"a":{"const":"red"}}}`, `{"a":"` + secret + `"}`, "const:"},
+		"minLength":  {`{"type":"object","properties":{"a":{"type":"string","minLength":99}}}`, `{"a":"` + secret + `"}`, "minLength:"},
+		"nested":     {`{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"boolean"}}}}}`, `{"a":{"b":"` + secret + `"}}`, `type: has type "string", want "boolean"`},
+		"newline":    {`{"type":"object","properties":{"a":{"type":"integer"}}}`, `{"a":"line1\nline2 ` + secret + `"}`, `has type "string", want "integer"`},
+		"required":   {`{"type":"object","required":["a"]}`, `{"b":"` + secret + `"}`, `missing properties: ["a"]`},
+		"additional": {`{"type":"object","additionalProperties":false}`, `{"extra":"` + secret + `"}`, `unexpected additional properties ["extra"]`},
+	} {
+		te := h.validateArguments("s", schemaTool(t, "t", tc.schema), json.RawMessage(tc.args))
+		if te == nil {
+			t.Errorf("%s: call passed, want invalid_arguments", name)
+			continue
+		}
+		if strings.Contains(te.msg, secret) || strings.Contains(te.msg, "line1") {
+			t.Errorf("%s: message repeats the value: %q", name, te.msg)
+		}
+		if strings.Contains(te.msg, "\n") {
+			t.Errorf("%s: message has more than one line: %q", name, te.msg)
+		}
+		if !strings.Contains(te.msg, tc.want) {
+			t.Errorf("%s: message %q lacks %q", name, te.msg, tc.want)
+		}
+	}
+}
+
+// A long message is cut at maxValidationMessage characters (not bytes, not at
+// the 120 of list_tools), and the names that come first survive the prefixes
+// the validator puts in front of them.
+func TestValidationMessageIsCutAtLimit(t *testing.T) {
+	h := bareHub(&bytes.Buffer{})
+	var names []string
+	for i := range 100 {
+		names = append(names, fmt.Sprintf("größe_%03d", i))
+	}
+	list, _ := json.Marshal(names)
+	schema := `{"type":"object","properties":{"outer":{"type":"object","required":` + string(list) + `}}}`
+	te := h.validateArguments("s", schemaTool(t, "t", schema), json.RawMessage(`{"outer":{}}`))
+	if te == nil {
+		t.Fatal("call passed, want invalid_arguments")
+	}
+	if !utf8.ValidString(te.msg) {
+		t.Fatalf("message is cut inside a character: %q", te.msg)
+	}
+	detail := te.msg[strings.Index(te.msg, "/properties/outer"):]
+	detail = detail[:strings.Index(detail, "; call get_tool_schema")]
+	if n := utf8.RuneCountInString(detail); n != maxValidationMessage {
+		t.Errorf("detail has %d characters, want exactly %d: %q", n, maxValidationMessage, detail)
+	}
+	if !strings.HasSuffix(detail, "…") {
+		t.Errorf("a cut message must end with an ellipsis: %q", detail)
+	}
+	if !strings.Contains(detail, "größe_000") || !strings.Contains(detail, "größe_020") {
+		t.Errorf("the first property names are missing (cut too early?): %q", detail)
+	}
+}
+
+// Many calls meet the same tools at the same time: one cached result per tool,
+// the same answer for everybody. (Run with -race in CI.)
+func TestSchemaCacheParallel(t *testing.T) {
+	h := bareHub(&bytes.Buffer{})
+	var tools []*mcp.Tool
+	for i := range 8 {
+		tools = append(tools, schemaTool(t, fmt.Sprintf("tool%d", i), `{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}`))
+	}
+	var wg sync.WaitGroup
+	for g := range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 200 {
+				tool := tools[(g+i)%len(tools)]
+				if te := h.validateArguments("s", tool, json.RawMessage(`{"n":1}`)); te != nil {
+					t.Errorf("valid call refused: %s", te.msg)
+					return
+				}
+				if te := h.validateArguments("s", tool, json.RawMessage(`{"n":"x"}`)); te == nil || te.code != CodeInvalidArguments {
+					t.Errorf("invalid call = %v, want invalid_arguments", te)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(h.schemas.m); n != len(tools) {
+		t.Errorf("cache holds %d schemas, want %d", n, len(tools))
+	}
+	// The same tool is not translated again: the cached entry is the one used.
+	first := h.schemas.m[tools[0]]
+	if first == nil || h.schemas.resolve(tools[0], h.log, "s/tool0") != first {
+		t.Error("a cached schema is translated again")
+	}
 }
