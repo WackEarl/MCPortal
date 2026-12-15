@@ -1,5 +1,5 @@
-// Browser checks of the web interface: the version footer and the status
-// page on a desktop (1280 px) and a phone (390 px). Called by
+// Browser checks of the web interface: the link to the status page and
+// the status page on a desktop (1280 px) and a phone (390 px). Called by
 // TestStatusPageBrowser:
 //   node ui.mjs <base url> status
 // Needs MCPORTAL_UI_PASSWORD: the pages are behind the sign-in.
@@ -32,8 +32,7 @@ async function shot(page, name) {
 
 const browser = await chromium.launch({ channel: process.env.MCPORTAL_AXE_CHANNEL || undefined });
 
-// The footer shows the version on every page and leads to the status page,
-// which lists the build, the checks, the servers and the update hint.
+// The navigation of every signed-in page links to the status page, which lists the build, the checks, the servers and the update hint.
 async function statusSuite() {
   for (const width of [1280, 390]) {
     const tag = `[${width}px]`;
@@ -42,20 +41,27 @@ async function statusSuite() {
     for (const path of ["/unlock", "/servers", "/status"]) {
       await page.goto(base + path, { waitUntil: "load" });
       const f = await page.evaluate(() => {
-        const a = document.querySelector("footer.site-footer a");
+        const a = document.querySelector('nav[aria-label="Pages"] a[href="/status"]');
         if (!a) return null;
         const r = a.getBoundingClientRect();
-        return { text: a.textContent.trim(), href: a.getAttribute("href"), size: parseFloat(getComputedStyle(a).fontSize), left: r.left, right: r.right, height: r.height, scrollWidth: document.documentElement.scrollWidth, innerWidth };
+        return {
+          text: a.textContent.trim(), current: a.getAttribute("aria-current"), left: r.left, right: r.right, height: r.height,
+          marked: [...document.querySelectorAll('nav[aria-label="Pages"] a[aria-current="page"]')].map((x) => x.getAttribute("href")),
+          footer: !!document.querySelector("footer"), version: document.body.innerText.includes("v9.8.7"),
+          scrollWidth: document.documentElement.scrollWidth, innerWidth,
+        };
       });
-      check(!!f, `${tag} ${path}: the footer has a link`);
+      check(!!f, `${tag} ${path}: the navigation has a link to the status page`);
       if (!f) continue;
-      check(f.text === "MCPortal v9.8.7" && f.href === "/status", `${tag} ${path}: footer link "${f.text}" -> ${f.href}`);
-      check(f.size <= 14, `${tag} ${path}: the footer text is small (${f.size}px)`);
-      check(f.left >= 0 && f.right <= f.innerWidth && f.height >= 24, `${tag} ${path}: the footer link is inside the viewport and big enough to tap (${Math.round(f.height)}px)`);
+      check(f.text === "Status" && (path === "/status") === (f.current === "page"), `${tag} ${path}: link "${f.text}", current page: ${f.current}`);
+      check(f.left >= 0 && f.right <= f.innerWidth && f.height >= 24, `${tag} ${path}: the link is inside the viewport and big enough to tap (${Math.round(f.height)}px)`);
+      check(f.marked.length === 1 && f.marked[0] === path, `${tag} ${path}: only its own navigation link is the current page (${f.marked.join(", ") || "none"})`);
+      check(!f.footer, `${tag} ${path}: no footer`);
+      check(f.version === (path === "/status"), `${tag} ${path}: the version is shown on the status page only`);
       check(f.scrollWidth <= f.innerWidth, `${tag} ${path}: no horizontal page scroll (${f.scrollWidth} > ${f.innerWidth})`);
     }
     await page.goto(base + "/unlock", { waitUntil: "load" });
-    await page.click("footer.site-footer a");
+    await page.click('nav[aria-label="Pages"] a[href="/status"]');
     await page.waitForURL("**/status");
     const info = await page.evaluate(() => {
       const text = (el) => el.innerText.replace(/\s+/g, " ").trim();
@@ -69,7 +75,7 @@ async function statusSuite() {
         scrollWidth: document.documentElement.scrollWidth, innerWidth, text: document.body.innerText,
       };
     });
-    check(info.h1 === "Status", `${tag} the footer link opens the status page`);
+    check(info.h1 === "Status", `${tag} the navigation link opens the status page`);
     check(info.kv.Version === "v9.8.7", `${tag} version ${info.kv.Version}`);
     check(info.kv.Commit === "0123456789ab", `${tag} commit ${info.kv.Commit}`);
     check(info.kv.Built === "2026-12-13 10:20 UTC", `${tag} built ${info.kv.Built}`);

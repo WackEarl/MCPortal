@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -119,6 +122,7 @@ func TestApprokLight(t *testing.T) {
 		{"refused", "", fmt.Errorf("%w: HTTP 403 forbidden", approk.ErrRefused), "failed", "refused"},
 		{"down", "", fmt.Errorf("%w: connection failed", approk.ErrUnavailable), "failed", "not reachable"},
 		{"timeout", "", context.DeadlineExceeded, "failed", "not reachable"},
+		{"unknown unavailable", "", fmt.Errorf("%w: something odd", approk.ErrUnavailable), "failed", "not reachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
@@ -261,4 +265,142 @@ func TestWebhookLight(t *testing.T) {
 	if got := lights(statusChecks(src)(t.Context()))["Webhook"]; got.State != "ok" || strings.Contains(got.Detail, "db") {
 		t.Errorf("a failed read of the last callback: %+v", got)
 	}
+}
+
+// The light with the real client: an approk that is up but answers something
+// else than its API (a redirect from a proxy, a 502, a sign-in page) is not
+// "not reachable": the light says what happened, without an address or token.
+func TestApprokLightSaysWhatApprokAnswered(t *testing.T) {
+	const token = "s3cret-token"
+	for _, tc := range []struct {
+		name       string
+		handler    http.HandlerFunc
+		wantText   string
+		wantDetail string
+	}{
+		{"redirect", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://approk.internal:8443/", http.StatusMovedPermanently)
+		}, "unexpected answer", "redirect (HTTP 301)"},
+		{"bad gateway", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "unexpected answer", "HTTP 502"},
+		{"sign-in page", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>sign in</html>")) }, "unexpected answer", "not from approk's API"},
+		{"token rejected", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }, "refused", "HTTP 401"},
+		{"working", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"summary":{"id":"mcportal-unlock","approval":"required"}}`))
+		}, "connected", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			client, err := approk.New(approk.Options{BaseURL: srv.URL, Token: token})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			src := baseSources(&now)
+			src.Approk = client
+			got := approkLight(t, statusChecks(src))
+			if got.Text != tc.wantText || !strings.Contains(got.Detail, tc.wantDetail) {
+				t.Errorf("approk light = %+v, want text %q with %q in the detail", got, tc.wantText, tc.wantDetail)
+			}
+			if s := fmt.Sprintf("%+v", got); strings.Contains(s, token) || strings.Contains(s, "approk.internal") || strings.Contains(s, "127.0.0.1") {
+				t.Errorf("the light leaks an address or the token: %s", s)
+			}
+		})
+	}
+}
+
+// Without an approk the light is "not reachable" only for what is just that:
+// a port nobody listens on.
+func TestApprokLightForAClosedPort(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	client, err := approk.New(approk.Options{BaseURL: url, Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	src := baseSources(&now)
+	src.Approk = client
+	got := approkLight(t, statusChecks(src))
+	if got.Text != "not reachable" || got.State != "failed" || !strings.Contains(got.Detail, "connection failed") {
+		t.Errorf("approk light = %+v", got)
+	}
+}
+
+// A red approk light is logged when it turns red or its reason changes, not
+// on every refresh; the return to normal is logged once.
+func TestApprokLightLogsWhenItChanges(t *testing.T) {
+	var buf syncBuffer
+	// The refresh runs in the background and reads the clock while the test
+	// moves it, so the clock has a lock.
+	var mu sync.Mutex
+	now := time.Now()
+	src := baseSources(&now)
+	src.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	src.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	f := &fakeApprok{}
+	src.Approk = f
+	checks := statusChecks(src)
+	reads := 0
+	// step lets the cache expire, sets what approk answers and waits until the
+	// read has finished (the light then says it was checked just now); the
+	// line, if any, is written by then.
+	step := func(approval string, err error) {
+		t.Helper()
+		mu.Lock()
+		now = now.Add(approkCheckTTL + time.Second)
+		mu.Unlock()
+		f.set(approval, err)
+		reads++
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			c := lights(checks(t.Context()))["approk"]
+			if f.count() >= reads && strings.Contains(c.Detail, "checked just now") {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("approk was read %d times, want %d; light %+v", f.count(), reads, c)
+			}
+		}
+	}
+	down := fmt.Errorf("%w: boom at https://approk.internal", approk.ErrUnavailable)
+	step("", down)                     // turns red: logged
+	step("", down)                     // still red, same reason
+	step("", context.DeadlineExceeded) // red, other reason: logged
+	step("required", nil)              // back to normal: logged
+	step("required", nil)              // still normal
+	step("", down)                     // red again: logged
+	log := buf.String()
+	if n := strings.Count(log, "the approk light is red"); n != 3 {
+		t.Errorf("logged the red light %d times, want 3 (turned red, other reason, red again):\n%s", n, log)
+	}
+	if n := strings.Count(log, "the approk light is back to normal"); n != 1 {
+		t.Errorf("logged the return to normal %d times, want once:\n%s", n, log)
+	}
+	if strings.Contains(log, "approk.internal") {
+		t.Errorf("the log has the address:\n%s", log)
+	}
+}
+
+// syncBuffer is a log sink the background refresh writes to while the test
+// reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

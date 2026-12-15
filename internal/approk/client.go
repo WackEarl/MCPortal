@@ -338,6 +338,11 @@ func (c *Client) ActionApproval(ctx context.Context) (string, error) {
 	if err := c.do(ctx, http.MethodGet, "/api/v1/actions/"+url.PathEscape(c.action), nil, &env); err != nil {
 		return "", err
 	}
+	if env.Summary.Approval == "" {
+		// A 200 without the setting ({}, null, another service's JSON) is
+		// not approk's answer.
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, errInvalid)
+	}
 	return env.Summary.Approval, nil
 }
 
@@ -379,13 +384,21 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// The error text may contain the URL; it is not passed on.
-		return fmt.Errorf("%w: connection failed", ErrUnavailable)
+		// The error text may contain the URL or a host name; it is not
+		// passed on.
+		if isTLSFailure(err) {
+			return fmt.Errorf("%w: %w", ErrUnavailable, errTLS)
+		}
+		return fmt.Errorf("%w: %w", ErrUnavailable, errConnection)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return fmt.Errorf("%w: reading the answer failed", ErrUnavailable)
+		if ctx.Err() != nil {
+			// approk sent its headers and then hung: no answer in time.
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %w", ErrUnavailable, errUnreadable)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var ae apiError
@@ -399,7 +412,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		return &httpError{kind: kind, status: resp.StatusCode, code: sanitizeCode(ae.Code), details: details}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: invalid answer", ErrUnavailable)
+		return fmt.Errorf("%w: %w", ErrUnavailable, errInvalid)
 	}
 	return nil
 }

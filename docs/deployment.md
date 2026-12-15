@@ -347,10 +347,10 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 ## Status page
 
-Every page shows the running version in its footer, linked to the status page at `/status`. It is behind the same sign-in as the other operator pages and shows:
+The navigation of the signed-in pages links to the status page at `/status` (the short message pages, such as an unknown request or an error, have no navigation); the running version is shown there and nowhere else. It is behind the same sign-in as the other operator pages and shows:
 
 - the version, the commit and the build date of the binary, and how long MCPortal has been running;
-- a traffic light for the database and for the servers (the two parts of `/readyz`), for the connection to [approk](approk.md) (a live read of the unlock action, kept for 30 seconds; amber when the action does not require an approval, red when approk is not reachable or refuses the token) and for the webhook (`/approk/callback`: on with the time of the last callback from the last 24 hours, or off). Without the approk binding both show as off;
+- a traffic light for the database and for the servers (the two parts of `/readyz`), for the connection to [approk](approk.md) (a live read of the unlock action, kept for 30 seconds; amber when the action does not require an approval, red when approk is not reachable, answers something that is not its API (a redirect, an error, a proxy page, a TLS handshake that fails because of the scheme or an untrusted certificate) or refuses the token; the detail line says which, with the HTTP status. The light is read when someone opens the status page, so the log gets a line, with the same reason, only then: when the light turns red or its reason changes, and once when it is back to normal) and for the webhook (`/approk/callback`: on with the time of the last callback from the last 24 hours, or off). Without the approk binding both show as off;
 - a short overview of the servers: how many there are, how many in each state, and their names. Errors and details stay on the servers page.
 
 It shows no tokens, addresses or paths.
