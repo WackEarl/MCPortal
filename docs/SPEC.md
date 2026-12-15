@@ -61,7 +61,7 @@ File `MCPORTAL_CONFIG` (default `/config/mcp.json`), top level `mcpServers` and 
 | `command`, `args`, `env` | stdio server. The type is derived from `command`. |
 | `type: "http"`, `url`, `headers` | Streamable HTTP upstream. Without `type` the type is derived from `url`. `headers` carries a fixed `Authorization`. |
 | `allowTools`, `denyTools` | Patterns: exact or `prefix*`. Filtered tools are invisible (not in `list_tools`, `toolCount`) and are rejected with "unknown tool" **before** the server is woken. |
-| `unlock` | `true` or `{tools: [...], maxMinutes}`; default `tools: ["*"]`, `maxMinutes` 240, range 0–240. |
+| `unlock` | `true` or `{tools: [...], maxMinutes, lockUnlessReadOnly}`; default `tools: ["*"]`, `maxMinutes` 240, range 0–240, `lockUnlessReadOnly` off. With `lockUnlessReadOnly: true` and no `tools`, only tools that are not reported read-only are locked (7.4). |
 | `rateLimit` | Call limit per tool: `{"send_mail": {"calls": 3, "perMinutes": 60}}` (see 12.9). Off without it. Any mistake → `config_error`. |
 | `idleMinutes` | Idle sleep per stdio server; otherwise `MCPORTAL_IDLE_MINUTES`, default 60. |
 | `description` | Shown in `list_servers`. |
@@ -128,9 +128,9 @@ Streamable HTTP via the go-sdk, **stateless** (every request authenticated on it
 ### 5.1 Tools
 | Tool | Arguments | Answer / behaviour |
 |---|---|---|
-| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8), `cpuPercent` (its CPU use since the previous status request, in percent of one core; absent otherwise, 12.8); for locks additionally `locked`, `lockedTools`, `unlockedTools` (for the calling bot: the tools it holds a time window for, each as `{tool, unlockedUntil}`). Never wakes anything. |
-| `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`. Filters applied. |
-| `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations. |
+| `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8), `cpuPercent` (its CPU use since the previous status request, in percent of one core; absent otherwise, 12.8); for locks additionally `locked`, `lockedTools`, `lockedUnlessReadOnly` (present and `true` if the server has `lockUnlessReadOnly`, 7.4), `unlockedTools` (for the calling bot: the tools it holds a time window for, each as `{tool, unlockedUntil}`). Never wakes anything. |
+| `list_tools` | `server` | Names, one-liners (first line, ≤120 characters), annotations unchanged from the upstream, `hasOutputSchema`, `locked` (true if a call needs an unlock, including by `lockUnlessReadOnly`, 7.4). Filters applied. |
+| `get_tool_schema` | `server`, `tool` | Full description, `inputSchema`, `outputSchema`, annotations, `locked`. |
 | `call_tool` | `server`, `tool`, `arguments?` | Gate → filter → wake if needed → call. Upstream result unchanged (content, `structuredContent`, `_meta`, `isError`). |
 | `wake_server` | `server` | Starts an on-demand server (blocks until `up`, 120 s). For always-connected HTTP servers: error "always running"; for servers with `wake` it starts the container. The answer has `server`, `status` and, for a running stdio server, `memoryBytes` and `cpuPercent` (12.8). `cpuPercent` needs an earlier status reading of the running process, so it is absent right after a start (the usual case for a wake) and present when the server was already running. |
 | `sleep_server` | `server` | Stops immediately; restarted on the next call. The answer has `server` and `status`. |
@@ -179,6 +179,15 @@ Auth → bot's server list → filter (unknown?) → schema check → call limit
 
 ### 7.3 Audit
 Table `audit`: time, actor, event (`request_created`, `granted_via_approk|password|cli`, `denied`, `expired`, `grant_used`, `grant_revoked`, `login_ok|fail`, `token_*`), bot, server, tool, request ID. **No arguments**, only the hash. Visible in `/unlock` and via `mcportal audit`.
+
+### 7.4 Lock by annotation (`lockUnlessReadOnly`)
+`unlock: {"lockUnlessReadOnly": true}` also locks every tool of the server that the server does **not** report with `readOnlyHint: true`, so a new or unknown writing tool is closed without anyone editing the config. It is **off by default**: a server without the option locks exactly what `tools` names, as before.
+
+- **Rule:** a tool is locked if a pattern of `tools` matches it **or** (option on) the server does not report it read-only. A tool without annotations, with `readOnlyHint: false`, with `readOnlyHint: true` together with `destructiveHint: true` (the hints contradict each other, so the claim is not believed) and a tool that is not in the tool list all count as not read-only. If a server lists a name more than once, the tool is read-only only if every entry says so. Without `tools` the option is the whole rule (`tools` then defaults to none instead of `["*"]`); with `tools` both apply. `"tools": []` stays an error.
+- **Annotations are not trusted, they only lock more.** The hint comes from the server. It never opens a tool that a pattern of `tools` names, and a tool that is not listed or whose annotations are not known is locked. It can still keep a tool *open* that no pattern names: a server that claims `readOnlyHint: true` for a writing tool is believed. For servers that are not trusted to describe themselves, name the tools in `tools` (`["*"]` locks all).
+- **Fail closed:** a server whose tools are not known yet (never started, no snapshot) has no annotations to read, so every tool is locked until `list_tools` (or a first start) has fetched them; the gate acts before anything is woken. The hint is read from the last tool list (live or snapshot); a server that changes an annotation between two sessions is read as of its last list.
+- **Where it acts:** the same decision is used by the gate of `call_tool`, `list_tools` and `get_tool_schema` (`locked`), `request_unlock` (a tool that is not locked is refused: "call it directly") and the operator's unlock in advance. Order of checks is unchanged: bot's server list → tool filter → schema check → unlock gate. A tool that a filter hides stays `unknown_tool`. The CLI (`mcportal unlock`) does not know the tool list and therefore accepts any tool name of such a server.
+- **Config:** `lockUnlessReadOnly` must be `true` or `false` (`null` = off); any other value, an unknown field or `tools: []` puts the server out of service (`config_error`), like every mistake in `unlock`. A change is applied by the hot reload.
 
 ---
 

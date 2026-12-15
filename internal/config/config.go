@@ -99,8 +99,14 @@ type Config struct {
 
 // Unlock holds the lock settings of a server.
 type Unlock struct {
-	// Tools are the locked tools (exact names or "prefix*").
+	// Tools are the locked tools (exact names or "prefix*"). Empty only
+	// with LockUnlessReadOnly.
 	Tools []string
+	// LockUnlessReadOnly also locks every tool that the server does not
+	// report with readOnlyHint: true (a tool without annotations, or one
+	// that is not in the tool list, counts as not read-only). It adds to
+	// Tools and never takes a tool out of it.
+	LockUnlessReadOnly bool
 	// MaxMinutes is the longest time-window grant (0..240).
 	MaxMinutes int
 }
@@ -174,12 +180,20 @@ func (s *Server) Filter() *toolfilter.Filter {
 	return toolfilter.New(s.AllowTools, s.DenyTools)
 }
 
-// Locked reports whether tool is locked by the unlock settings.
-func (s *Server) Locked(tool string) bool {
+// Locked reports whether tool is locked by the unlock settings. readOnly says
+// whether the server reported readOnlyHint: true for the tool; pass false if
+// that is not known (it locks more, never less). The hint is the server's own
+// claim and is not trusted: it only matters for a server with
+// LockUnlessReadOnly, it can only keep a tool open that no pattern of Tools
+// matches, and it never opens a tool that Tools names.
+func (s *Server) Locked(tool string, readOnly bool) bool {
 	if s.Unlock == nil {
 		return false
 	}
-	return toolfilter.MatchAny(s.Unlock.Tools, tool)
+	if toolfilter.MatchAny(s.Unlock.Tools, tool) {
+		return true
+	}
+	return s.Unlock.LockUnlessReadOnly && !readOnly
 }
 
 // HasUnlock reports whether any served server has unlock settings.
@@ -583,15 +597,22 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 		return nil, nil
 	}
 	var obj struct {
-		Tools      *[]string `json:"tools"`
-		MaxMinutes *int      `json:"maxMinutes"`
+		Tools              *[]string `json:"tools"`
+		MaxMinutes         *int      `json:"maxMinutes"`
+		LockUnlessReadOnly *bool     `json:"lockUnlessReadOnly"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&obj); err != nil {
-		return nil, errors.New("must be true or an object with only \"tools\" and \"maxMinutes\"")
+		return nil, errors.New("must be true or an object with only \"tools\", \"maxMinutes\" and \"lockUnlessReadOnly\" (true or false)")
 	}
 	u := &Unlock{Tools: []string{"*"}, MaxMinutes: DefaultUnlockMaxMinutes}
+	if obj.LockUnlessReadOnly != nil && *obj.LockUnlessReadOnly {
+		// Without "tools" the option is the whole rule: only the tools that
+		// are not read-only are locked.
+		u.LockUnlessReadOnly = true
+		u.Tools = nil
+	}
 	if obj.Tools != nil {
 		if len(*obj.Tools) == 0 {
 			return nil, errors.New("\"tools\" must not be empty")
