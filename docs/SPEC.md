@@ -135,7 +135,7 @@ Streamable HTTP via the go-sdk, **stateless** (every request authenticated on it
 | `lock_server` | `server` | Ends the bot's own grants for the server; can never unlock anything. |
 
 ### 5.2 Errors
-Tool errors (`isError: true`) with text `<code>: <message>` and a structured `code`: `unknown_server`, `unknown_tool`, `server_down`, `wake_timeout`, `locked`, `deny_cooldown`, `denied`, `invalid_arguments`, `upstream_error`, `timeout`, `config_error`. Messages name the state and the next step; never hosts, headers, env values or paths.
+Tool errors (`isError: true`) with text `<code>: <message>` and a structured `code`: `unknown_server`, `unknown_tool`, `server_down`, `wake_timeout`, `locked`, `deny_cooldown`, `denied`, `invalid_arguments`, `upstream_error`, `timeout`, `config_error`. Messages name the state and the next step; never hosts, headers, env values or paths. `unknown_tool` adds up to three similar names ("did you mean"), taken only from the tools the bot may see.
 
 ### 5.3 Gate order
 Auth → filter (unknown?) → unlock gate → wake → call. The filter acts before the wake, the gate before every forward.
