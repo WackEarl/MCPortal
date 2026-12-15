@@ -54,6 +54,9 @@ type UnlockRequest struct {
 	// ArgsSize is their full size, so a larger value means "not stored".
 	Arguments string
 	ArgsSize  int
+	// Reason is what the bot said it needs the unlock for (request_unlock).
+	// It is bot-written text and must be escaped where it is shown.
+	Reason string
 }
 
 // MaxStoredArguments is the largest argument text kept for the password
@@ -179,7 +182,7 @@ func (s *Store) AuditPage(ctx context.Context, limit, offset int) ([]AuditEntry,
 }
 
 const requestCols = `id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at,
-	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size`
+	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size, reason`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -187,7 +190,7 @@ func scanRequest(row scanner) (UnlockRequest, error) {
 	var r UnlockRequest
 	var created, expires, decided int64
 	err := row.Scan(&r.ID, &r.Code, &r.Bot, &r.Server, &r.Tool, &r.ArgHash, &r.Minutes, &r.State,
-		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL, &r.Arguments, &r.ArgsSize)
+		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL, &r.Arguments, &r.ArgsSize, &r.Reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -260,9 +263,9 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 	if len(r.Arguments) > MaxStoredArguments {
 		r.Arguments = ""
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at, arguments, args_size)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
-		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt), r.Arguments, r.ArgsSize); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at, arguments, args_size, reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt), r.Arguments, r.ArgsSize, r.Reason); err != nil {
 		return r, false, fmt.Errorf("create request: %w", err)
 	}
 	if err := s.audit(ctx, tx, AuditEntry{Actor: r.Bot, Event: "request_created", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID,
