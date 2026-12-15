@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/supervisor"
 )
 
 func toolsNamed(names ...string) []*mcp.Tool {
@@ -290,5 +292,39 @@ func TestUnknownToolLogEntryIsShort(t *testing.T) {
 	}
 	if n := buf.Len(); n == 0 || n > 1200 {
 		t.Errorf("log entry has %d bytes, want it short but present: %q", n, buf.String())
+	}
+}
+
+// An upstream error can carry a whole response body, and the server name of an
+// unknown server is bot input: neither may fill the log or the message.
+func TestFailCutsErrorTextAndServerName(t *testing.T) {
+	var buf bytes.Buffer
+	h := New(nil, Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	body := strings.Repeat("é", 100_000)
+	if _, err := h.fail(t.Context(), ToolCallTool, "local", errors.New("upstream said: "+body)); err != nil {
+		t.Fatal(err)
+	}
+	if n := buf.Len(); n == 0 || n > 1500 {
+		t.Errorf("log entry has %d bytes, want it short but present", n)
+	}
+	if !utf8.ValidString(buf.String()) {
+		t.Errorf("log entry is cut inside a character")
+	}
+
+	buf.Reset()
+	typed := strings.Repeat("s", 1<<20)
+	res, err := h.fail(t.Context(), ToolCallTool, typed, supervisor.ErrUnknownServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := buf.Len(); n == 0 || n > 1000 {
+		t.Errorf("log entry for a long server name has %d bytes, want it short but present", n)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if len(text) > 400 {
+		t.Errorf("message for a long server name has %d bytes, want it cut: %.200q", len(text), text)
+	}
+	if !strings.HasPrefix(text, string(CodeUnknownServer)+": ") {
+		t.Errorf("message = %.200q", text)
 	}
 }

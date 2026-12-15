@@ -243,10 +243,16 @@ func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *tool
 	return a, nil
 }
 
-// fail logs internal details and returns the mapped tool error.
+// maxLoggedError caps (in characters) the error text of a failed meta-tool in
+// the log: an upstream error can carry a whole response body.
+const maxLoggedError = 500
+
+// fail logs internal details and returns the mapped tool error. The server
+// name is bot input (an unknown one is not bounded by anything), so the log
+// gets it cut like the message does.
 func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.CallToolResult, error) {
 	te := mapError(ctx, server, err)
-	h.log.Info("meta-tool failed", "tool", tool, "server", server, "code", string(te.code), "error", err.Error())
+	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", truncate(err.Error(), maxLoggedError))
 	return errorResult(te), nil
 }
 

@@ -68,7 +68,7 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 	}
 	switch {
 	case errors.Is(err, supervisor.ErrUnknownServer):
-		return errorf(CodeUnknownServer, "unknown server %q; call list_servers for the available servers", server)
+		return errorf(CodeUnknownServer, "unknown server %q; call list_servers for the available servers", shorten(server, maxTypedLen))
 	case errors.Is(err, supervisor.ErrConfig):
 		return errorf(CodeConfigError, "server %q has a config error and is not served; the operator has to fix the configuration", server)
 	case errors.Is(err, supervisor.ErrWakeTimeout):
