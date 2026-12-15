@@ -638,3 +638,96 @@ func TestCarriesBot(t *testing.T) {
 		t.Error("CarriesBot(\"nope\") = true, want false")
 	}
 }
+
+func TestFixedHeaders(t *testing.T) {
+	srv := newReceiver(t, nil)
+	var res results
+	r := rcv("wake", srv.URL)
+	r.Headers = map[string]string{
+		"Authorization": "Bearer HOOK-KEY-123",
+		"X-Custom":      "1",
+		// Even if a caller hands them over, the ones MCPortal sets win.
+		"Content-Type":         "text/plain",
+		events.HeaderSignature: "forged",
+		events.HeaderEvent:     "forged",
+	}
+	d := start(t, fast(&res), r)
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "homey", "server": "mail"})
+	h := srv.wait(t, 1)[0]
+
+	for header, want := range map[string]string{
+		"Authorization": "Bearer HOOK-KEY-123", "X-Custom": "1",
+		events.HeaderEvent: "unlock_granted", "Content-Type": "application/json",
+	} {
+		if got := h.header.Get(header); got != want {
+			t.Errorf("header %s = %q, want %q", header, got, want)
+		}
+	}
+	// The signature header stays, and it is the real one.
+	if !approk.Verify(secret, h.header.Get(events.HeaderSignature), h.body, time.Now()) {
+		t.Errorf("the signature %q does not verify", h.header.Get(events.HeaderSignature))
+	}
+	res.wait(t, "wake/delivered", 1)
+
+	// A receiver without headers sends none of them.
+	other := newReceiver(t, nil)
+	d.SetReceivers([]events.Receiver{rcv("plain", other.URL)})
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "homey", "server": "mail"})
+	if got := other.wait(t, 1)[0].header.Get("Authorization"); got != "" {
+		t.Errorf("Authorization = %q, want none", got)
+	}
+}
+
+// The fixed headers are part of the receiver: a reload that changes them
+// replaces it, and the next delivery carries the new value.
+func TestFixedHeadersChangeAppliesOnSetReceivers(t *testing.T) {
+	srv := newReceiver(t, nil)
+	var res results
+	r := rcv("wake", srv.URL)
+	r.Headers = map[string]string{"Authorization": "Bearer old"}
+	d := start(t, fast(&res), r)
+	d.Emit(events.ServerUp, nil)
+	if got := srv.wait(t, 1)[0].header.Get("Authorization"); got != "Bearer old" {
+		t.Fatalf("Authorization = %q, want the old key", got)
+	}
+
+	r.Headers = map[string]string{"Authorization": "Bearer new"}
+	d.SetReceivers([]events.Receiver{r})
+	d.Emit(events.ServerUp, nil)
+	if got := srv.wait(t, 2)[1].header.Get("Authorization"); got != "Bearer new" {
+		t.Errorf("Authorization = %q, want the new key", got)
+	}
+}
+
+// The values of the fixed headers are secrets: not in a log line when the
+// delivery fails.
+func TestLogsDoNotLeakHeaderValues(t *testing.T) {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	log := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	}), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv := newReceiver(t, func(int) int { return http.StatusUnauthorized })
+	var res results
+	opts := fast(&res)
+	opts.Logger = log
+	r := rcv("wake", srv.URL)
+	r.Retries = 1
+	r.Headers = map[string]string{"Authorization": "Bearer HEADERSECRET123"}
+	d := start(t, opts, r)
+	d.Emit(events.UnlockGranted, map[string]any{"bot": "homey", "server": "mail"})
+	res.wait(t, "wake/failed", 1)
+	mu.Lock()
+	logs := buf.String()
+	mu.Unlock()
+	if !strings.Contains(logs, "wake") {
+		t.Fatalf("the failure is not logged:\n%s", logs)
+	}
+	for _, leak := range []string{"HEADERSECRET123", "Bearer", "Authorization"} {
+		if strings.Contains(logs, leak) {
+			t.Errorf("log contains %q:\n%s", leak, logs)
+		}
+	}
+}
