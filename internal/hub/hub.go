@@ -89,7 +89,8 @@ type Hub struct {
 	server *mcp.Server
 	opts   Options
 
-	access atomic.Pointer[config.Access]
+	access  atomic.Pointer[config.Access]
+	schemas schemaCache
 
 	mu            sync.Mutex
 	unlockVisible bool
@@ -487,8 +488,8 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	})
 }
 
-// callTool follows the gate order: filter (unknown?) → unlock gate → wake →
-// call. Authentication happens before the request reaches the hub.
+// callTool follows the gate order: filter (unknown?) → schema check → unlock
+// gate → wake → call. Authentication happens before the request reaches the hub.
 func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if h.opts.OnCall == nil {
 		return h.forwardCall(ctx, req)
@@ -557,6 +558,21 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			return errorResult(errorf(CodeInvalidArguments, "the arguments of the call are refused: %s", argsProblem(err))), nil
 		}
 		a.Arguments = canon
+	}
+	// The arguments must fit the tool's input schema. This runs after the
+	// filter (the tool exists for this bot, so the answer reveals nothing
+	// hidden) and before the unlock gate, so a call that cannot work never
+	// uses up a single-call approval. A tool whose schema cannot be used is
+	// let through.
+	if info.ToolsKnown {
+		for _, t := range info.Tools {
+			if t.Name == a.Tool {
+				if te := h.validateArguments(a.Server, t, a.Arguments); te != nil {
+					return errorResult(te), nil
+				}
+				break
+			}
+		}
 	}
 	// Gate before every forward to a locked tool (fail closed).
 	if info.Config.Locked(a.Tool) {
