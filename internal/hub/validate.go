@@ -57,7 +57,7 @@ func (h *Hub) validateArguments(server string, t *mcp.Tool, arguments json.RawMe
 	}
 	schema, err := json.Marshal(t.InputSchema)
 	if err != nil || string(schema) == "null" {
-		return nil
+		return nil //nolint:nilerr // an unusable schema lets the call through
 	}
 	rs := h.schemas.resolve(string(schema), h.log, server+"/"+t.Name)
 	if rs == nil {
@@ -67,7 +67,7 @@ func (h *Hub) validateArguments(server string, t *mcp.Tool, arguments json.RawMe
 	if len(arguments) > 0 && string(arguments) != "null" {
 		dec := json.NewDecoder(bytes.NewReader(arguments))
 		if err := dec.Decode(&instance); err != nil {
-			return nil // not valid JSON: refused earlier by Canonical
+			return nil //nolint:nilerr // not valid JSON: refused earlier by Canonical
 		}
 	}
 	if err := rs.Validate(instance); err != nil {
