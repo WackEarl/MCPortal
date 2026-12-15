@@ -197,8 +197,11 @@ func TestValidationMessageIsCutAtLimit(t *testing.T) {
 	if !utf8.ValidString(te.msg) {
 		t.Fatalf("message is cut inside a character: %q", te.msg)
 	}
-	detail := te.msg[strings.Index(te.msg, "/properties/outer"):]
-	detail = detail[:strings.Index(detail, "; call get_tool_schema")]
+	i := strings.Index(te.msg, "/properties/outer")
+	if i < 0 {
+		t.Fatalf("message does not say where the rule sits: %q", te.msg)
+	}
+	detail, _, _ := strings.Cut(te.msg[i:], "; call get_tool_schema")
 	if n := utf8.RuneCountInString(detail); n != maxValidationMessage {
 		t.Errorf("detail has %d characters, want exactly %d: %q", n, maxValidationMessage, detail)
 	}
@@ -220,9 +223,7 @@ func TestSchemaCacheParallel(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for g := range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range 200 {
 				tool := tools[(g+i)%len(tools)]
 				if te := h.validateArguments("s", tool, json.RawMessage(`{"n":1}`)); te != nil {
@@ -234,7 +235,7 @@ func TestSchemaCacheParallel(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if n := len(h.schemas.m); n != len(tools) {
