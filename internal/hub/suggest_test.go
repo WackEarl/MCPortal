@@ -3,8 +3,10 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -12,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/supervisor"
 )
 
 func toolsNamed(names ...string) []*mcp.Tool {
@@ -290,5 +293,127 @@ func TestUnknownToolLogEntryIsShort(t *testing.T) {
 	}
 	if n := buf.Len(); n == 0 || n > 1200 {
 		t.Errorf("log entry has %d bytes, want it short but present: %q", n, buf.String())
+	}
+}
+
+// An upstream error can carry a whole response body, and the server name of an
+// unknown server is bot input: neither may fill the log or the message.
+func TestFailCutsErrorTextAndServerName(t *testing.T) {
+	var buf bytes.Buffer
+	h := New(nil, Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	body := strings.Repeat("é", 100_000)
+	if _, err := h.fail(t.Context(), ToolCallTool, "local", errors.New("upstream said: "+body)); err != nil {
+		t.Fatal(err)
+	}
+	if n := buf.Len(); n == 0 || n > 1500 {
+		t.Errorf("log entry has %d bytes, want it short but present", n)
+	}
+	if !utf8.ValidString(buf.String()) {
+		t.Errorf("log entry is cut inside a character")
+	}
+
+	buf.Reset()
+	typed := strings.Repeat("s", 1<<20)
+	res, err := h.fail(t.Context(), ToolCallTool, typed, supervisor.ErrUnknownServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := buf.Len(); n == 0 || n > 1000 {
+		t.Errorf("log entry for a long server name has %d bytes, want it short but present", n)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if len(text) > 400 {
+		t.Errorf("message for a long server name has %d bytes, want it cut: %.200q", len(text), text)
+	}
+	if !strings.HasPrefix(text, string(CodeUnknownServer)+": ") {
+		t.Errorf("message = %.200q", text)
+	}
+	if !strings.Contains(buf.String(), "…") {
+		t.Errorf("log entry for a long server name has no cut mark: %.300q", buf.String())
+	}
+	if !strings.Contains(text, "…") {
+		t.Errorf("message for a long server name has no cut mark: %.200q", text)
+	}
+}
+
+// A multi-byte server name must be cut between characters, in the message and
+// in the log, whatever byte the limit falls on.
+func TestFailCutsMultiByteServerNameBetweenCharacters(t *testing.T) {
+	var buf bytes.Buffer
+	h := New(nil, Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	for _, unit := range []string{"ö", "ß🙂", "🙂", "a🙂ö"} {
+		name := strings.Repeat(unit, 400)
+		buf.Reset()
+		res, err := h.fail(t.Context(), ToolCallTool, name, supervisor.ErrUnknownServer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		rest, ok := strings.CutPrefix(text, string(CodeUnknownServer)+": unknown server ")
+		if !ok {
+			t.Fatalf("%q: message = %.200q", unit, text)
+		}
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			t.Fatalf("%q: no quoted server name in %.200q", unit, text)
+		}
+		shown, err := strconv.Unquote(quoted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, ok := strings.CutSuffix(shown, "…")
+		if !ok {
+			t.Errorf("%q: shown name %.200q does not end in the cut mark", unit, shown)
+		}
+		if !utf8.ValidString(body) || strings.ContainsRune(body, utf8.RuneError) {
+			t.Errorf("%q: shown name is cut inside a character: %.200q", unit, shown)
+		}
+		if !strings.HasPrefix(name, body) || len(body) > maxTypedLen {
+			t.Errorf("%q: shown name is no prefix of at most %d bytes: %d bytes", unit, maxTypedLen, len(body))
+		}
+		if !utf8.ValidString(buf.String()) || strings.ContainsRune(buf.String(), utf8.RuneError) || !strings.Contains(buf.String(), "…") {
+			t.Errorf("%q: log entry is cut inside a character or has no cut mark: %.300q", unit, buf.String())
+		}
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"empty", "", 5, ""},
+		{"shorter", "abc", 5, "abc"},
+		{"exactly n", "abcde", 5, "abcde"},
+		{"one over", "abcdef", 5, "abcd…"},
+		{"long", strings.Repeat("x", 1000), 5, "xxxx…"},
+		{"multi-byte fits", "äöüßé", 5, "äöüßé"},
+		{"multi-byte cut", "äöüßéà", 5, "äöüß…"},
+		{"emoji cut", "🙂🙂🙂🙂🙂🙂", 3, "🙂🙂…"},
+		{"mixed widths", "aä🙂b€c", 4, "aä🙂…"},
+		{"n is 1", "abc", 1, "…"},
+		{"n is 1, one rune", "a", 1, "a"},
+		{"n is 0", "abc", 0, "…"},
+		{"n is 0, empty", "", 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncate(tt.in, tt.n)
+			if got != tt.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tt.in, tt.n, got, tt.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncate(%q, %d) = %q is not valid UTF-8", tt.in, tt.n, got)
+			}
+		})
+	}
+}
+
+func TestTruncateDoesNotCopyTheInput(t *testing.T) {
+	s := strings.Repeat("é", 1<<20)
+	if n := testing.AllocsPerRun(10, func() { _ = truncate(s, 500) }); n > 1 {
+		t.Errorf("truncate allocates %v times, want at most 1 (the result)", n)
 	}
 }
