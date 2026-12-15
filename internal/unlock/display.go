@@ -47,3 +47,13 @@ func CleanReason(s string) (string, error) {
 	}
 	return s, nil
 }
+
+// QuoteForDisplay prepares text written by a model for a place where it sits
+// between double quotes (the reason in approk): backslash and double quote
+// are written as \\ and \", so that the text cannot end the quotation and
+// pass off what follows as part of the message, and invisible characters are
+// written out like EscapeInvisible does. A typed backslash and an escape
+// written by EscapeInvisible stay apart (\\u202e against \u202e).
+func QuoteForDisplay(s string) string {
+	return EscapeInvisible(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s))
+}

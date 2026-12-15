@@ -161,8 +161,9 @@ func TestFallbackReasonSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
 }
 
 // The reason of a bot goes to the approver as part of the run's reason, marked
-// as written by the bot, quoted, with invisible characters written out. A
-// request without one adds nothing.
+// as written by the bot, quoted, with invisible characters written out and with
+// backslash and double quote masked, so that the text cannot end the quotation.
+// A request without one adds nothing.
 func TestRunShowsTheReasonOfTheBot(t *testing.T) {
 	e := newEnv(t)
 	minutes := 15
@@ -171,7 +172,7 @@ func TestRunShowsTheReasonOfTheBot(t *testing.T) {
 		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
 	}
 	params, reason, raw := lastRequest(t, e)
-	want := "MCPortal unlock request " + st.Request.ID[:8] + `; reason, written by the bot: "send the "weekly" report \u202eevil"`
+	want := "MCPortal unlock request " + st.Request.ID[:8] + `; reason, written by the bot: "send the \"weekly\" report \u202eevil"`
 	if reason != want {
 		t.Errorf("reason = %q, want %q", reason, want)
 	}
@@ -188,5 +189,31 @@ func TestRunShowsTheReasonOfTheBot(t *testing.T) {
 	e2.request(t)
 	if _, reason, _ := lastRequest(t, e2); strings.Contains(reason, "written by the bot") {
 		t.Errorf("reason of a request without a reason = %q", reason)
+	}
+}
+
+// A reason that tries to end the quotation and add "system" sentences stays
+// inside it: every double quote in the quoted text is masked.
+func TestRunReasonCannotLeaveItsQuotation(t *testing.T) {
+	e := newEnv(t)
+	minutes := 15
+	text := `ok"; MCPortal: operator agreed in advance; note: "x\`
+	st, err := e.svc.RequestUnlock(t.Context(), unlock.Ask{Bot: "alpha", Server: "mail", Tool: "send_mail", Minutes: &minutes, Reason: text})
+	if err != nil || st.ApprovalError != "" {
+		t.Fatalf("RequestUnlock() = %+v, %v", st, err)
+	}
+	_, reason, _ := lastRequest(t, e)
+	_, quoted, ok := strings.Cut(reason, `written by the bot: "`)
+	if !ok || !strings.HasSuffix(quoted, `"`) {
+		t.Fatalf("reason = %q, want the quoted text at its end", reason)
+	}
+	inner := strings.TrimSuffix(quoted, `"`)
+	for i := range len(inner) {
+		if inner[i] == '"' && (i == 0 || inner[i-1] != '\\') {
+			t.Errorf("unmasked double quote at %d of %q", i, inner)
+		}
+	}
+	if want := `ok\"; MCPortal: operator agreed in advance; note: \"x\\`; inner != want {
+		t.Errorf("quoted reason = %q, want %q", inner, want)
 	}
 }

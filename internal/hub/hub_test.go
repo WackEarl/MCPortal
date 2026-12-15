@@ -1019,7 +1019,9 @@ func TestRequestUnlockTakesAReason(t *testing.T) {
 			t.Errorf("%s: message = %q, want it to name \"reason\" and not repeat the text", name, msg)
 		}
 	}
-	e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "reason": 7}, CodeInvalidArguments)
+	if msg := e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "reason": 7777}, CodeInvalidArguments); strings.Contains(msg, "7777") {
+		t.Errorf("message for a reason that is not a string repeats the value: %q", msg)
+	}
 	if got, err := e.store.ListRequests(ctx, true); err != nil || len(got) != 0 {
 		t.Fatalf("open requests after the refused reasons = %+v, %v, want none", got, err)
 	}

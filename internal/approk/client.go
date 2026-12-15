@@ -210,7 +210,7 @@ func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short str
 		reason += ": one call of " + r.Tool + " on " + r.Server
 	}
 	if r.Reason != "" {
-		reason += `; reason, written by the bot: "` + unlock.EscapeInvisible(r.Reason) + `"`
+		reason += `; reason, written by the bot: "` + unlock.QuoteForDisplay(r.Reason) + `"`
 	}
 	switch {
 	case tooLarge:

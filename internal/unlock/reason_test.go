@@ -86,3 +86,25 @@ func TestRequestWithoutReasonHasNone(t *testing.T) {
 		t.Fatalf("Gate() = %+v, want a request without reason", le)
 	}
 }
+
+func TestQuoteForDisplay(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"plain", "send the report", "send the report"},
+		{"double quote", `a"b`, `a\"b`},
+		{"backslash", `a\b`, `a\\b`},
+		{"both", `a\"b`, `a\\\"b`},
+		{"invisible character is written out", "a\u202eb\u200bc", `a\u202eb\u200bc`},
+		{"a typed escape differs from a real character", `a\u202eb`, `a\\u202eb`},
+		{"markup stays text", "<b>x</b>", "<b>x</b>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := QuoteForDisplay(tt.in); got != tt.want {
+				t.Errorf("QuoteForDisplay(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+	if got := QuoteForDisplay("a\u202eb"); got == QuoteForDisplay(`a\u202eb`) {
+		t.Errorf("a real direction override and its typed escape look the same: %q", got)
+	}
+}
