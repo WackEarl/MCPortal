@@ -11,8 +11,11 @@
 //     bounded number of retries with growing waits.
 //   - Every attempt is signed with HMAC-SHA256 over the timestamp and the
 //     body: X-Mcportal-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>.
-//   - Redirects are not followed, and receiver URLs and secrets never reach
-//     a log line or an error.
+//   - A receiver can add fixed headers (for example "Authorization: Bearer
+//     <key>") for endpoints that do not verify the signature; the signature
+//     headers stay.
+//   - Redirects are not followed, and receiver URLs, secrets and the values
+//     of the fixed headers never reach a log line or an error.
 //
 // The package only depends on the standard library.
 package events
@@ -29,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -73,6 +77,11 @@ type Receiver struct {
 	Name   string
 	URL    string
 	Secret string
+	// Headers are fixed extra request headers (canonical names, resolved
+	// values), for endpoints that want for example "Authorization: Bearer
+	// <key>". Their values are secrets: they are never logged or shown. The
+	// configuration refuses the names MCPortal sets itself.
+	Headers map[string]string
 	// Types are the event types it wants, sorted; nil or empty means all.
 	Types []string
 	// Bots and Servers narrow the events down by the "bot" and "server" field
@@ -115,7 +124,7 @@ func CarriesBot(typ string) bool {
 // equal reports whether two receivers deliver the same way.
 func (r Receiver) equal(o Receiver) bool {
 	return r.Name == o.Name && r.URL == o.URL && r.Secret == o.Secret && r.Timeout == o.Timeout &&
-		r.Retries == o.Retries && slices.Equal(r.Types, o.Types) &&
+		r.Retries == o.Retries && maps.Equal(r.Headers, o.Headers) && slices.Equal(r.Types, o.Types) &&
 		slices.Equal(r.Bots, o.Bots) && slices.Equal(r.Servers, o.Servers)
 }
 
@@ -382,6 +391,10 @@ func (d *Dispatcher) attempt(r Receiver, ev Event, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.URL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%w: bad request", errPermanent)
+	}
+	// The fixed headers first: whatever they hold, the ones below win.
+	for k, v := range r.Headers {
+		req.Header.Set(k, v)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "mcportal/"+d.opts.Version)

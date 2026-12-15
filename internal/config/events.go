@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,13 +27,18 @@ const (
 	// DefaultEventRetries and MaxEventRetries bound the repeats after a failure.
 	DefaultEventRetries = 3
 	MaxEventRetries     = 5
+	// MaxEventHeaders, MaxEventHeaderName and MaxEventHeaderValue bound the
+	// fixed headers of a receiver (the value after ${VAR} expansion).
+	MaxEventHeaders     = 8
+	MaxEventHeaderName  = 64
+	MaxEventHeaderValue = 4096
 )
 
 // eventNamePattern is the pattern of receiver names; they appear in metrics
 // and logs.
 var eventNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "bots": true, "servers": true, "timeoutSeconds": true, "retries": true}
+var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "bots": true, "servers": true, "timeoutSeconds": true, "retries": true, "headers": true}
 
 // parseEvents reads the top-level "events" object: signed webhook receivers
 // keyed by name. The object itself must be an object (otherwise the whole
@@ -123,6 +129,11 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 			return r, err
 		}
 	}
+	if v, ok := fields["headers"]; ok {
+		if r.Headers, err = parseEventHeaders(v, lookup); err != nil {
+			return r, err
+		}
+	}
 	if v, ok := fields["timeoutSeconds"]; ok {
 		var n int
 		if err := json.Unmarshal(v, &n); err != nil || n < 1 || n > MaxEventTimeoutSeconds {
@@ -138,6 +149,86 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 		r.Retries = n
 	}
 	return r, nil
+}
+
+// reservedEventHeaders are the header names a receiver cannot set: the ones
+// MCPortal sets itself and the ones that frame the request.
+var reservedEventHeaders = map[string]bool{
+	"Host": true, "Content-Type": true, "Content-Length": true, "User-Agent": true,
+	"Transfer-Encoding": true, "Connection": true, "Keep-Alive": true, "Upgrade": true,
+	"Te": true, "Trailer": true, "Expect": true,
+}
+
+// reservedHeaderPrefix is the prefix of the headers MCPortal sets
+// (X-Mcportal-Signature, -Event and -Delivery), in canonical form.
+const reservedHeaderPrefix = "X-Mcportal-"
+
+// parseEventHeaders reads "headers": a non-empty object of header name to
+// string, the values with ${VAR} expanded. It returns the headers under their
+// canonical names. The errors name the problem and, for a valid name, the
+// header; they never contain a value (usually a secret) and never echo an
+// invalid name.
+func parseEventHeaders(raw json.RawMessage, lookup LookupFunc) (map[string]string, error) {
+	var in map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &in); err != nil || len(in) == 0 {
+		return nil, errors.New("\"headers\" must be a non-empty object of header names and string values")
+	}
+	if len(in) > MaxEventHeaders {
+		return nil, fmt.Errorf("\"headers\" has more than %d headers", MaxEventHeaders)
+	}
+	out := make(map[string]string, len(in))
+	for _, name := range slices.Sorted(maps.Keys(in)) {
+		if len(name) > MaxEventHeaderName || !validHeaderName(name) {
+			return nil, errors.New("\"headers\" has an invalid header name (letters, digits and !#$%&'*+-.^_`|~, at most 64 characters)")
+		}
+		canon := textproto.CanonicalMIMEHeaderKey(name)
+		if reservedEventHeaders[canon] || strings.HasPrefix(canon, reservedHeaderPrefix) {
+			return nil, fmt.Errorf("header %q is set by MCPortal and cannot be overridden", canon)
+		}
+		if _, dup := out[canon]; dup {
+			return nil, fmt.Errorf("header %q is listed twice (names are not case-sensitive)", canon)
+		}
+		var s string
+		if err := json.Unmarshal(in[name], &s); err != nil || s == "" {
+			return nil, fmt.Errorf("header %q must have a non-empty string value", canon)
+		}
+		v, err := Expand(s, lookup)
+		if err != nil {
+			if mv, ok := errors.AsType[*MissingVarError](err); ok {
+				return nil, fmt.Errorf("header %q: %w", canon, mv)
+			}
+			return nil, fmt.Errorf("header %q: invalid ${...} expression", canon)
+		}
+		switch {
+		case v == "":
+			return nil, fmt.Errorf("header %q is empty", canon)
+		case len(v) > MaxEventHeaderValue:
+			return nil, fmt.Errorf("header %q is longer than %d bytes", canon, MaxEventHeaderValue)
+		case strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }):
+			return nil, fmt.Errorf("header %q contains a control character (a line break, for example, from a secret file)", canon)
+		case v != strings.Trim(v, " \t"):
+			return nil, fmt.Errorf("header %q must not start or end with a space", canon)
+		}
+		out[canon] = v
+	}
+	return out, nil
+}
+
+// validHeaderName reports whether s is an HTTP field name (an RFC 9110 token).
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // nameList reads a filter list: a non-empty list of valid names without
