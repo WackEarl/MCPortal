@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `call_tool` checks the arguments against the tool's `inputSchema` before it forwards the call. A call that does not fit is refused with `invalid_arguments` and a message that names the problem and points to `get_tool_schema`. The check runs after the tool filter and before the unlock gate: it never tells a bot anything about a tool it may not see, and a call that does not fit never uses up a single-call approval. A tool whose schema cannot be used is let through (and noted in the log); the check only runs once the server's tools are known, so waking a sleeping server is not changed.
+- `call_tool` checks the arguments against the tool's `inputSchema` before it forwards the call. A call that does not fit is refused with `invalid_arguments` and a message that names the problem and points to `get_tool_schema`. The check runs after the tool filter and before the unlock gate: it never tells a bot anything about a tool it may not see, and a call that does not fit never uses up a single-call approval. A tool whose schema cannot be used is let through (and noted in the log); this includes a schema whose `$schema` names a JSON Schema version other than draft-07 or 2020-12 (draft-04, 2019-09, ...), which the validator cannot apply. The check only runs once the server's tools are known: for a server whose tools are not known yet (it has not been up) there is no schema check, and waking a sleeping server is not changed. The message names the rule and where it was broken, never a value of the arguments.
 
 ### Changed
 
