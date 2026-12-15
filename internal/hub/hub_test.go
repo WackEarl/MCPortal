@@ -1002,3 +1002,40 @@ func TestLockedCallRefusesAmbiguousArgumentsBeforeRequest(t *testing.T) {
 type rawJSON string
 
 func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
+
+// request_unlock takes an optional reason, which is kept with the request; a
+// reason that is too long, has a line break or is not text is refused with
+// invalid_arguments, and the answer never repeats it.
+func TestRequestUnlockTakesAReason(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := t.Context()
+
+	for name, reason := range map[string]string{
+		"too long":   strings.Repeat("a", unlock.MaxReasonRunes+1),
+		"line break": "first line\nsecond line",
+	} {
+		msg := e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "reason": reason}, CodeInvalidArguments)
+		if !strings.Contains(msg, "reason") || strings.Contains(msg, "first line") || strings.Contains(msg, "aaaa") {
+			t.Errorf("%s: message = %q, want it to name \"reason\" and not repeat the text", name, msg)
+		}
+	}
+	if msg := e.fails(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "reason": 7777}, CodeInvalidArguments); strings.Contains(msg, "7777") {
+		t.Errorf("message for a reason that is not a string repeats the value: %q", msg)
+	}
+	if got, err := e.store.ListRequests(ctx, true); err != nil || len(got) != 0 {
+		t.Fatalf("open requests after the refused reasons = %+v, %v, want none", got, err)
+	}
+
+	var pending struct {
+		Status string     `json:"status"`
+		Unlock unlockInfo `json:"unlock"`
+	}
+	e.ok(ToolRequestUnlock, map[string]any{"server": "mail", "tool": "send_mail", "reason": " mail the monthly report "}, &pending)
+	if pending.Status != "pending" {
+		t.Fatalf("request_unlock = %+v", pending)
+	}
+	r, err := e.store.GetRequest(ctx, pending.Unlock.RequestID)
+	if err != nil || r.Reason != "mail the monthly report" {
+		t.Errorf("stored request = %+v, %v, want the trimmed reason", r, err)
+	}
+}

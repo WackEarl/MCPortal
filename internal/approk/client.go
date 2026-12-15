@@ -209,6 +209,9 @@ func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short str
 	if r.Minutes == 0 {
 		reason += ": one call of " + r.Tool + " on " + r.Server
 	}
+	if r.Reason != "" {
+		reason += `; reason, written by the bot: "` + unlock.QuoteForDisplay(r.Reason) + `"`
+	}
 	switch {
 	case tooLarge:
 		reason += fmt.Sprintf("; the arguments are too large to show (%d bytes)", r.ArgsSize)

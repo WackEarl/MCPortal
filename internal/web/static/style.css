@@ -124,6 +124,7 @@ section.block { margin-top: 2.25rem; }
 .activity-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-actor { font-weight: 500; }
 .activity-event { overflow-wrap: anywhere; }
+td.reason { overflow-wrap: anywhere; }
 
 /* Cards, notices */
 .card { display: block; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.3rem; margin: .85rem 0; box-shadow: var(--shadow); color: inherit; }

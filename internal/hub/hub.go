@@ -198,6 +198,7 @@ func (h *Hub) tools() []metaTool {
 			"server":  serverProp,
 			"minutes": map[string]any{"type": "integer", "minimum": 0, "maximum": config.MaxUnlockMinutes, "description": "Duration; 0 means only the next call"},
 			"tool":    toolProp,
+			"reason":  map[string]any{"type": "string", "maxLength": unlock.MaxReasonRunes, "description": "Optional: what you need the unlock for, one short line. The operator sees it marked as written by the bot"},
 		}, "server", "tool"),
 			Description: "Ask the operator to unlock one locked tool of a server for some minutes. The unlock covers that tool and no other. Answers with a code to tell the operator. A locked call without unlock creates a request for exactly that call."}, h.requestUnlock},
 		{&mcp.Tool{Name: ToolLockServer, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
@@ -222,6 +223,7 @@ type args struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
 	Minutes   *int            `json:"minutes"`
+	Reason    string          `json:"reason"`
 }
 
 func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *toolError) {
@@ -699,7 +701,7 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if !ok || h.opts.Unlocker == nil {
 		return errorResult(errorf(CodeLocked, "unlocking is not available on this MCPortal; ask the operator")), nil
 	}
-	st, err := h.opts.Unlocker.RequestUnlock(ctx, unlock.Ask{Bot: bot, Server: a.Server, Tool: a.Tool, Minutes: a.Minutes})
+	st, err := h.opts.Unlocker.RequestUnlock(ctx, unlock.Ask{Bot: bot, Server: a.Server, Tool: a.Tool, Minutes: a.Minutes, Reason: a.Reason})
 	if err != nil {
 		return errorResult(h.unlockError(ctx, ToolRequestUnlock, a.Server, err)), nil
 	}
