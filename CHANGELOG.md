@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- An unknown tool name in `call_tool` and `get_tool_schema` now answers with up to three similar names ("did you mean ..."), for example after a typo or different separators. The names come only from the tools the bot may see: tools hidden by `allowTools`/`denyTools` are never offered, so the error reveals nothing `list_tools` does not. A server whose tools are not yet known (sleeping, never started) gives no suggestions; the call is not delayed or woken for it.
+- An unknown tool name in `call_tool` and `get_tool_schema` now answers with up to three similar names ("did you mean ..."), for example after a typo or different separators. The names come only from the tools the bot may see: tools hidden by `allowTools`/`denyTools` are never offered, so the error reveals nothing `list_tools` does not. A server whose tools are not yet known (sleeping, never started) gives no suggestions; the call is not delayed or woken for it. A name longer than 128 characters (no tool name can be) gets no suggestions, and a tool is offered for a longer input that merely contains its name only if the name is at least half of what was typed (`env` is not offered for `get_environment`).
 
 ## [1.0.3] - 2026-12-13
 
