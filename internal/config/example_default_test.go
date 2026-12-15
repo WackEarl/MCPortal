@@ -61,7 +61,7 @@ func TestDefaultConfigIsUsableAsIs(t *testing.T) {
 		{"memory", "delete_relations", true},
 		{"fetch", "fetch", true},
 	} {
-		if got := cfg.Servers[tc.server].Locked(tc.tool); got != tc.locked {
+		if got := cfg.Servers[tc.server].Locked(tc.tool, false); got != tc.locked {
 			t.Errorf("%s/%s locked = %v, want %v", tc.server, tc.tool, got, tc.locked)
 		}
 	}

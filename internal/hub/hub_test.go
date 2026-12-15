@@ -147,7 +147,7 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 		return info.Config.Unlock.MaxMinutes, true
 	}, ToolLocked: func(server, tool string) bool {
 		info, err := sv.Info(server)
-		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
+		return err == nil && info.Config.Error == "" && info.Locked(tool)
 	}})
 	spy := &retrySpy{Backend: sv}
 	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,

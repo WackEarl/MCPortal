@@ -462,12 +462,18 @@ func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
 	}
 }
 
-// toolLockedOf says from the supervisor's current config whether a tool of a
-// server is locked.
-func toolLockedOf(sv *supervisor.Supervisor) func(server, tool string) bool {
+// infoSource is what toolLockedOf needs from the supervisor.
+type infoSource interface {
+	Info(name string) (supervisor.Info, error)
+}
+
+// toolLockedOf says from the supervisor's current config and tool list
+// whether a tool of a server is locked (request_unlock and the unlock in
+// advance ask this, so it must be the decision of the gate).
+func toolLockedOf(sv infoSource) func(server, tool string) bool {
 	return func(server, tool string) bool {
 		info, err := sv.Info(server)
-		return err == nil && info.Config.Error == "" && info.Config.Locked(tool)
+		return err == nil && info.Config.Error == "" && info.Locked(tool)
 	}
 }
 
@@ -533,7 +539,7 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 		case s.Kind == config.KindDocker:
 			log.Info("docker sandbox server", "server", name, "network", s.Sandbox.Network, "memoryBytes", s.Sandbox.MemoryBytes)
 		case s.Unlock != nil:
-			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "maxMinutes", s.Unlock.MaxMinutes)
+			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "lockUnlessReadOnly", s.Unlock.LockUnlessReadOnly, "maxMinutes", s.Unlock.MaxMinutes)
 		}
 	}
 	for _, w := range cfg.Warnings {
