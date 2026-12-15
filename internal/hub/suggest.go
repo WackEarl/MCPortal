@@ -20,6 +20,7 @@ const maxTypedLen = 128
 // see (after the tool filter): a name that is filtered for the bot is never
 // offered, so the error reveals nothing list_tools does not.
 func suggestTools(typed string, visible []*mcp.Tool) []string {
+	raw := typed
 	typed = strings.TrimSpace(typed)
 	if typed == "" || len(typed) > maxTypedLen {
 		return nil
@@ -34,13 +35,16 @@ func suggestTools(typed string, visible []*mcp.Tool) []string {
 		name := strings.ToLower(t.Name)
 		score := -1
 		switch {
-		case name == typed:
-			// The exact name is a visible tool: nothing to suggest.
+		case t.Name == raw:
+			// The exact name is a visible tool: nothing to suggest. (Compared
+			// as typed: a name that differs in case is a typo to help with.)
 			continue
+		case name == typed:
+			score = 0 // only the case (or surrounding spaces) differs: the best hit
 		case normalize(name) == normalize(typed):
-			score = 0 // only separators or case differ
+			score = 1 // separators differ
 		case len(typed) >= 3 && (strings.HasPrefix(name, typed) || strings.Contains(name, typed)):
-			score = 1
+			score = 2
 		case len(name) >= 3 && len(name)*2 >= len(typed) && strings.Contains(typed, name):
 			// The tool name is most of what was typed ("echo_tool" for echo).
 			// A short name inside a long input says nothing: "env" is in
@@ -52,7 +56,7 @@ func suggestTools(typed string, visible []*mcp.Tool) []string {
 				continue // the distance is at least the length difference
 			}
 			if d := editDistance(name, typed); d <= limit {
-				score = 1 + d
+				score = 2 + d
 			}
 		}
 		if score >= 0 {

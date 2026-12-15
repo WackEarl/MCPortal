@@ -1,11 +1,17 @@
 package hub
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/config"
 )
 
 func toolsNamed(names ...string) []*mcp.Tool {
@@ -28,6 +34,10 @@ func TestSuggestTools(t *testing.T) {
 		{"prefix", "read_", []string{"read_logs", "read_status"}},
 		{"too far", "completely_different", nil},
 		{"exact visible name", "echo", nil},
+		{"case only", "Send_Mail", []string{"send_mail"}},
+		{"mixed case", "SEND_mail", []string{"send_mail"}},
+		{"upper case", "ECHO", []string{"echo"}},
+		{"surrounding spaces", " echo ", []string{"echo"}},
 		{"empty", "", nil},
 		{"two letters never match by prefix", "se", nil},
 		{"short tool inside a long input is no match", "get_environment", nil},
@@ -42,6 +52,10 @@ func TestSuggestTools(t *testing.T) {
 				t.Errorf("suggestTools(%q) = %v, want %v", tc.typed, got, tc.want)
 			}
 		})
+	}
+	// A hit that differs only in case comes before every other hit.
+	if got, want := suggestTools("Read_Logs", toolsNamed("read_log", "read-logs", "read_logs", "read_logs_all")), []string{"read_logs", "read-logs", "read_log"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("suggestTools(Read_Logs) = %v, want %v", got, want)
 	}
 	if got := suggestTools("read", toolsNamed("read_a", "read_b", "read_c", "read_d", "read_e")); len(got) != maxSuggestions {
 		t.Errorf("got %d suggestions, want at most %d", len(got), maxSuggestions)
@@ -189,5 +203,86 @@ func TestEditDistanceMatchesFullMatrix(t *testing.T) {
 				t.Fatalf("editDistance(%q, %q) = %d, want %d", a, b, got, want)
 			}
 		}
+	}
+}
+
+// The typed name is not limited to the 128 characters of a tool name: the
+// message and the log entry must stay short whatever the bot sends.
+func TestUnknownToolShortensTheTypedName(t *testing.T) {
+	e := newEnv(t, nil)
+	for name, typed := range map[string]string{
+		// The test hub takes bodies up to 1 MB; the control bytes grow to six
+		// bytes each in JSON.
+		"900 KB of letters":       strings.Repeat("x", 900<<10),
+		"150 KB of control bytes": strings.Repeat("\x00", 150<<10),
+		"400 KB of multibyte":     strings.Repeat("ä", 200<<10),
+		"just over the limit":     strings.Repeat("y", maxTypedLen+1),
+	} {
+		for _, tool := range []string{ToolCallTool, ToolGetToolSchema} {
+			t.Run(name+"/"+tool, func(t *testing.T) {
+				res := e.call(tool, map[string]any{"server": "local", "tool": typed})
+				if !res.IsError {
+					t.Fatalf("%s succeeded, want unknown_tool", tool)
+				}
+				body, _ := json.Marshal(res)
+				if n := len(text(res)); n > 800 {
+					t.Errorf("text content has %d bytes, want it short", n)
+				}
+				if n := len(body); n > 2000 {
+					t.Errorf("result has %d bytes, want it short", n)
+				}
+				if !strings.Contains(text(res), "…") {
+					t.Errorf("message %q does not show that the name was cut", text(res))
+				}
+			})
+		}
+	}
+	// A name at the limit is shown whole.
+	long := strings.Repeat("z", maxTypedLen)
+	if msg := e.fails(ToolCallTool, map[string]any{"server": "local", "tool": long}, CodeUnknownTool); !strings.Contains(msg, long) || strings.Contains(msg, "…") {
+		t.Errorf("message %q does not show the %d-character name whole", msg, maxTypedLen)
+	}
+}
+
+func TestShorten(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"short", "echo", 8, "echo"},
+		{"at the limit", "echo", 4, "echo"},
+		{"cut", "echo_tool", 4, "echo…"},
+		{"not in the middle of a rune", "aä", 2, "a…"},
+		{"after a whole rune", "aäb", 3, "aä…"},
+		{"invalid bytes", "\xff\xff\xff", 2, "\xff\xff…"},
+		{"empty", "", 4, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shorten(tc.in, tc.n)
+			if got != tc.want {
+				t.Errorf("shorten(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+			if !utf8.ValidString(got) && utf8.ValidString(tc.in) {
+				t.Errorf("shorten(%q, %d) = %q is not valid UTF-8", tc.in, tc.n, got)
+			}
+		})
+	}
+}
+
+// h.fail logs the error it was given: for an unknown tool that is the message,
+// which must not carry the whole typed name into the log.
+func TestUnknownToolLogEntryIsShort(t *testing.T) {
+	var buf bytes.Buffer
+	h := New(nil, Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	typed := strings.Repeat("\x00", 1<<20)
+	te := unknownTool("local", typed, &config.Server{}, toolsNamed("echo"))
+	if _, err := h.fail(t.Context(), ToolGetToolSchema, "local", te); err != nil {
+		t.Fatal(err)
+	}
+	if n := buf.Len(); n == 0 || n > 1200 {
+		t.Errorf("log entry has %d bytes, want it short but present: %q", n, buf.String())
 	}
 }
