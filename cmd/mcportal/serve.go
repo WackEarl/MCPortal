@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -534,6 +536,9 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 			log.Info("docker sandbox server", "server", name, "network", s.Sandbox.Network, "memoryBytes", s.Sandbox.MemoryBytes)
 		case s.Unlock != nil:
 			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "maxMinutes", s.Unlock.MaxMinutes)
+		}
+		if s.Error == "" && len(s.RateLimits) > 0 {
+			log.Info("call limits", "server", name, "tools", slices.Sorted(maps.Keys(s.RateLimits)))
 		}
 	}
 	for _, w := range cfg.Warnings {

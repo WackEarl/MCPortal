@@ -79,6 +79,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	add("allowTools", !slices.Equal(o.AllowTools, c.AllowTools))
 	add("denyTools", !slices.Equal(o.DenyTools, c.DenyTools))
 	add("unlock", !unlockEqual(o.Unlock, c.Unlock))
+	add("rateLimit", !maps.Equal(o.RateLimits, c.RateLimits))
 	add("idleMinutes", o.IdleMinutes != c.IdleMinutes)
 	add("description", o.Description != c.Description)
 	add("wake", !wakeSettingsEqual(o.Wake, c.Wake))

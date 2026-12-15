@@ -28,6 +28,9 @@ const (
 	CodeUpstreamError    Code = "upstream_error"
 	CodeTimeout          Code = "timeout"
 	CodeConfigError      Code = "config_error"
+	// CodeRateLimited is a call refused because the call limit of the tool is
+	// used up.
+	CodeRateLimited Code = "rate_limited"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
@@ -37,6 +40,8 @@ type toolError struct {
 	code   Code
 	msg    string
 	unlock *unlockInfo // set for locked calls with a pending request
+	// retryAfter is set for rate_limited: whole seconds until a call may work.
+	retryAfter int
 }
 
 func (e *toolError) Error() string { return string(e.code) + ": " + e.msg }
@@ -50,13 +55,15 @@ type errorPayload struct {
 	Code    Code        `json:"code"`
 	Message string      `json:"message"`
 	Unlock  *unlockInfo `json:"unlock,omitempty"`
+	// RetryAfterSeconds is set for rate_limited.
+	RetryAfterSeconds int `json:"retryAfterSeconds,omitempty"`
 }
 
 func errorResult(e *toolError) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError:           true,
 		Content:           []mcp.Content{&mcp.TextContent{Text: e.Error()}},
-		StructuredContent: errorPayload{Code: e.code, Message: e.msg, Unlock: e.unlock},
+		StructuredContent: errorPayload{Code: e.code, Message: e.msg, Unlock: e.unlock, RetryAfterSeconds: e.retryAfter},
 	}
 }
 
