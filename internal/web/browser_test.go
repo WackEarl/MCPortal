@@ -83,9 +83,10 @@ func statusServers() []ServerStatus {
 	}
 }
 
-// TestStatusPageBrowser: every page has the version in a small footer link to
-// the status page, which shows the build, the lights, the server overview and
-// the update hint, on a phone and on a desktop, without sideways scrolling.
+// TestStatusPageBrowser: every page has a link to the status page in the
+// navigation, and the status page shows the build, the lights, the server
+// overview and the update hint, on a phone and on a desktop, without sideways
+// scrolling.
 func TestStatusPageBrowser(t *testing.T) {
 	dir, node := nodeScript(t, "playwright")
 	e := newEnvWith(t, true, statusOptions(t))

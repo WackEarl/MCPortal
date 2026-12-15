@@ -82,7 +82,7 @@ type Options struct {
 	// http on a LAN. Browsers send Secure cookies only over https (and to
 	// localhost).
 	InsecureCookies bool
-	// Build is shown in the footer of every page and on the status page.
+	// Build is shown on the status page.
 	Build Build
 	// Checks returns the lights of the status page; nil shows none.
 	Checks func(context.Context) []Check
@@ -625,9 +625,6 @@ func (p *Pages) auditLog(w http.ResponseWriter, r *http.Request, _ store.Operato
 
 func (p *Pages) render(w http.ResponseWriter, status int, name string, data map[string]any) {
 	var buf bytes.Buffer
-	if data != nil {
-		data["Version"] = strings.TrimSpace(p.opts.Build.Version) // the footer of every page
-	}
 	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
 		p.log.Error("rendering a page failed", "page", name, "error", err.Error())
 		http.Error(w, "internal error", http.StatusInternalServerError)

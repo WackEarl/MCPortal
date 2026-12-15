@@ -380,12 +380,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 			return ctx.Err()
 		}
 		// The error text may contain the URL; it is not passed on.
-		return fmt.Errorf("%w: connection failed", ErrUnavailable)
+		return fmt.Errorf("%w: %w", ErrUnavailable, errConnection)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return fmt.Errorf("%w: reading the answer failed", ErrUnavailable)
+		return fmt.Errorf("%w: %w", ErrUnavailable, errUnreadable)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var ae apiError
@@ -399,7 +399,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		return &httpError{kind: kind, status: resp.StatusCode, code: sanitizeCode(ae.Code), details: details}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: invalid answer", ErrUnavailable)
+		return fmt.Errorf("%w: %w", ErrUnavailable, errInvalid)
 	}
 	return nil
 }

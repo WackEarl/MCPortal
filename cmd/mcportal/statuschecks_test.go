@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -119,6 +122,7 @@ func TestApprokLight(t *testing.T) {
 		{"refused", "", fmt.Errorf("%w: HTTP 403 forbidden", approk.ErrRefused), "failed", "refused"},
 		{"down", "", fmt.Errorf("%w: connection failed", approk.ErrUnavailable), "failed", "not reachable"},
 		{"timeout", "", context.DeadlineExceeded, "failed", "not reachable"},
+		{"unreadable", "", fmt.Errorf("%w: something odd", approk.ErrUnavailable), "failed", "not reachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
@@ -260,5 +264,99 @@ func TestWebhookLight(t *testing.T) {
 	src.LastDelivery = func(context.Context) (time.Time, bool, error) { return time.Time{}, false, errors.New("db") }
 	if got := lights(statusChecks(src)(t.Context()))["Webhook"]; got.State != "ok" || strings.Contains(got.Detail, "db") {
 		t.Errorf("a failed read of the last callback: %+v", got)
+	}
+}
+
+// The light with the real client: an approk that is up but answers something
+// else than its API (a redirect from a proxy, a 502, a sign-in page) is not
+// "not reachable": the light says what happened, without an address or token.
+func TestApprokLightSaysWhatApprokAnswered(t *testing.T) {
+	const token = "s3cret-token"
+	for _, tc := range []struct {
+		name       string
+		handler    http.HandlerFunc
+		wantText   string
+		wantDetail string
+	}{
+		{"redirect", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://approk.internal:8443/", http.StatusMovedPermanently)
+		}, "unexpected answer", "redirect (HTTP 301)"},
+		{"bad gateway", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "unexpected answer", "HTTP 502"},
+		{"sign-in page", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>sign in</html>")) }, "unexpected answer", "not from approk's API"},
+		{"token rejected", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }, "refused", "HTTP 401"},
+		{"working", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"summary":{"id":"mcportal-unlock","approval":"required"}}`))
+		}, "connected", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			client, err := approk.New(approk.Options{BaseURL: srv.URL, Token: token})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			src := baseSources(&now)
+			src.Approk = client
+			got := approkLight(t, statusChecks(src))
+			if got.Text != tc.wantText || !strings.Contains(got.Detail, tc.wantDetail) {
+				t.Errorf("approk light = %+v, want text %q with %q in the detail", got, tc.wantText, tc.wantDetail)
+			}
+			if s := fmt.Sprintf("%+v", got); strings.Contains(s, token) || strings.Contains(s, "approk.internal") || strings.Contains(s, "127.0.0.1") {
+				t.Errorf("the light leaks an address or the token: %s", s)
+			}
+		})
+	}
+}
+
+// Without an approk the light is "not reachable" only for what is just that:
+// a port nobody listens on.
+func TestApprokLightForAClosedPort(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	client, err := approk.New(approk.Options{BaseURL: url, Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	src := baseSources(&now)
+	src.Approk = client
+	got := approkLight(t, statusChecks(src))
+	if got.Text != "not reachable" || got.State != "failed" || !strings.Contains(got.Detail, "connection failed") {
+		t.Errorf("approk light = %+v", got)
+	}
+}
+
+// A red approk light is logged once, with the reason, not on every refresh.
+func TestApprokLightLogsWhenItTurnsRed(t *testing.T) {
+	var buf strings.Builder
+	now := time.Now()
+	src := baseSources(&now)
+	src.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	f := &fakeApprok{err: fmt.Errorf("%w: boom at https://approk.internal", approk.ErrUnavailable)}
+	src.Approk = f
+	checks := statusChecks(src)
+	approkLight(t, checks)
+	now = now.Add(approkCheckTTL + time.Second)
+	checks(t.Context())
+	waitCalls(t, f, 2)
+	now = now.Add(approkCheckTTL + time.Second)
+	approkLight(t, checks)
+	log := buf.String()
+	if n := strings.Count(log, "the approk light is red"); n != 1 {
+		t.Errorf("logged %d times, want once:\n%s", n, log)
+	}
+	if strings.Contains(log, "approk.internal") {
+		t.Errorf("the log has the address:\n%s", log)
+	}
+}
+
+func waitCalls(t *testing.T, f *fakeApprok, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); f.count() < n; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("approk was read %d times, want %d", f.count(), n)
+		}
 	}
 }

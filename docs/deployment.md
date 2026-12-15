@@ -322,10 +322,10 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 ## Status page
 
-Every page shows the running version in its footer, linked to the status page at `/status`. It is behind the same sign-in as the other operator pages and shows:
+The navigation of every signed-in page links to the status page at `/status`; the running version is shown there and nowhere else. It is behind the same sign-in as the other operator pages and shows:
 
 - the version, the commit and the build date of the binary, and how long MCPortal has been running;
-- a traffic light for the database and for the servers (the two parts of `/readyz`), for the connection to [approk](approk.md) (a live read of the unlock action, kept for 30 seconds; amber when the action does not require an approval, red when approk is not reachable or refuses the token) and for the webhook (`/approk/callback`: on with the time of the last callback from the last 24 hours, or off). Without the approk binding both show as off;
+- a traffic light for the database and for the servers (the two parts of `/readyz`), for the connection to [approk](approk.md) (a live read of the unlock action, kept for 30 seconds; amber when the action does not require an approval, red when approk is not reachable, answers something that is not its API (a redirect, an error, a proxy page) or refuses the token; the detail line says which, with the HTTP status, and the log has one line when the light turns red) and for the webhook (`/approk/callback`: on with the time of the last callback from the last 24 hours, or off). Without the approk binding both show as off;
 - a short overview of the servers: how many there are, how many in each state, and their names. Errors and details stay on the servers page.
 
 It shows no tokens, addresses or paths.

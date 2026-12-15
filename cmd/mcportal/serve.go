@@ -242,6 +242,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			CallbackOn:   approver != nil && settings.ApprokCallbackSecret != "",
 			LastDelivery: db.LastDelivery,
 			Now:          time.Now,
+			Log:          log,
 		}),
 		Store: db, Unlock: us, LockedServers: lockedServers(sv), Servers: statusPageServers(sv), Logger: log, SecretKey: secretKey,
 		ClientIP: authn.ClientIP, InsecureCookies: strings.HasPrefix(settings.PublicURL, "http://"),

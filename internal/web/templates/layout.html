@@ -14,7 +14,7 @@
     <img class="logo logo-dark" src="/static/logo-dark.svg" alt="">
   </a>
   <div class="header-actions">
-  {{if .CSRF}}<nav class="nav" aria-label="Pages"><a href="/servers"{{if eq .Nav "servers"}} aria-current="page"{{end}}>Servers</a><a href="/unlock"{{if eq .Nav "unlock"}} aria-current="page"{{end}}>Unlock</a></nav>
+  {{if .CSRF}}<nav class="nav" aria-label="Pages"><a href="/servers"{{if eq .Nav "servers"}} aria-current="page"{{end}}>Servers</a><a href="/unlock"{{if eq .Nav "unlock"}} aria-current="page"{{end}}>Unlock</a><a href="/status"{{if eq .Nav "status"}} aria-current="page"{{end}}>Status</a></nav>
   <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Sign out</button></form>{{end}}
   <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
     <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -24,5 +24,4 @@
 </header>
 <main id="main" tabindex="-1">
 {{end}}
-{{define "foot"}}</main>
-<footer class="site-footer"><a href="/status" aria-label="Status, MCPortal {{.Version}}">MCPortal {{.Version}}</a></footer></body></html>{{end}}
+{{define "foot"}}</main></body></html>{{end}}
