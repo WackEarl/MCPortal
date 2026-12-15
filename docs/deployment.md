@@ -55,6 +55,30 @@ docker compose exec mcportal mcportal doctor
 
 Or hand them over as files and let MCPortal create them at start, see [Provisioning from files](#provisioning-from-files).
 
+## Default mcp.json
+
+You do not have to write an `mcp.json` before the first start. At the start of `mcportal serve`, MCPortal looks at the config file (`MCPORTAL_CONFIG`, `/config/mcp.json` in the image):
+
+- **The file does not exist, or is empty** (0 bytes, or only spaces and line breaks): MCPortal writes [`examples/mcp.json`](../examples/mcp.json) to it (the image has a copy of exactly that file) and logs `no config yet: wrote the example servers as the default config` with the path, the action, the mode and the size.
+- **The file has any content:** it is never touched, not even when it is broken. A broken file stops the start with its error, as before.
+
+`mcportal validate`, `doctor` and the other commands never write the file.
+
+**An accidentally emptied file is replaced too.** Before, an empty `mcp.json` stopped the start; now the example servers start for every bot with a token (`everything`, `time` and `memory` are open) instead of your own, possibly locked ones. The log line above tells it; keep a copy of your `mcp.json` (it is part of the [backup](#upgrade-and-backup)).
+
+The example lists four servers that run in this image without a secret, each at an exact version: `everything` (demo tools, open), `time` (time and time zones, open), `memory` (a knowledge graph in `/cache/memory.jsonl`; reading and adding is open, `delete_*` needs an [unlock](../README.md#-how-an-unlock-works) of up to 30 minutes) and `fetch` (reads web pages; it can reach every address MCPortal can, so the whole server is locked, up to 15 minutes at a time). The packages are pinned, but their dependencies are resolved when a server first starts; for a lock file with hashes use [fixed packages](#fixed-packages) (`"package": "npm:…"`). Nothing runs at the start: a server starts at the first call. Keep what you use, remove the rest (`everything` is only for trying things out) and add your own; MCPortal reloads the file when it changes.
+
+The file is written to a temporary file in the same directory, synced, and put in place in one step, so MCPortal never reads half of it; it gets mode 0600 and the owner of the process (root in the image), which is what `serve` and `mcportal doctor` ask for. If the path is a single file that is mounted into the container and cannot be replaced, an empty file is filled in place and keeps its mode (look at the permission warning of the log). Writing is checked once more right before an empty file is replaced, so a file that gets content in the meantime is kept; a window of a few microseconds is left. Filling a mounted single file in place, and the rename that stands in on a file system without hard links, are not atomic. A mount that is read-only, a directory that is missing or one that root cannot write only gives a warning, and the start then fails with the usual "read config" error.
+
+To use it, mount a directory or a volume at `/config` instead of the single file:
+
+```yaml
+    volumes:
+      - mcportal-config:/config   # holds mcp.json; created at the first start
+```
+
+Without a mount at `/config` the file is written into the container and is gone when the container is recreated (the next start writes the example again, which discards your edits): always mount `/config`. Mounting a host directory works the same, if root can write to it (owner root, or `chown root:root`; the image drops `DAC_OVERRIDE`). Do not bind-mount a single `./mcp.json` that does not exist yet: Docker creates a directory of that name and MCPortal leaves it alone. Change the file later with `docker compose cp mcportal:/config/mcp.json .`, edit, and `docker compose cp mcp.json mcportal:/config/mcp.json` (then `docker compose exec mcportal chmod 600 /config/mcp.json`; `cp` into a running container keeps the owner of the copy), or by editing it in the volume on the host.
+
 ## Provisioning from files
 
 MCPortal can create the operator password and the bots' tokens at start from files, so that nobody has to run a command in the container or copy a value out of it. You hand the files over (container secrets, a mounted directory), MCPortal reads them.
@@ -109,7 +133,7 @@ MCPortal itself runs as root inside the container, but only with `SETUID`, `SETG
 
 | Path | Owner | Purpose |
 | --- | --- | --- |
-| `/config/mcp.json` | read-only mount | the configuration (hot reload) |
+| `/config/mcp.json` | read-only mount, or root 0600 when [created at the first start](#default-mcpjson) | the configuration (hot reload) |
 | `/data` | root, 0700 | SQLite database: tokens, grants, requests, audit, password hash |
 | `/packages` | root, 0755 | installed [fixed packages](#fixed-packages) and the lock file: MCPortal writes it, the servers can read and run it but not change it |
 | `/cache` | 10001 | `HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR` and `XDG_CACHE_HOME` of the servers, so that restarts and on-demand starts do not download everything again |

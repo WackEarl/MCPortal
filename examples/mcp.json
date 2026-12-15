@@ -3,15 +3,27 @@
     "everything": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-everything@2.4.1"],
-      "description": "Reference server with demo tools; open to every bot",
+      "description": "Reference server with demo tools to try MCPortal; open to every bot. Remove it when you are done.",
       "idleMinutes": 15
     },
-    "files": {
+    "time": {
+      "command": "uvx",
+      "args": ["mcp-server-time==2026.12.5"],
+      "description": "Current time and time zone conversion; open to every bot",
+      "idleMinutes": 15
+    },
+    "memory": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.2", "/files"],
-      "description": "Files below /files; locked until an operator approves",
-      "denyTools": ["write_file", "edit_file", "move_file"],
-      "unlock": {"maxMinutes": 60}
+      "args": ["-y", "@modelcontextprotocol/server-memory@2.2.3"],
+      "env": {"MEMORY_FILE_PATH": "/cache/memory.jsonl"},
+      "description": "Knowledge graph shared by all bots, kept in the /cache volume; reading and adding are open, deleting needs an unlock",
+      "unlock": {"tools": ["delete_*"], "maxMinutes": 30}
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch==2026.12.11"],
+      "description": "Reads web pages as text. It can reach every address MCPortal can, so the whole server is locked until an operator approves",
+      "unlock": {"maxMinutes": 15}
     }
   }
 }

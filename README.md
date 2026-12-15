@@ -163,7 +163,7 @@ To hand tokens over as files instead (container secrets, no command in the conta
 
 ## ⚙️ Configuration
 
-Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substitution). This example has one open and one locked server:
+Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substitution). **You do not have to write it first:** when `MCPORTAL_CONFIG` (`/config/mcp.json` in the image) does not exist or is empty, `serve` writes [`examples/mcp.json`](examples/mcp.json) there (mode 0600, logged); a file with content is never touched. Mount a directory or a volume at `/config` for that, see [Default mcp.json](docs/deployment.md#default-mcpjson). The example has two open servers, one with a few locked tools and one locked as a whole, all without secrets and at exact versions:
 
 ```json
 {
@@ -171,13 +171,27 @@ Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substituti
     "everything": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-everything@2.4.1"],
+      "description": "Reference server with demo tools to try MCPortal; open to every bot. Remove it when you are done.",
       "idleMinutes": 15
     },
-    "files": {
+    "time": {
+      "command": "uvx",
+      "args": ["mcp-server-time==2026.12.5"],
+      "description": "Current time and time zone conversion; open to every bot",
+      "idleMinutes": 15
+    },
+    "memory": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.2", "/files"],
-      "denyTools": ["write_file", "edit_file", "move_file"],
-      "unlock": {"maxMinutes": 60}
+      "args": ["-y", "@modelcontextprotocol/server-memory@2.2.3"],
+      "env": {"MEMORY_FILE_PATH": "/cache/memory.jsonl"},
+      "description": "Knowledge graph shared by all bots, kept in the /cache volume; reading and adding are open, deleting needs an unlock",
+      "unlock": {"tools": ["delete_*"], "maxMinutes": 30}
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch==2026.12.11"],
+      "description": "Reads web pages as text. It can reach every address MCPortal can, so the whole server is locked until an operator approves",
+      "unlock": {"maxMinutes": 15}
     }
   }
 }

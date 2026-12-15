@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WackEarl/mcportal/examples"
 	"github.com/WackEarl/mcportal/internal/approk"
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
@@ -91,6 +92,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if err != nil {
 		return fmt.Errorf("MCPORTAL_TRUSTED_PROXIES: %w", err)
 	}
+	seedConfig(log, settings.ConfigPath, examples.DefaultMCPJSON)
 	// The watcher's baseline is exactly the content loaded here, so no
 	// change between loading and watching is lost.
 	watcher := config.NewWatcher(settings.ConfigPath, os.LookupEnv, clock.Real())
@@ -585,5 +587,23 @@ func statusPageServers(sv *supervisor.Supervisor) func() []web.ServerStatus {
 			out = append(out, st)
 		}
 		return out
+	}
+}
+
+// seedConfig writes the example configuration when there is no config file
+// yet or it is empty, so that a first start with an empty /config does not
+// stop with an error. A file with content is never touched. A failure is only
+// a warning: loading the file right after reports the real problem.
+func seedConfig(log *slog.Logger, path string, content []byte) {
+	mode, err := config.EnsureDefault(path, content)
+	switch {
+	case err != nil:
+		log.Warn("could not create the default config file; create it yourself, or mount a writable directory at its place (see docs/deployment.md)", "path", path, "error", err.Error())
+	case mode != config.SeedNone:
+		perm := "unknown"
+		if fi, err := os.Stat(path); err == nil {
+			perm = fmt.Sprintf("%04o", fi.Mode().Perm())
+		}
+		log.Info("no config yet: wrote the example servers as the default config; edit it to your needs, it reloads when it changes", "path", path, "action", string(mode), "mode", perm, "bytes", len(content))
 	}
 }
