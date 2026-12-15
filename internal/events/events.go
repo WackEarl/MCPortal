@@ -238,6 +238,8 @@ func (d *Dispatcher) SetReceivers(rs []Receiver) {
 			}
 			d.stopWorker(w)
 		}
+		// The worker owns its copy: the caller may reuse its map.
+		r.Headers = maps.Clone(r.Headers)
 		w := &worker{r: r, queue: make(chan Event, QueueSize), stop: make(chan struct{})}
 		d.workers[r.Name] = w
 		d.wg.Go(func() { d.run(w) })

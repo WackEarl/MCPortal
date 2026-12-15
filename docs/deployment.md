@@ -323,7 +323,7 @@ Some webhook endpoints (the trigger of a routine or automation of a bot platform
 - At most 8 headers per receiver. A value may use `${VAR}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
 - The names MCPortal sets itself cannot be overridden: every `X-Mcportal-*`, `Content-Type`, `Content-Length`, `Host`, `User-Agent`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` and `Expect`. Names are not case-sensitive, so `authorization` and `Authorization` are the same header and may not both be listed.
 - A bad entry switches only that receiver off, with a warning that names the problem and the header name, never the value. A reload that changes a header replaces the receiver (what is queued for the old one is dropped and counted).
-- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint, and rotate it by changing the variable and reloading.
+- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
 
 ## Upgrade and backup
 

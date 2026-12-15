@@ -169,8 +169,11 @@ const reservedHeaderPrefix = "X-Mcportal-"
 // header; they never contain a value (usually a secret) and never echo an
 // invalid name.
 func parseEventHeaders(raw json.RawMessage, lookup LookupFunc) (map[string]string, error) {
-	var in map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &in); err != nil || len(in) == 0 {
+	in, err := decodeHeaderObject(raw)
+	switch {
+	case errors.Is(err, errDuplicateKey):
+		return nil, errors.New("\"headers\" lists a header name twice (names are not case-sensitive)")
+	case err != nil || len(in) == 0:
 		return nil, errors.New("\"headers\" must be a non-empty object of header names and string values")
 	}
 	if len(in) > MaxEventHeaders {
@@ -210,6 +213,39 @@ func parseEventHeaders(raw json.RawMessage, lookup LookupFunc) (map[string]strin
 			return nil, fmt.Errorf("header %q must not start or end with a space", canon)
 		}
 		out[canon] = v
+	}
+	return out, nil
+}
+
+var errDuplicateKey = errors.New("duplicate key")
+
+// decodeHeaderObject reads a JSON object of name to raw value. Unlike
+// json.Unmarshal into a map, which keeps the last of two equal keys without a
+// word, it refuses an object that lists a name twice.
+func decodeHeaderObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not an object")
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := tok.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		if _, dup := out[name]; dup {
+			return nil, errDuplicateKey
+		}
+		out[name] = v
+	}
+	// The closing brace; raw is one JSON value, so nothing follows it.
+	if _, err := dec.Token(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -731,3 +731,21 @@ func TestLogsDoNotLeakHeaderValues(t *testing.T) {
 		}
 	}
 }
+
+// The dispatcher keeps its own copy of the headers: a caller that changes its
+// map after SetReceivers neither changes what is sent nor races with it.
+func TestFixedHeadersAreCopied(t *testing.T) {
+	srv := newReceiver(t, nil)
+	var res results
+	r := rcv("wake", srv.URL)
+	headers := map[string]string{"Authorization": "Bearer one"}
+	r.Headers = headers
+	d := start(t, fast(&res), r)
+	headers["Authorization"] = "Bearer changed"
+	headers["X-Added"] = "late"
+	d.Emit(events.ServerUp, nil)
+	got := srv.wait(t, 1)[0].header
+	if got.Get("Authorization") != "Bearer one" || got.Get("X-Added") != "" {
+		t.Errorf("headers sent = %v, want the ones given to the dispatcher", got)
+	}
+}

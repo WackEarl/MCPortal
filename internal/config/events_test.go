@@ -300,6 +300,7 @@ func TestEventHeadersInvalidReceiverIsOff(t *testing.T) {
 		"connection":            {`{"Connection": "close"}`, `"Connection" is set by MCPortal`},
 		"te":                    {`{"TE": "trailers"}`, `"Te" is set by MCPortal`},
 		"duplicate by case":     {`{"Authorization": "Bearer a", "authorization": "Bearer b"}`, `"Authorization" is listed twice`},
+		"duplicate exact":       {`{"Authorization": "Bearer a", "Authorization": "Bearer b"}`, "lists a header name twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			vars := map[string]string{"EMPTYVAR": "", "CRLFVAR": "abc\r\nX-Evil: 1"}
@@ -323,6 +324,38 @@ func TestEventHeadersInvalidReceiverIsOff(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("warnings = %q, want one about events.bad with %q", cfg.Warnings, tc.warn)
+			}
+		})
+	}
+}
+
+// The limits are inclusive: exactly 8 headers, a name of exactly 64 characters
+// and a value of exactly 4096 bytes are accepted.
+func TestEventHeadersAtTheLimits(t *testing.T) {
+	const entry = `"url": "https://hooks.example.com/bot", "secret": "` + eventSecret + `"`
+	name := strings.Repeat("N", MaxEventHeaderName)
+	value := strings.Repeat("v", MaxEventHeaderValue)
+	var eight []string
+	for i := range MaxEventHeaders {
+		eight = append(eight, `"X-H`+string(rune('a'+i))+`": "v"`)
+	}
+	tests := []struct {
+		name, headers string
+		want          int
+	}{
+		{"eight headers", `{` + strings.Join(eight, ",") + `}`, MaxEventHeaders},
+		{"name of 64 characters", `{"` + name + `": "x"}`, 1},
+		{"value of 4096 bytes", `{"X-Big": "` + value + `"}`, 1},
+		{"value of 4096 bytes after expansion", `{"X-Big": "${BIGVAR}"}`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parseEventsCfg(t, `{"bot": {`+entry+`, "headers": `+tt.headers+`}}`, map[string]string{"BIGVAR": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Events) != 1 || len(cfg.Events[0].Headers) != tt.want {
+				t.Fatalf("receivers = %+v, warnings = %q, want one with %d headers", cfg.Events, cfg.Warnings, tt.want)
 			}
 		})
 	}
