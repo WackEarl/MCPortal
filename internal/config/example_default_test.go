@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"os"
+	"path"
 	"strings"
 	"testing"
 
@@ -100,9 +101,17 @@ func TestDockerBuildContextKeepsExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Fields(string(ignore)) {
-		if strings.Contains(line, "examples") || line == "*" || line == "**" {
-			t.Errorf(".dockerignore line %q keeps examples/ out of the build", line)
+	for line := range strings.FieldsSeq(string(ignore)) {
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		// Docker matches a pattern against the whole path from the context
+		// root, so "*.json" only reaches files at the top.
+		pattern := strings.TrimSuffix(strings.TrimPrefix(line, "/"), "/")
+		for _, name := range []string{"examples", "examples/mcp.json"} {
+			if ok, err := path.Match(pattern, name); err != nil || ok || strings.Contains(pattern, "examples") {
+				t.Errorf(".dockerignore line %q keeps %s out of the build (or cannot be read: %v)", line, name, err)
+			}
 		}
 	}
 	docker, err := os.ReadFile("../../Dockerfile")

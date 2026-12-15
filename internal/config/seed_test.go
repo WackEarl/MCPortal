@@ -33,9 +33,9 @@ func TestEnsureDefaultWritesMissingAndEmptyFiles(t *testing.T) {
 		want     SeedMode
 	}{
 		{name: "missing", want: SeedCreated},
-		{name: "0 bytes", existing: ptr(""), mode: 0o644, want: SeedFilled},
-		{name: "spaces and newlines", existing: ptr(" \n\t\r\n  "), mode: 0o644, want: SeedFilled},
-		{name: "empty file with a restrictive mode", existing: ptr(""), mode: 0o400, want: SeedFilled},
+		{name: "0 bytes", existing: new(""), mode: 0o644, want: SeedFilled},
+		{name: "spaces and newlines", existing: new(" \n\t\r\n  "), mode: 0o644, want: SeedFilled},
+		{name: "empty file with a restrictive mode", existing: new(""), mode: 0o400, want: SeedFilled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -67,8 +67,6 @@ func TestEnsureDefaultWritesMissingAndEmptyFiles(t *testing.T) {
 		})
 	}
 }
-
-func ptr(s string) *string { return &s }
 
 func TestEnsureDefaultNeverTouchesContent(t *testing.T) {
 	for name, body := range map[string]string{
@@ -207,4 +205,44 @@ func TestEnsureDefaultFailsCleanly(t *testing.T) {
 			t.Errorf("file = %q, want it unchanged (empty)", data)
 		}
 	})
+}
+
+// TestEnsureDefaultKeepsContentThatAppearsMeanwhile: an operator who saves
+// the file between the first look and the replacement wins.
+func TestEnsureDefaultKeepsContentThatAppearsMeanwhile(t *testing.T) {
+	const mine = `{"mcpServers": {"mine": {"command": "x"}}}`
+	for _, tc := range []struct {
+		name  string
+		write func(path string)
+	}{
+		{"content written", func(path string) { _ = os.WriteFile(path, []byte(mine), 0o600) }},
+		{"file removed", func(path string) { _ = os.Remove(path) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "mcp.json")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			beforeReplace = tc.write
+			t.Cleanup(func() { beforeReplace = nil })
+			got, err := EnsureDefault(path, []byte(seedContent))
+			if err != nil || got != SeedNone {
+				t.Fatalf("EnsureDefault = %q, %v; want SeedNone, nil", got, err)
+			}
+			data, err := os.ReadFile(path)
+			if tc.name == "content written" && string(data) != mine {
+				t.Errorf("file = %q, %v; want the operator's content %q", data, err, mine)
+			}
+			if tc.name == "file removed" && err == nil {
+				t.Errorf("file = %q, want it still gone", data)
+			}
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				if e.Name() != "mcp.json" {
+					t.Errorf("temporary file %s was left behind", e.Name())
+				}
+			}
+		})
+	}
 }

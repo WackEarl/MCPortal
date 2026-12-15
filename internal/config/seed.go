@@ -13,13 +13,13 @@ import (
 type SeedMode string
 
 const (
-	// SeedNone: the file has content (or is not a regular file); nothing was written.
+	// SeedNone means the file has content (or is not a regular file) and nothing was written.
 	SeedNone SeedMode = ""
-	// SeedCreated: the file did not exist and was created.
+	// SeedCreated means the file did not exist and was created.
 	SeedCreated SeedMode = "created"
-	// SeedFilled: the file was empty (no bytes, or only white space) and was replaced.
+	// SeedFilled means the file was empty (no bytes, or only white space) and was replaced.
 	SeedFilled SeedMode = "replaced empty file"
-	// SeedFilledInPlace: the file was empty and could not be replaced (a
+	// SeedFilledInPlace means the file was empty and could not be replaced (a
 	// single file mounted into a container), so it was written in place.
 	SeedFilledInPlace SeedMode = "filled empty file in place"
 )
@@ -35,7 +35,9 @@ const maxBlankSize = 4096
 // The file is written to a temporary file in the same directory (mode 0600,
 // synced) and then put in place in one step, so a reader sees all of it or
 // nothing; a missing file is never replaced by one that appeared in the
-// meantime. A file that does not exist is created with mode 0600, matching
+// meantime (a missing file is created with link(2), which cannot replace;
+// an empty file is checked again right before it is replaced, which leaves a
+// window of a few microseconds that is not closed). A file that does not exist is created with mode 0600, matching
 // FilePermissionWarning. An empty file is replaced the same way, which also
 // sets mode 0600; when it cannot be replaced (a bind-mounted single file) its
 // content is written in place and its mode stays as it is. The parent
@@ -60,8 +62,11 @@ func EnsureDefault(path string, content []byte) (SeedMode, error) {
 		return SeedNone, err
 	}
 	fi, err := os.Stat(path) // follows a link
-	if err != nil || !fi.Mode().IsRegular() {
-		return SeedNone, nil // dangling link, directory, device: Load reports it
+	if err != nil {
+		return SeedNone, nil //nolint:nilerr // a link to nothing: leave it, Load reports it
+	}
+	if !fi.Mode().IsRegular() {
+		return SeedNone, nil // a directory or device: Load reports it
 	}
 	if fi.Size() > maxBlankSize {
 		return SeedNone, nil
@@ -77,18 +82,35 @@ func EnsureDefault(path string, content []byte) (SeedMode, error) {
 	if err != nil {
 		return SeedNone, err
 	}
+	return replaceBlank(target, content)
+}
+
+// replaceBlank puts content in place of the blank file at target, by
+// renaming a finished temporary file over it, or (a file that is a mount
+// point cannot be replaced) by writing into it.
+func replaceBlank(target string, content []byte) (SeedMode, error) {
 	tmp, err := writeTemp(filepath.Dir(target), content)
-	if err == nil {
-		err = os.Rename(tmp, target)
-		if err != nil {
+	if beforeReplace != nil {
+		beforeReplace(target)
+	}
+	// Look again right before replacing: an operator who saved the file in
+	// the meantime wins. The window that is left (between this check and
+	// the rename or the write) is a few microseconds, and it is not closed.
+	if !isBlankFile(target) {
+		if err == nil {
 			_ = os.Remove(tmp)
 		}
+		return SeedNone, nil
 	}
 	if err == nil {
-		return SeedFilled, nil
+		if err = os.Rename(tmp, target); err == nil {
+			return SeedFilled, nil
+		}
+		_ = os.Remove(tmp)
 	}
-	// A file that is a mount point cannot be replaced; its content still can
-	// be written.
+	// The content is written in one write after truncating the file. That is
+	// not atomic: a crash or a full disk in between leaves a short file,
+	// which has content and is therefore never repaired by the next start.
 	f, openErr := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0)
 	if openErr != nil {
 		return SeedNone, err
@@ -106,11 +128,26 @@ func EnsureDefault(path string, content []byte) (SeedMode, error) {
 	return SeedFilledInPlace, nil
 }
 
+// beforeReplace is set by tests to change the file after it was found empty
+// and before the replacement checks it again.
+var beforeReplace func(path string)
+
+// isBlankFile reports whether the file still is empty or only white space.
+// A file that cannot be read, or has grown, is not.
+func isBlankFile(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBlankSize {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && len(bytes.TrimSpace(data)) == 0
+}
+
 // createExclusive creates path with content and mode 0600, failing with
 // fs.ErrExist when path exists. The content is complete before the name
 // appears: it is written to a temporary file and hard-linked (which never
 // replaces). A file system without hard links gets a rename instead, after a
-// last check.
+// last check, which has the same small window as the empty-file case.
 func createExclusive(path string, content []byte) error {
 	tmp, err := writeTemp(filepath.Dir(path), content)
 	if err != nil {

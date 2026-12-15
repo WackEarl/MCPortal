@@ -184,7 +184,7 @@ Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substituti
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-memory@2.2.3"],
       "env": {"MEMORY_FILE_PATH": "/cache/memory.jsonl"},
-      "description": "Knowledge graph that survives restarts (in the /cache volume); reading and adding are open, deleting needs an unlock",
+      "description": "Knowledge graph shared by all bots, kept in the /cache volume; reading and adding are open, deleting needs an unlock",
       "unlock": {"tools": ["delete_*"], "maxMinutes": 30}
     },
     "fetch": {

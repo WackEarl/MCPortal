@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,8 +23,8 @@ func TestSeedConfigLogs(t *testing.T) {
 		wantLog  string
 	}{
 		{name: "missing", wantLog: `"action":"created"`},
-		{name: "empty", existing: ptr(""), wantLog: `"action":"replaced empty file"`},
-		{name: "only spaces", existing: ptr("  \n"), wantLog: `"action":"replaced empty file"`},
+		{name: "empty", existing: new(""), wantLog: `"action":"replaced empty file"`},
+		{name: "only spaces", existing: new("  \n"), wantLog: `"action":"replaced empty file"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "mcp.json")
@@ -45,8 +46,6 @@ func TestSeedConfigLogs(t *testing.T) {
 		})
 	}
 }
-
-func ptr(s string) *string { return &s }
 
 func TestSeedConfigKeepsContentAndWarnsOnFailure(t *testing.T) {
 	path := writeConfig(t, `{"mcpServers": {"mine": {"command": "x"}}}`)
@@ -72,7 +71,7 @@ func TestSeedConfigKeepsContentAndWarnsOnFailure(t *testing.T) {
 // config file, and again with an empty one: it starts with the example
 // servers, and the file is private to the owner.
 func TestServeCreatesTheDefaultConfig(t *testing.T) {
-	for _, existing := range []*string{nil, ptr(""), ptr(" \n")} {
+	for _, existing := range []*string{nil, new(""), new(" \n")} {
 		path := filepath.Join(t.TempDir(), "mcp.json")
 		if existing != nil {
 			if err := os.WriteFile(path, []byte(*existing), 0o644); err != nil {
@@ -98,5 +97,29 @@ func TestServeCreatesTheDefaultConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitExit(t, cmd, start)
+	}
+}
+
+// TestOtherCommandsLeaveTheConfigAlone: only serve writes the default file.
+func TestOtherCommandsLeaveTheConfigAlone(t *testing.T) {
+	data := testData(t)
+	env := func(path string) func(string) string {
+		return func(k string) string {
+			return map[string]string{"MCPORTAL_CONFIG": path, "MCPORTAL_DATA": data}[k]
+		}
+	}
+	for _, cmd := range [][]string{{"validate"}, {"doctor"}, {"packages", "list"}, {"unlock", "list"}} {
+		t.Run(strings.Join(cmd, " "), func(t *testing.T) {
+			empty := writeConfig(t, "")
+			missing := filepath.Join(t.TempDir(), "mcp.json")
+			_ = run(t.Context(), cmd, strings.NewReader(""), io.Discard, io.Discard, env(empty))
+			_ = run(t.Context(), cmd, strings.NewReader(""), io.Discard, io.Discard, env(missing))
+			if fi, err := os.Stat(empty); err != nil || fi.Size() != 0 {
+				t.Errorf("the empty config was changed: %v, %v", fi, err)
+			}
+			if _, err := os.Stat(missing); err == nil {
+				t.Error("the missing config was created")
+			}
+		})
 	}
 }
