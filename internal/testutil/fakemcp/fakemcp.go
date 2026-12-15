@@ -73,6 +73,7 @@ func text(s string) *mcp.CallToolResult {
 //   - slow {ms, progress}: sleeps, optionally sending progress every 20 ms
 //   - crash: exits the process (stdio only)
 //   - env: returns the environment as sorted KEY=VALUE lines
+//   - odd_schema: a tool whose input schema cannot be used
 //   - ids: returns "uid gid pgid pid"
 //   - spawn: starts a grandchild "sleep 300" and returns its pid
 //   - read_status (readOnlyHint), fail (isError result), get_secret, send_mail
@@ -132,6 +133,13 @@ func NewServer() *mcp.Server {
 	s.AddTool(&mcp.Tool{Name: "raw_args", Description: "Raw arguments.", InputSchema: map[string]any{"type": "object"}},
 		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return text(string(req.Params.Arguments)), nil
+		})
+	// odd_schema has an input schema no validator can use (a $ref to nowhere):
+	// calls must pass through unchecked.
+	s.AddTool(&mcp.Tool{Name: "odd_schema", Description: "Unusable schema.", InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"x": map[string]any{"$ref": "#/$defs/missing"}}, "required": []string{"y"}}},
+		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return text("odd " + string(req.Params.Arguments)), nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "spawn", Description: "Start a grandchild."},
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
