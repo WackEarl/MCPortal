@@ -18,10 +18,10 @@ services:
     image: ghcr.io/wackearl/mcportal:<VERSION>   # a release tag from the releases page or a digest, see docs/releasing.md
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"   # plain HTTP: only the reverse proxy in front (TLS) should reach it
     environment:
       MCPORTAL_PUBLIC_URL: https://mcportal.example.com
-      MCPORTAL_TRUSTED_PROXIES: 172.16.0.0/12   # your reverse proxy
+      MCPORTAL_TRUSTED_PROXIES: 172.18.0.5/32   # the address of your reverse proxy only, see below
       MCPORTAL_SECRET_KEY_FILE: /run/secrets/mcportal_secret_key
     secrets:
       - mcportal_secret_key
@@ -347,4 +347,4 @@ The binaries of a release and the image carry the commit and its date. A build w
 
 ## Behind a reverse proxy
 
-Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the address of the proxy (a single address or the smallest range that contains it, not a whole Docker range such as `172.16.0.0/12`: any container in a trusted range can set `X-Forwarded-For` and thereby get around the login throttle), otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
