@@ -21,6 +21,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/ratelimit"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -63,6 +64,8 @@ type Options struct {
 	// OnCall, if set, is told about every finished call_tool. It runs on the
 	// request's goroutine and must be fast and must not block.
 	OnCall func(CallEvent)
+	// Now is the clock of the call limits (time.Now if nil).
+	Now func() time.Time
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come
@@ -93,6 +96,9 @@ type Hub struct {
 
 	access  atomic.Pointer[config.Access]
 	schemas schemaCache
+	// limits counts the calls of tools that have a call limit. It lives as
+	// long as the hub: a config reload keeps it, a restart empties it.
+	limits *ratelimit.Limiter
 
 	mu            sync.Mutex
 	unlockVisible bool
@@ -115,7 +121,7 @@ func New(b Backend, opts Options) *Hub {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	h := &Hub{b: b, log: opts.Logger, opts: opts}
+	h := &Hub{b: b, log: opts.Logger, opts: opts, limits: ratelimit.New(opts.Now)}
 	h.server = mcp.NewServer(&mcp.Implementation{Name: "mcportal", Version: opts.Version}, &mcp.ServerOptions{
 		Instructions: "MCPortal bundles many MCP servers. Call list_servers, then list_tools and get_tool_schema, then call_tool.",
 		Logger:       opts.Logger,
@@ -559,8 +565,8 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	})
 }
 
-// callTool follows the gate order: filter (unknown?) → schema check → unlock
-// gate → wake → call. Authentication happens before the request reaches the hub.
+// callTool follows the gate order: filter (unknown?) → schema check → call
+// limit → unlock gate → wake → call. Authentication happens before the request reaches the hub.
 func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if h.opts.OnCall == nil {
 		return h.forwardCall(ctx, req)
@@ -646,11 +652,21 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
+	// The call limit comes after the filter and the schema check (a call that
+	// cannot work or a tool the bot may not see uses no call) and before the
+	// unlock gate (a call that is over the limit uses up no approval). The call
+	// is counted from here on; it is given back if the gate refuses it, because
+	// then it does not run.
+	release, te := h.takeCall(ctx, info.Config, a.Server, a.Tool)
+	if te != nil {
+		return errorResult(te), nil
+	}
 	// Gate before every forward to a locked tool (fail closed: with
 	// lockUnlessReadOnly a tool whose annotations are not known is locked).
 	if info.Locked(a.Tool) {
 		via, te := h.gate(ctx, a)
 		if te != nil {
+			release()
 			return errorResult(te), nil
 		}
 		if via == unlock.ViaSingleCall {
@@ -667,6 +683,31 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 		return h.fail(ctx, ToolCallTool, a.Server, err)
 	}
 	return res, nil
+}
+
+// takeCall counts a call of the calling bot against the call limit of tool, if
+// the server has one for it. It returns the error for a call that is over the
+// limit, and otherwise a function that gives the call back. The counter is per
+// bot, server and tool. A request without a bot (which the authentication in
+// front of the hub never lets through) is counted like a bot without a name.
+func (h *Hub) takeCall(ctx context.Context, cfg *config.Server, server, tool string) (release func(), te *toolError) {
+	rate, ok := cfg.RateLimit(tool)
+	if !ok {
+		return func() {}, nil
+	}
+	bot, _ := auth.Bot(ctx)
+	key := ratelimit.Key{Bot: bot, Server: server, Tool: tool}
+	r := h.limits.Take(key, rate.Calls, rate.Window)
+	if !r.Allowed {
+		secs := max(int((r.RetryAfter+time.Second-1)/time.Second), 1)
+		h.log.Info("call refused by the call limit", "bot", bot, "server", server, "tool", tool, "retryAfterSeconds", secs)
+		return nil, &toolError{
+			code: CodeRateLimited, retryAfter: secs,
+			msg: fmt.Sprintf("tool %q of server %q is limited to %d calls per %d minutes and the limit is used up; try again in %d seconds",
+				tool, server, rate.Calls, int(rate.Window/time.Minute), secs),
+		}
+	}
+	return sync.OnceFunc(func() { h.limits.Release(key, r) }), nil
 }
 
 // argsProblem is the part of an argument error that is safe to show a bot: it

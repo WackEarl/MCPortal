@@ -160,6 +160,9 @@ type Server struct {
 	Sandbox     *Sandbox // set for KindDocker only
 	IdleMinutes int      // 0 means: use the global default
 	Description string
+	// RateLimits are the call limits by exact tool name ("rateLimit"); nil
+	// without.
+	RateLimits map[string]Rate
 
 	// Error is set when the server cannot be served (status config_error).
 	// It never contains resolved values.
@@ -211,7 +214,7 @@ func (c *Config) Names() []string {
 var knownFields = map[string]bool{
 	"command": true, "args": true, "env": true, "type": true, "url": true,
 	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
-	"idleMinutes": true, "description": true, "wake": true,
+	"idleMinutes": true, "description": true, "wake": true, "rateLimit": true,
 	"image": true, "network": true, "memory": true,
 	"user": true, "cpus": true,
 	"package": true, "bin": true, "python": true,
@@ -346,6 +349,10 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		if k == "oauth" {
 			return fail("upstream OAuth is not supported")
 		}
+		if rateLimitKey(k) {
+			// Fail closed: a typo must never leave a tool without its limit.
+			return fail("field %q is not supported; the call limits are in \"rateLimit\"", k)
+		}
 		warnings = append(warnings, fmt.Sprintf("server %q: field %q is not supported and ignored", name, k))
 	}
 	var err error
@@ -397,6 +404,11 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		if s.Unlock, err = parseUnlock(v); err != nil {
 			// Fail closed: a typo must never leave a server unlocked.
 			return fail("unlock: %v", err)
+		}
+	}
+	if v, ok := fields["rateLimit"]; ok {
+		if s.RateLimits, err = parseRateLimit(v); err != nil {
+			return fail("rateLimit: %v", err)
 		}
 	}
 	if v, ok := fields["wake"]; ok {

@@ -29,9 +29,10 @@ func TestToolCallOutcomesAreAllCounted(t *testing.T) {
 		"stdio":    map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv()},
 		"filtered": map[string]any{"url": up.URL, "denyTools": []string{"get_secret"}},
 		"downhttp": map[string]any{"url": "http://127.0.0.1:1/mcp"},
+		"limited":  map[string]any{"url": up.URL, "rateLimit": map[string]any{"echo": map[string]any{"calls": 1, "perMinutes": 60}}},
 	}
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": servers, "bots": map[string]any{"test-bot": map[string]any{
-		"servers": []string{"http", "locked", "denied", "bad", "nostart", "stdio", "filtered", "downhttp"},
+		"servers": []string{"http", "locked", "denied", "bad", "nostart", "stdio", "filtered", "downhttp", "limited"},
 	}}})
 	cfgPath := writeConfig(t, string(cfg))
 	_, base, _ := startServe(t, cfgPath, "MCPORTAL_METRICS_TOKEN="+testMetricsToken)
@@ -85,6 +86,8 @@ func TestToolCallOutcomesAreAllCounted(t *testing.T) {
 	tool("downhttp", "echo")
 	tool("stdio", "crash")
 	tool("stdio", "echo")
+	tool("limited", "echo")
+	tool("limited", "echo")
 
 	_, m := get(t, base+"/metrics", "Bearer "+testMetricsToken)
 	for _, want := range []string{
@@ -102,6 +105,8 @@ func TestToolCallOutcomesAreAllCounted(t *testing.T) {
 		`mcportal_tool_calls_total{server="nostart",tool="unknown",outcome="server_down"} 1`,
 		`mcportal_tool_calls_total{server="downhttp",tool="unknown",outcome="server_down"} 1`,
 		`mcportal_tool_calls_total{server="stdio",tool="echo",outcome="ok"} 1`,
+		`mcportal_tool_calls_total{server="limited",tool="echo",outcome="ok"} 1`,
+		`mcportal_tool_calls_total{server="limited",tool="echo",outcome="rate_limited"} 1`,
 	} {
 		if !strings.Contains(m, want+"\n") {
 			t.Errorf("metrics lack %q", want)

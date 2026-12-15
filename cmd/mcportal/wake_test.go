@@ -154,3 +154,21 @@ func sandboxConfigParsed(t *testing.T) *config.Config {
 	}
 	return cfg
 }
+
+func TestLogConfigNamesTheLimitedTools(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{"mcpServers": {
+		"mail": {"command": "x", "rateLimit": {"send_mail": {"calls": 3, "perMinutes": 60}, "delete": {"calls": 1, "perMinutes": 1}}},
+		"plain": {"command": "x"},
+		"broken": {"command": "x", "rateLimit": {"t": {"calls": 0, "perMinutes": 1}}}}}`),
+		func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := logOf(cfg, dockerProxies{})
+	if !strings.Contains(out, `msg="call limits" server=mail tools="[delete send_mail]"`) {
+		t.Errorf("log lacks the limited tools of mail:\n%s", out)
+	}
+	if strings.Count(out, "call limits") != 1 {
+		t.Errorf("a server without or with a broken limit is logged as limited:\n%s", out)
+	}
+}
