@@ -64,9 +64,11 @@ func (l *Limiter) Take(k Key, calls int, window time.Duration) Reservation {
 	if calls < 1 || window <= 0 {
 		return Reservation{RetryAfter: window}
 	}
-	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// The time is read under the lock, so that the calls of a counter are
+	// stored in ascending order of their time even when they run in parallel.
+	now := l.now()
 	hist := l.calls[k]
 	// Forget what no limit can still need.
 	drop := 0

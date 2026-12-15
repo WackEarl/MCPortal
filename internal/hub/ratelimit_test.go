@@ -14,6 +14,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/ratelimit"
+	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
 )
 
@@ -336,5 +337,24 @@ func TestCallLimitWithoutBotStillApplies(t *testing.T) {
 	release()
 	if _, te := h.takeCall(t.Context(), cfg, "s", "echo"); te != nil {
 		t.Errorf("after the release: %v, want the call allowed", te)
+	}
+}
+
+// A call over the limit does not wake a sleeping server: the refusal comes
+// before the wake, like the filter and the unlock gate.
+func TestCallLimitDoesNotWakeASleepingServer(t *testing.T) {
+	e, _ := rateEnv(t)
+	for range 2 {
+		if res := e.call(ToolCallTool, echoCall("limited", "x")); res.IsError {
+			t.Fatal(text(res))
+		}
+	}
+	e.ok(ToolSleepServer, map[string]any{"server": "limited"}, &map[string]any{})
+	if info, _ := e.sv.Info("limited"); info.Status != supervisor.StatusSleeping {
+		t.Fatalf("status after sleep_server = %q, want sleeping", info.Status)
+	}
+	e.fails(ToolCallTool, echoCall("limited", "x"), CodeRateLimited)
+	if info, _ := e.sv.Info("limited"); info.Status != supervisor.StatusSleeping {
+		t.Errorf("a call over the limit woke the server: status %q", info.Status)
 	}
 }

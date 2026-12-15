@@ -256,3 +256,29 @@ func TestConcurrentTakes(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// The time of a call is read under the lock, so the calls of a counter are
+// stored in ascending order even when many run in parallel. The clock here
+// gives every reading a later time than the one before; a reading taken before
+// the lock could be stored after a later one.
+func TestParallelCallsAreStoredInOrder(t *testing.T) {
+	var n atomic.Int64
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	l := New(func() time.Time { return base.Add(time.Duration(n.Add(1)) * time.Nanosecond) })
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() { l.Take(key, MaxCalls, time.Hour) })
+	}
+	wg.Wait()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	hist := l.calls[key]
+	if len(hist) != 200 {
+		t.Fatalf("%d calls stored, want 200", len(hist))
+	}
+	for i := 1; i < len(hist); i++ {
+		if hist[i].Before(hist[i-1]) {
+			t.Fatalf("call %d (%v) is stored after a later call (%v)", i, hist[i], hist[i-1])
+		}
+	}
+}
