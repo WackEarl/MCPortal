@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- An unknown tool name in `call_tool` and `get_tool_schema` now answers with up to three similar names ("did you mean ..."), for example after a typo or different separators. The names come only from the tools the bot may see: tools hidden by `allowTools`/`denyTools` are never offered, so the error reveals nothing `list_tools` does not. A server whose tools are not yet known (sleeping, never started) gives no suggestions; the call is not delayed or woken for it. A name longer than 128 characters (no tool name can be) gets no suggestions, and a tool is offered for a longer input that merely contains its name only if the name is at least half of what was typed (`env` is not offered for `get_environment`). A name that differs only in upper/lower case (`Send_Mail` for `send_mail`) is offered first. The error shows at most the first 128 bytes of the typed name (cut with `…`), so a huge name does not blow up the answer or the log.
+
 ## [1.0.3] - 2026-12-13
 
 Feature release after 1.0.2: the running version in the footer, a status page with build information, readiness lights, the connection to approk, the webhook, a server overview and an update hint (on by default), and review fixes of the status page lights.

@@ -418,7 +418,7 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 		return info, nil, err
 	}
 	if !info.Config.Filter().Allowed(tool) {
-		return info, nil, unknownTool(server, tool)
+		return info, nil, unknownTool(server, tool, info.Config, info.Tools)
 	}
 	tools, err := h.b.Tools(ctx, server)
 	if err != nil {
@@ -429,11 +429,46 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 			return info, t, nil
 		}
 	}
-	return info, nil, unknownTool(server, tool)
+	return info, nil, unknownTool(server, tool, info.Config, tools)
 }
 
-func unknownTool(server, tool string) *toolError {
-	return errorf(CodeUnknownTool, "server %q has no tool %q; call list_tools for its tools", server, tool)
+// unknownTool is the error for a tool the bot cannot call. tools are the
+// server's tools as far as known (nil if not); only those the filter lets the
+// bot see are ever offered as a suggestion.
+//
+// The typed name is bot input and the request body allows far more than a tool
+// name has (validToolName: 128): the message shows only its first maxTypedLen
+// bytes, as it is quoted (up to four times the size for control bytes), sent
+// twice (text and structured content) and logged.
+func unknownTool(server, tool string, cfg *config.Server, tools []*mcp.Tool) *toolError {
+	shown := shorten(tool, maxTypedLen)
+	msg := fmt.Sprintf("server %q has no tool %q; call list_tools for its tools", server, shown)
+	if len(tools) > 0 {
+		if s := suggestTools(tool, visibleTools(cfg, tools)); len(s) > 0 {
+			msg = fmt.Sprintf("server %q has no tool %q; did you mean %s? Call list_tools for its tools", server, shown, strings.Join(quoteAll(s), ", "))
+		}
+	}
+	return &toolError{code: CodeUnknownTool, msg: msg}
+}
+
+// shorten cuts s to at most n bytes, not in the middle of a rune, and marks the
+// cut with an ellipsis.
+func shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+func quoteAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = fmt.Sprintf("%q", n)
+	}
+	return out
 }
 
 func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -508,10 +543,10 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	}
 	// Filter before any wake: filtered tools do not exist for bots.
 	if !info.Config.Filter().Allowed(a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool)), nil
+		return errorResult(unknownTool(a.Server, a.Tool, info.Config, info.Tools)), nil
 	}
 	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool)), nil
+		return errorResult(unknownTool(a.Server, a.Tool, info.Config, info.Tools)), nil
 	}
 	// What the operator sees, what is hashed and what the server receives
 	// are the same bytes: the canonical form. Arguments that parsers read
