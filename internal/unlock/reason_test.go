@@ -108,3 +108,20 @@ func TestQuoteForDisplay(t *testing.T) {
 		t.Errorf("a real direction override and its typed escape look the same: %q", got)
 	}
 }
+
+// A character beyond U+FFFF is written with eight digits, so that it cannot be
+// mistaken for a character of the basic plane followed by a digit.
+func TestEscapeInvisibleBeyondTheBasicPlane(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\U000e0041b": `a\U000e0041b`, // tag letter A
+		"a\U000e0001b": `a\U000e0001b`, // language tag
+		"1\U000e00011": `1\U000e00011`,
+	} {
+		if got := EscapeInvisible(in); got != want {
+			t.Errorf("EscapeInvisible(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if EscapeInvisible("\U000e00011") == EscapeInvisible("\x01") {
+		t.Error("an astral character and a control character look the same")
+	}
+}
