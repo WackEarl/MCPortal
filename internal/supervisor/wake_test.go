@@ -186,9 +186,8 @@ func TestWakeTimeoutStopsStartedContainers(t *testing.T) {
 		t.Fatalf("Wake() error = %v, want ErrWakeTimeout", err)
 	}
 	fc.waitLog(t, "start db, start app, stop app, stop db")
-	if got := h.status("w"); got != StatusDown {
-		t.Errorf("status = %q, want down", got)
-	}
+	// The log shows the stop before the actor has set the state: wait for it.
+	h.waitStatus("w", StatusDown)
 	// No background reconnect for woken servers.
 	n := h.conn.count.Load()
 	h.clock.Advance(time.Minute)
