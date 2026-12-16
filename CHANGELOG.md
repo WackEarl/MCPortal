@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A single call could be approved blind. Arguments larger than the approval field (8 KiB, or more once invisible characters are written out) were not sent to approk, but the run was created with only the statement that they were too large, and an approval still granted the call. Now no run is created for such a request (the bot is told that the approval service was not asked and that the operator decides on the password page or with `mcportal unlock`), and an approval that arrives anyway, for example from a run created before this version, grants nothing and ends the request. The service now also refuses `Decide` of a single call whose arguments were not kept in full, so the CLI cannot grant it either; a time window for the tool remains possible, as on the password page.
+
+### Changed
+
+- `mcportal unlock list` shows the size and the beginning (60 characters) of the arguments of each single-call request, with control and invisible characters written out. New `mcportal unlock show REQUEST-ID` prints the whole call. `mcportal unlock grant REQUEST-ID` of a single call prints the call and grants it only when run again with `--yes` (scripts that grant single calls need the flag); a time window (`--minutes`) and `deny` need no confirmation.
+
 ## [1.1.0-rc1] - 2026-12-16
 
 First release candidate of 1.1.0, the feature release after 1.0.3: rules on the arguments of a call (`unlock.rules`), secret detection (`secretScan`), tool pinning (`pinTools`), a call limit per tool (`rateLimit`), a per-bot tool filter, `unlock.lockUnlessReadOnly`, a reason for an unlock request, a check of the arguments against the tool schema, name suggestions for unknown tools, headers for event receivers, a better approk status light, and a default `mcp.json`.

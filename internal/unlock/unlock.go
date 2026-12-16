@@ -29,6 +29,9 @@ var (
 	ErrDenied = errors.New("unlock denied recently")
 	// ErrNotAllowed: the request cannot be made this way.
 	ErrNotAllowed = errors.New("unlock not allowed")
+	// ErrArgumentsNotShown: a single call cannot be granted because its
+	// arguments cannot be shown in full to whoever decides; see ShownInFull.
+	ErrArgumentsNotShown = errors.New("the arguments of this call are too large to show")
 )
 
 // LockedError reports a locked call and the pending request that unlocks it.
@@ -407,6 +410,11 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 	if s.opts.Approver == nil || (!created && r.RunID != "") {
 		return r, ""
 	}
+	if r.Minutes == 0 && !ShownToApprover(r) {
+		// An approver who cannot read the arguments would approve a call
+		// blind, and the grant covers exactly these arguments.
+		return r, "the arguments of this call are too large to show to an approver, so the approval service is not asked; the operator can decide on the password page or with the mcportal command"
+	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opts.ApproverTimeout)
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
@@ -666,6 +674,11 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 		return r, err
 	}
 	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
+	if grant && r.Minutes == 0 && (minutes == nil || *minutes <= 0) && !ShownInFull(r) {
+		// A single call is bound to its arguments; nobody may grant it
+		// without having been able to read them.
+		return r, ErrArgumentsNotShown
+	}
 	if grant {
 		d.Duration, d.Detail = s.duration(r, minutes)
 		d.Window = r.Minutes == 0 && minutes != nil && *minutes > 0
@@ -750,6 +763,13 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 	case Undecided:
 		return nil
 	case Approved:
+		if r.Minutes == 0 && !ShownToApprover(r) {
+			// Not asked for since arguments of this size are not shown, but
+			// a run from before that may exist. Nobody saw the call.
+			s.log.Warn("approval of a single call whose arguments were not shown; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID)
+			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval refused: the arguments of the call were not shown in full")
+			break
+		}
 		if problem := s.mismatch(r, out); problem != "" {
 			s.log.Warn("approval does not match the request; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
 			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval did not match: "+problem)

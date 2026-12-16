@@ -59,12 +59,9 @@ var (
 func ValidServerName(name string) bool { return namePattern.MatchString(name) }
 
 // argumentsParam is the optional parameter of the unlock action that carries
-// the arguments of a single call, and maxArgumentsLen its max_len in
-// characters (see docs/approk.md).
-const (
-	argumentsParam  = "arguments"
-	maxArgumentsLen = 8192
-)
+// the arguments of a single call; its max_len in characters is
+// unlock.MaxShownArguments (see docs/approk.md).
+const argumentsParam = "arguments"
 
 // maxResponse limits what is read from an approk answer.
 const maxResponse = 1 << 20
@@ -176,6 +173,10 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 	case r.Minutes < 0 || r.Minutes > 240:
 		return unlock.RunRef{}, fmt.Errorf("%w: minutes", ErrInvalidParams)
 	}
+	if _, tooLarge, _ := shownArguments(r); tooLarge {
+		// Never ask an approver to decide on a call that they cannot read.
+		return unlock.RunRef{}, unlock.ErrArgumentsNotShown
+	}
 	short := r.RequestID
 	if len(short) > 8 {
 		short = short[:8]
@@ -204,7 +205,7 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 // call as the parameter "arguments"; otherwise they are part of the reason.
 func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short string, withParam bool, out *runResponse) error {
 	params := map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot}
-	text, tooLarge, single := shownArguments(r)
+	text, _, single := shownArguments(r)
 	reason := "MCPortal unlock request " + short
 	if r.Minutes == 0 {
 		reason += ": one call of " + r.Tool + " on " + r.Server
@@ -213,11 +214,6 @@ func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short str
 		reason += `; reason, written by the bot: "` + unlock.QuoteForDisplay(r.Reason) + `"`
 	}
 	switch {
-	case tooLarge:
-		reason += fmt.Sprintf("; the arguments are too large to show (%d bytes)", r.ArgsSize)
-		if withParam {
-			params[argumentsParam] = fmt.Sprintf("[too large to show: %d bytes]", r.ArgsSize)
-		}
 	case single && withParam:
 		params[argumentsParam] = text
 	case single:
@@ -233,13 +229,14 @@ func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short str
 // shownArguments is what the approver reads of a single call's arguments: the
 // canonical text with invisible characters made visible, as on the password
 // page. tooLarge is set when it would not fit the parameter or was too large
-// to keep; single is false for a time window.
+// to keep: Request refuses such a call, because the approver would decide
+// blind. single is false for a time window.
 func shownArguments(r unlock.ApprovalRequest) (text string, tooLarge, single bool) {
 	if r.Minutes != 0 || r.Arguments == "" && r.ArgsSize == 0 {
 		return "", false, false
 	}
 	text = unlock.EscapeInvisible(r.Arguments)
-	if r.Arguments == "" || utf8.RuneCountInString(text) > maxArgumentsLen {
+	if r.Arguments == "" || utf8.RuneCountInString(text) > unlock.MaxShownArguments {
 		return "", true, true
 	}
 	return text, false, true
