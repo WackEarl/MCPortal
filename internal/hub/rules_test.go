@@ -275,3 +275,21 @@ func TestRuleConfigMethods(t *testing.T) {
 		t.Error("config methods disagree with the rule")
 	}
 }
+
+// A key that differs only in case is the argument for a Go server: with
+// ifMissing "pass" it must not count as a missing one.
+func TestRuleKeyInAnotherCaseIsNotMissing(t *testing.T) {
+	cmd, args := fakemcp.StdioCommand()
+	e := newEnv(t, map[string]any{"filespass": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(),
+		"unlock": map[string]any{"rules": []any{map[string]any{
+			"tools": []string{"raw_args"},
+			"when":  []any{map[string]any{"arg": "/path", "notUnder": "/files", "ifMissing": "pass"}},
+		}}}}})
+	for _, a := range []string{`{"PATH":"/etc/passwd"}`, `{"Path":"/etc/passwd"}`} {
+		e.fails(ToolCallTool, map[string]any{"server": "filespass", "tool": "raw_args", "arguments": json.RawMessage(a)}, CodeLocked)
+	}
+	// Without the argument the rule does not apply (that is what "pass" says).
+	if res := e.call(ToolCallTool, rawCall("filespass", map[string]any{"other": 1})); res.IsError {
+		t.Errorf("a call without the argument: %s", text(res))
+	}
+}

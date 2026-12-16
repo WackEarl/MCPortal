@@ -394,6 +394,17 @@ func (c *Cond) parseValues(name string, raw json.RawMessage) error {
 			return err
 		}
 	}
+	// One kind per list: with strings and numbers in one list a string that
+	// reads like a number ("1" against [1, "x"]) would be decided, not locked.
+	kinds := 0
+	for _, n := range []int{len(c.strs), len(c.bools), len(c.ints)} {
+		if n > 0 {
+			kinds++
+		}
+	}
+	if kinds > 1 {
+		return fmt.Errorf("%q must not mix strings, booleans and numbers in one list", name)
+	}
 	return nil
 }
 
@@ -639,6 +650,11 @@ func (e *evaluator) selectValues(segs []segment, root any) (vals []any, missing,
 					}
 				} else if m, ok := t[s.key]; ok {
 					next = append(next, m)
+				} else if hasKeyFold(t, s.key) {
+					// A key that differs only in case ("PATH" for "path"): a Go server
+					// reads it as the argument, so it is neither missing nor the
+					// argument the rule names. Not decided: the condition holds.
+					unknown = true
 				} else {
 					missing = true
 				}
@@ -666,6 +682,16 @@ func (e *evaluator) selectValues(segs []segment, root any) (vals []any, missing,
 		cur = next
 	}
 	return cur, missing, unknown
+}
+
+// hasKeyFold reports whether m has a key that equals key when case is ignored.
+func hasKeyFold(m map[string]any, key string) bool {
+	for k := range m {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // arrayIndex reads a pointer segment as an index of an array of n elements:
@@ -739,9 +765,9 @@ func (e *evaluator) stringOf(v any) (string, bool) {
 	return s, true
 }
 
-// inSet reports whether v is one of the values of c. A value of a kind that c
-// has no value for (a string against a list of numbers) cannot be decided:
-// 5 and "5" are one value to some tools.
+// inSet reports whether v is one of the values of c. A list holds one kind of
+// value (parseValues), and a value of another kind (a string against a list of
+// numbers) cannot be decided: 5 and "5" are one value to some tools.
 func (e *evaluator) inSet(c *Cond, v any) (in, decided bool) {
 	switch t := v.(type) {
 	case string:

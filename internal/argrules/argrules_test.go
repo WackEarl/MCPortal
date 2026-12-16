@@ -123,6 +123,37 @@ func TestMissingWrongTypeAndNullLock(t *testing.T) {
 	}
 }
 
+// A key that differs only in case is no missing argument: a Go server reads
+// "PATH" as "path" and "Force" as "force".
+func TestKeyInAnotherCaseIsNotMissing(t *testing.T) {
+	pass := one(t, `{"arg":"/path","notUnder":"/files","ifMissing":"pass"}`)
+	for _, args := range []string{`{"PATH":"/etc/passwd"}`, `{"Path":"/etc/passwd"}`, `{"pATh":"/files/a"}`} {
+		if !locked(pass, args) {
+			t.Errorf("ifMissing pass, %s: not locked", args)
+		}
+	}
+	if locked(pass, `{"other":"/etc"}`) || locked(pass, `{}`) {
+		t.Error("ifMissing pass: an unrelated or no key locks")
+	}
+	exists := one(t, `{"arg":"/force","exists":true}`)
+	if !locked(exists, `{"Force":true}`) || !locked(exists, `{"FORCE":false}`) || locked(exists, `{"forced":true}`) {
+		t.Error("exists true and a key in another case")
+	}
+	absent := one(t, `{"arg":"/force","exists":false}`)
+	if !locked(absent, `{"Force":true}`) {
+		t.Error("exists false: a key in another case does not lock")
+	}
+	// Nested and under wildcards.
+	nested := one(t, `{"arg":"/opts/mode","in":"delete","ifMissing":"pass"}`)
+	if !locked(nested, `{"opts":{"Mode":"read"}}`) || !locked(nested, `{"Opts":{"mode":"read"}}`) || locked(nested, `{"opts":{}}`) {
+		t.Error("nested key in another case")
+	}
+	wild := one(t, `{"arg":"/files/*/path","notUnder":"/files","ifMissing":"pass"}`)
+	if !locked(wild, `{"files":[{"path":"/files/a"},{"Path":"/files/b"}]}`) || locked(wild, `{"files":[{"path":"/files/a"},{"name":"x"}]}`) {
+		t.Error("key in another case under a wildcard")
+	}
+}
+
 func TestIfMissingPass(t *testing.T) {
 	rules := one(t, `{"arg":"/force","in":true,"ifMissing":"pass"}`)
 	for args, want := range map[string]bool{
@@ -172,12 +203,9 @@ func TestInSets(t *testing.T) {
 			t.Errorf("in numbers, %s: locked = %v, want %v", args, got, want)
 		}
 	}
-	mixed := one(t, `{"arg":"/v","notIn":["a",true,5]}`)
-	if locked(mixed, `{"v":"a"}`) || locked(mixed, `{"v":true}`) || locked(mixed, `{"v":5}`) {
-		t.Error("notIn with mixed values: members lock")
-	}
-	if !locked(mixed, `{"v":"b"}`) || !locked(mixed, `{"v":false}`) || !locked(mixed, `{"v":6}`) {
-		t.Error("notIn with mixed values: non-members do not lock")
+	bools := one(t, `{"arg":"/v","notIn":[true]}`)
+	if locked(bools, `{"v":true}`) || !locked(bools, `{"v":false}`) || !locked(bools, `{"v":"true"}`) || !locked(bools, `{"v":1}`) {
+		t.Error("notIn with a boolean list")
 	}
 }
 
@@ -335,30 +363,45 @@ func TestLongStringsLock(t *testing.T) {
 
 func TestBudgetLocksAndIsFast(t *testing.T) {
 	// Many strings of the longest size that is compared, against a rule with
-	// the most values: the budget stops it far before the work is done.
-	var b strings.Builder
-	b.WriteString(`{"files":[`)
-	s := `"` + strings.Repeat("a", MaxStringBytes-100) + `"`
-	for i := range 1000 {
-		if i > 0 {
-			b.WriteByte(',')
+	// the most patterns, none of which ever matches: only the budget can lock
+	// the call, and it stops the work far before it is done.
+	files := func(n int) string {
+		var b strings.Builder
+		b.WriteString(`{"files":[`)
+		s := `"` + strings.Repeat("a", MaxStringBytes-100) + `"`
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(s)
 		}
-		b.WriteString(s)
+		b.WriteString(`]}`)
+		return b.String()
 	}
-	b.WriteString(`]}`)
 	var globs []string
 	for i := range MaxValues {
 		globs = append(globs, strings.Repeat("a*", 60)+fmt.Sprintf("b%d", i))
 	}
 	g, _ := json.Marshal(globs)
-	rules := one(t, `{"arg":"/files/*","notGlob":`+string(g)+`}`)
+	rules := one(t, `{"arg":"/files/*","glob":`+string(g)+`}`)
+	// Control: a few strings are compared, none matches, the call passes.
+	if n := Match(rules, "t", []byte(files(10))); n != 0 {
+		t.Fatalf("a call within the budget is locked by rule %d", n)
+	}
 	start := time.Now()
-	n := Match(rules, "t", []byte(b.String()))
+	n := Match(rules, "t", []byte(files(1000)))
 	if n == 0 {
 		t.Error("a call that uses up the budget is not locked")
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("deciding took %v, want well below a second", d)
+	}
+	// The evaluator itself reports the budget as spent.
+	root, _ := parseArgs([]byte(files(1000)))
+	ev := &evaluator{budget: MaxCost}
+	ev.all(&rules[0], root)
+	if !ev.spent() {
+		t.Errorf("budget left = %d, want it used up", ev.budget)
 	}
 }
 
@@ -442,6 +485,8 @@ func TestParseRefusesMistakes(t *testing.T) {
 		"in exponent":        `[{"tools":["t"],"when":[{"arg":"/p","in":1e3}]}]`,
 		"in leading zero":    `[{"tools":["t"],"when":[{"arg":"/p","in":[01]}]}]`,
 		"in huge":            `[{"tools":["t"],"when":[{"arg":"/p","in":1234567890123456}]}]`,
+		"in mixed":           `[{"tools":["t"],"when":[{"arg":"/p","in":[1,"x"]}]}]`,
+		"notIn mixed bool":   `[{"tools":["t"],"when":[{"arg":"/p","notIn":[true,"x"]}]}]`,
 		"glob number":        `[{"tools":["t"],"when":[{"arg":"/p","glob":1}]}]`,
 		"glob empty":         `[{"tools":["t"],"when":[{"arg":"/p","glob":""}]}]`,
 		"under relative":     `[{"tools":["t"],"when":[{"arg":"/p","under":"files"}]}]`,
@@ -491,12 +536,12 @@ func TestDescribe(t *testing.T) {
 	rules := mustParse(t, `[{"tools":["t"],"when":[
 		{"arg":"/path","notUnder":["/files","/tmp"]},
 		{"arg":"/force","in":true,"ifMissing":"pass"},
-		{"arg":"/n","notIn":[1,"a"]},
+		{"arg":"/n","notIn":["a","b"]},
 		{"arg":"/x","exists":false},
 		{"arg":"/c","glob":"rm *"}]}]`)
 	got := rules[0].Describe()
 	want := `argument /path is not under ["/files", "/tmp"] and argument /force is one of [true] (not if missing)` +
-		` and argument /n is none of ["a", 1] and argument /x is absent and argument /c matches ["rm *"]`
+		` and argument /n is none of ["a", "b"] and argument /x is absent and argument /c matches ["rm *"]`
 	if got != want {
 		t.Errorf("Describe() =\n%s\nwant\n%s", got, want)
 	}

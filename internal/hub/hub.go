@@ -462,11 +462,11 @@ func ruleTools(rules []argrules.Rule) []string {
 }
 
 // visiblePatterns are the given unlock patterns of the server (the locked tools
-// or the tools of its rules) as the calling bot may read them. Where tools are hidden from the bot (by the server's own
-// allowTools/denyTools or by the bot's own filter) they are cut down to the
-// patterns that match a tool the bot can see, because a pattern (or an exact
-// name) of a hidden tool would tell it that the tool exists. If the tools are
-// not known yet, none is named.
+// or the tools of its rules) as the calling bot may read them. Where tools are
+// hidden from the bot (by the server's own allowTools/denyTools or by the bot's
+// own filter) they are cut down to the patterns that match a tool the bot can
+// see, because a pattern (or an exact name) of a hidden tool would tell it that
+// the tool exists. If the tools are not known yet, none is named.
 func (h *Hub) visiblePatterns(ctx context.Context, cfg *config.Server, info supervisor.Info, patterns []string) []string {
 	bot, _ := auth.Bot(ctx)
 	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && h.access.Load().Tools(bot, info.Name) == nil {

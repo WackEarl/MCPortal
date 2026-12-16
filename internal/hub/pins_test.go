@@ -443,3 +443,37 @@ func TestMapErrorOfTheToolPinningErrors(t *testing.T) {
 		}
 	}
 }
+
+// Unlock rules and tool pinning: a rule locks the approved tool for the calls
+// it matches, and says nothing about a tool that is not approved (it does not
+// exist for the bot, so it is not locked either, and no request is created).
+func TestRulesOnAPinnedServer(t *testing.T) {
+	write := pinTool("write", "Write.", false)
+	other := pinTool("write2", "Write too.", false)
+	pe := newPinEnv(t, map[string]any{
+		"files": map[string]any{"command": "x", "pinTools": true, "unlock": map[string]any{"rules": []any{map[string]any{
+			"tools": []string{"write*"},
+			"when":  []any{map[string]any{"arg": "/text", "notUnder": "/files"}},
+		}}}},
+	}, map[string][]*mcp.Tool{"files": {write, other}})
+	pe.approve("files", write)
+	call := func(tool, path string) map[string]any {
+		return map[string]any{"server": "files", "tool": tool, "arguments": map[string]any{"text": path}}
+	}
+	if res := pe.call(ToolCallTool, call("write", "/files/a")); res.IsError || text(res) != "ran write" {
+		t.Fatalf("call inside /files = %q (error %v), want it to run", text(res), res.IsError)
+	}
+	pe.fails(ToolCallTool, call("write", "/etc/passwd"), CodeLocked)
+	pe.fails(ToolCallTool, call("write2", "/etc/passwd"), CodeUnknownTool)
+	if open, err := pe.store.ListRequests(t.Context(), true); err != nil || len(open) != 1 || open[0].Tool != "write" {
+		t.Errorf("open requests = %+v, %v, want one, for write", open, err)
+	}
+	if got := pe.calls.get(); len(got) != 1 {
+		t.Errorf("the server received %v, want only the allowed call", got)
+	}
+	// The listing names the pattern of the rule.
+	e := pe.entry("files")
+	if len(e.ArgumentLockedTools) != 1 || e.ArgumentLockedTools[0] != "write*" {
+		t.Errorf("argumentLockedTools = %v", e.ArgumentLockedTools)
+	}
+}
