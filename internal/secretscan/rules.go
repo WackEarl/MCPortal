@@ -1,6 +1,9 @@
 package secretscan
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // rule is one kind of secret: a regular expression and the literals of which
 // every match contains at least one. A string without any of the literals is
@@ -14,10 +17,10 @@ type rule struct {
 	// lead needs the match to start the text or to follow a character that is no
 	// letter or digit: the prefix is short or a common word ("sk-" in
 	// "disk-..."). An underscore or hyphen before it is fine ("key_sk-...").
-	// Go has no look-behind, so the expression takes that character along in a
-	// group of its own (see newRule); this way a match that is not wanted never
-	// hides a valid one behind it ("task-sk-<key>").
+	// Go has no look-behind, so find looks at the character in code.
 	lead bool
+	// jump: see nested.
+	jump bool
 	// tail rejects a match that is followed by a character of the set, for a
 	// secret of one exact length whose prefix is a common word or a name that
 	// can be longer ("mcp__github__..." is no token): tailAlnum or tailToken.
@@ -35,27 +38,64 @@ const (
 )
 
 // leadAlnum makes the rule need a start of text or a non-alphanumeric character
-// before the match. The character is part of the expression (not of the match).
+// before the match.
 func (r rule) leadAlnum() rule {
 	r.lead = true
-	// Flags such as (?i) stay inside the group.
-	r.re = regexp.MustCompile(`(?:^|[^A-Za-z0-9])(` + r.re.String() + `)`)
 	return r
 }
 
-// find returns the spans of the matches in str: of the whole secret, without the
-// character before it.
+// nested marks a rule of which a refused match can contain the next prefix
+// ("sk-" is a character of its own key): after a refusal the search goes on at
+// the next prefix, never inside a refused match.
+func (r rule) nested() rule { r.jump = true; return r }
+
+func leadOK(str string, start int) bool { return start == 0 || !isAlnum(str[start-1]) }
+
+// nextLead returns the next place at or after from where the (only) literal of
+// the rule starts and a lead is fine, or len(str).
+func (r rule) nextLead(str string, from int) int {
+	for from < len(str) {
+		i := strings.Index(str[from:], r.lits[0])
+		if i < 0 {
+			break
+		}
+		if q := from + i; leadOK(str, q) {
+			return q
+		}
+		from += i + 1
+	}
+	return len(str)
+}
+
+// find returns the spans of the matches in str. A match that the lead or the tail
+// refuses is skipped, and the search goes on right behind its first character (a
+// valid secret may start inside it: "task-sk-<key>"). The expression itself has
+// no lead group, because that would take away its fixed prefix, which is what
+// keeps a large text fast; the lead is looked at in code, before anything that
+// costs time.
 func (r rule) find(str string) [][2]int {
+	var out [][2]int
 	if !r.lead {
-		var out [][2]int
 		for _, loc := range r.re.FindAllStringIndex(str, maxMatchesPerRule) {
 			out = append(out, [2]int{loc[0], loc[1]})
 		}
 		return out
 	}
-	var out [][2]int
-	for _, loc := range r.re.FindAllStringSubmatchIndex(str, maxMatchesPerRule) {
-		out = append(out, [2]int{loc[2], loc[3]})
+	for pos := 0; pos < len(str) && len(out) < maxMatchesPerRule; {
+		loc := r.re.FindStringIndex(str[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if leadOK(str, start) && r.accepts(str, end) {
+			out = append(out, [2]int{start, end})
+			pos = end
+			continue
+		}
+		pos = start + 1
+		if r.jump {
+			pos = r.nextLead(str, pos)
+		}
 	}
 	return out
 }
@@ -66,8 +106,7 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// accepts applies the check of tail to the match str[start:end]. A match that is
-// refused is not searched again: it is part of something longer.
+// accepts applies the check of tail to a match that ends at end.
 func (r rule) accepts(str string, end int) bool {
 	if end < len(str) {
 		c := str[end]
@@ -110,7 +149,7 @@ var rules = []rule{
 	newRule("google-api-key", []string{"AIza"}, `AIza[0-9A-Za-z_-]{35}`),
 	// OpenAI, Anthropic and others: "sk-" and a long key. A letter or digit before
 	// the prefix keeps "task-..." and "disk-..." out; "key_sk-..." is found.
-	newRule("sk-api-key", []string{"sk-"}, `sk-[A-Za-z0-9_-]{32,}`).leadAlnum(),
+	newRule("sk-api-key", []string{"sk-"}, `sk-[A-Za-z0-9_-]{32,}`).leadAlnum().nested(),
 	newRule("npm-token", []string{"npm_"}, `npm_[A-Za-z0-9]{36}`).leadAlnum(),
 	newRule("pypi-token", []string{"pypi-AgE"}, `pypi-AgE[A-Za-z0-9_-]{50,}`),
 	newRule("huggingface-token", []string{"hf_"}, `hf_[A-Za-z0-9]{34,}`).leadAlnum(),
