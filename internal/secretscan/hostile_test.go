@@ -38,6 +38,10 @@ func hostileText(kind string, n int) string {
 		for b.Len() < n {
 			b.WriteString("a://b:cccc")
 		}
+	case "refused": // a prefix after a letter again and again, each followed by a long key
+		for b.Len() < n {
+			b.WriteString("ask-")
+		}
 	case "bearer":
 		for b.Len() < n {
 			b.WriteString("Bearer aaaa")
@@ -46,7 +50,7 @@ func hostileText(kind string, n int) string {
 	return b.String()[:n]
 }
 
-var hostileKinds = []string{"literals", "runs", "one run", "urls", "bearer"}
+var hostileKinds = []string{"literals", "runs", "one run", "urls", "refused", "bearer"}
 
 // A hostile text must cost time in proportion to its size (the expressions have
 // no backtracking): 1 MiB in a few seconds even under the race detector. The

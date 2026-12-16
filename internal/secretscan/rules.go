@@ -11,9 +11,12 @@ type rule struct {
 	lits []string
 	// fold: the literals are lower case and match without regard to case.
 	fold bool
-	// lead rejects a match that follows a letter or digit: the prefix is short
-	// or a common word ("sk-" in "disk-..."). An underscore or hyphen before it
-	// is fine ("key_sk-..."). Go has no look-behind, so this is checked in code.
+	// lead needs the match to start the text or to follow a character that is no
+	// letter or digit: the prefix is short or a common word ("sk-" in
+	// "disk-..."). An underscore or hyphen before it is fine ("key_sk-...").
+	// Go has no look-behind, so the expression takes that character along in a
+	// group of its own (see newRule); this way a match that is not wanted never
+	// hides a valid one behind it ("task-sk-<key>").
 	lead bool
 	// tail rejects a match that is followed by a character of the set, for a
 	// secret of one exact length whose prefix is a common word or a name that
@@ -31,7 +34,31 @@ const (
 	tailToken         // letters, digits, "_" and "-" (base64url)
 )
 
-func (r rule) leadAlnum() rule { r.lead = true; return r }
+// leadAlnum makes the rule need a start of text or a non-alphanumeric character
+// before the match. The character is part of the expression (not of the match).
+func (r rule) leadAlnum() rule {
+	r.lead = true
+	// Flags such as (?i) stay inside the group.
+	r.re = regexp.MustCompile(`(?:^|[^A-Za-z0-9])(` + r.re.String() + `)`)
+	return r
+}
+
+// find returns the spans of the matches in str: of the whole secret, without the
+// character before it.
+func (r rule) find(str string) [][2]int {
+	if !r.lead {
+		var out [][2]int
+		for _, loc := range r.re.FindAllStringIndex(str, maxMatchesPerRule) {
+			out = append(out, [2]int{loc[0], loc[1]})
+		}
+		return out
+	}
+	var out [][2]int
+	for _, loc := range r.re.FindAllStringSubmatchIndex(str, maxMatchesPerRule) {
+		out = append(out, [2]int{loc[2], loc[3]})
+	}
+	return out
+}
 
 func (r rule) tailOf(t tailSet) rule { r.tail = t; return r }
 
@@ -39,11 +66,9 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// accepts applies the checks of lead and tail to the match str[start:end].
-func (r rule) accepts(str string, start, end int) bool {
-	if r.lead && start > 0 && isAlnum(str[start-1]) {
-		return false
-	}
+// accepts applies the check of tail to the match str[start:end]. A match that is
+// refused is not searched again: it is part of something longer.
+func (r rule) accepts(str string, end int) bool {
 	if end < len(str) {
 		c := str[end]
 		switch r.tail {

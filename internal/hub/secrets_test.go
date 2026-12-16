@@ -630,3 +630,20 @@ func TestSecretScanOnAPinnedServerIsAfterTheListAndBeforeTheCall(t *testing.T) {
 		t.Errorf("clean call: %s", text(res))
 	}
 }
+
+// The log line of a failed call looks at the start of a long error text only (the
+// line is cut to 500 characters anyway), and still withholds a secret in it.
+func TestLoggedErrorLooksOnlyAtTheStartOfALongText(t *testing.T) {
+	long := strings.Repeat("x", 3<<20)
+	if got := loggedError(errors.New("head " + ghToken + " " + long)); strings.Contains(got, ghToken) || !strings.Contains(got, "github-token") {
+		t.Errorf("secret at the start: %.100q", got)
+	}
+	// Past the part that is looked at the text is cut away by the 500 characters.
+	got := loggedError(errors.New(long + ghToken))
+	if strings.Contains(got, ghToken) || len([]rune(got)) > maxLoggedError+10 {
+		t.Errorf("secret far away: %d characters, contains the secret: %v", len([]rune(got)), strings.Contains(got, ghToken))
+	}
+	if got := loggedError(errors.New("plain failure")); got != "plain failure" {
+		t.Errorf("plain text = %q", got)
+	}
+}

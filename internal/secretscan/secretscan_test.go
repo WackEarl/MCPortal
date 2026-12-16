@@ -370,6 +370,7 @@ func TestMCPortalTokenIsNotAToolName(t *testing.T) {
 		"mcp__claude_ai_Google_Drive__create_file_in_folder_xAQg",
 		"mcp_" + strings.Repeat("a", 42) + "Aextra",
 		"mcp_" + strings.Repeat("a", 42) + "A_more",
+		"mcp_" + strings.Repeat("a", 42) + "A-prod", // a token with something glued to it is not found
 		"mcp_" + strings.Repeat("a", 44),
 		"mcp_" + strings.Repeat("a", 42) + "B", // the last character cannot be B: 4 bits
 		"x" + "mcp_" + strings.Repeat("a", 42) + "A",
@@ -465,5 +466,39 @@ func TestScannedCountsText(t *testing.T) {
 	}
 	if many.Count != MaxCount || len(many.Findings) != MaxFindings {
 		t.Errorf("Add did not cap: count %d, listed %d", many.Count, len(many.Findings))
+	}
+}
+
+// A match that is refused because a letter or digit stands before the prefix
+// does not hide a valid one behind it.
+func TestRefusedMatchDoesNotHideTheNextOne(t *testing.T) {
+	smp := samples()
+	for _, text := range []string{
+		"task-" + smp["sk-api-key"],
+		"disk-x " + smp["sk-api-key"],
+		"xhf_" + strings.Repeat("a", 36) + " " + smp["huggingface-token"],
+		"ask-ask-ask-" + smp["sk-api-key"],
+	} {
+		res := ScanText("x", text)
+		if len(res.Findings) == 0 {
+			t.Errorf("%.50q: not found", text)
+			continue
+		}
+		f := res.Findings[len(res.Findings)-1]
+		if f.Offset == 0 || !strings.HasSuffix(text, text[f.Offset:]) {
+			t.Errorf("%.50q: findings %v", text, res.Findings)
+		}
+	}
+	// The offset is that of the secret, not of the character before it.
+	if f := ScanText("x", "a "+smp["jwt"]).Findings; len(f) != 1 || f[0].Offset != 2 {
+		t.Errorf("findings = %v, want one at offset 2", f)
+	}
+	if f := ScanText("x", smp["jwt"]).Findings; len(f) != 1 || f[0].Offset != 0 {
+		t.Errorf("findings = %v, want one at offset 0", f)
+	}
+	// Two secrets with one character between them are both found.
+	two := smp["sk-api-key"] + " " + smp["sk-api-key"]
+	if res := ScanText("x", two); res.Count != 2 {
+		t.Errorf("count = %d, want 2", res.Count)
 	}
 }

@@ -95,10 +95,7 @@ func distinct(in []string) []string {
 // call that the limit or the unlock gate stops is not reported as sent.
 func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, mode config.ScanMode) (report func(), te *toolError) {
 	r := secretscan.ScanJSON(DirectionArguments, a.Arguments)
-	if t := secretscan.ScanText("tool", a.Tool); !t.Clean() {
-		r.Count += t.Count
-		r.Findings = append(r.Findings, t.Findings...)
-	}
+	r.Add(secretscan.ScanText("tool", a.Tool))
 	if r.Clean() {
 		return nil, nil
 	}

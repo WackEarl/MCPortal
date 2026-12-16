@@ -296,8 +296,8 @@ func (s *scanner) scanString(str, key string) {
 		if !hasLiteral(hay, r.lits) {
 			continue
 		}
-		for _, loc := range r.re.FindAllStringIndex(str, maxMatchesPerRule) {
-			if r.accepts(str, loc[0], loc[1]) {
+		for _, loc := range r.find(str) {
+			if r.accepts(str, loc[1]) {
 				found = append(found, match{r.kind, loc[0], loc[1]})
 			}
 		}

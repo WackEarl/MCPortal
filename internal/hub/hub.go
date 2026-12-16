@@ -263,6 +263,10 @@ func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *tool
 // the log: an upstream error can carry a whole response body.
 const maxLoggedError = 500
 
+// maxScannedError is how many bytes of an error text are scanned for a secret
+// before the text is logged (cut to maxLoggedError characters).
+const maxScannedError = 64 << 10
+
 // fail logs internal details and returns the mapped tool error. The server
 // name is bot input (an unknown one is not bounded by anything), so the log
 // gets it cut like the message does.
@@ -278,7 +282,10 @@ func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.Ca
 // secret does not belong in a log line.
 func loggedError(err error) string {
 	text := err.Error()
-	if r := secretscan.ScanText("error", text); !r.Clean() {
+	// An error can be as long as a response body; the log line is cut to
+	// maxLoggedError characters, so what is looked at is a generous multiple of
+	// that, not all of it.
+	if r := secretscan.ScanText("error", text[:min(len(text), maxScannedError)]); !r.Clean() {
 		return "(text withheld, it looks like it contains a secret: " + strings.Join(r.KindList(), ", ") + ")"
 	}
 	return truncate(text, maxLoggedError)
