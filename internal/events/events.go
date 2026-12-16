@@ -49,10 +49,13 @@ const (
 	UnlockExpired = "unlock_expired"
 	UnlockRevoked = "unlock_revoked"
 	ToolChanged   = "tool_changed"
+	// SecretDetected is a secret found in the arguments of a call or in a
+	// result (see the server field "secretScan").
+	SecretDetected = "secret_detected"
 )
 
 // Types lists all event types.
-var Types = []string{ServerDown, ServerUp, UnlockGranted, UnlockExpired, UnlockRevoked, ToolChanged}
+var Types = []string{ServerDown, ServerUp, UnlockGranted, UnlockExpired, UnlockRevoked, ToolChanged, SecretDetected}
 
 // ValidType reports whether s is an event type.
 func ValidType(s string) bool { return slices.Contains(Types, s) }
@@ -116,7 +119,7 @@ func fieldMatches(allowed []string, v any) bool {
 // server events do not: they are about a server, not about who uses it.
 func CarriesBot(typ string) bool {
 	switch typ {
-	case UnlockGranted, UnlockExpired, UnlockRevoked:
+	case UnlockGranted, UnlockExpired, UnlockRevoked, SecretDetected:
 		return true
 	}
 	return false

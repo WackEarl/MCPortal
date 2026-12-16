@@ -66,6 +66,11 @@ type Options struct {
 	OnCall func(CallEvent)
 	// Now is the clock of the call limits (time.Now if nil).
 	Now func() time.Time
+	// OnSecret, if set, is told about every call_tool in which a server with
+	// "secretScan" found a secret (see SecretEvent). It runs on the request's
+	// goroutine and must be fast. It is a notification: refusing a call or
+	// withholding a result does not depend on it.
+	OnSecret func(context.Context, SecretEvent)
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come
@@ -716,6 +721,19 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
+	// A secret in the arguments: after the schema check (the arguments are
+	// well-formed and the tool exists for the bot), before the call limit and
+	// the unlock gate, so that a call that is refused for it uses neither a call
+	// of the limit nor an approval, and never lands in an unlock request. A
+	// server that only warns reports it once the call is sent.
+	argMode, resMode := info.Config.ScanModes()
+	var reportWarned func()
+	if argMode != config.ScanOff {
+		var te *toolError
+		if reportWarned, te = h.scanArguments(ctx, info, a, argMode); te != nil {
+			return errorResult(te), nil
+		}
+	}
 	// The call limit comes after the filter and the schema check (a call that
 	// cannot work or a tool the bot may not see uses no call) and before the
 	// unlock gate (a call that is over the limit uses up no approval). The call
@@ -754,9 +772,16 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
+	if reportWarned != nil {
+		reportWarned()
+	}
 	res, err := h.b.Call(ctx, a.Server, a.Tool, callArgs)
 	if err != nil {
-		return h.fail(ctx, ToolCallTool, a.Server, err)
+		res, _ = h.fail(ctx, ToolCallTool, a.Server, err)
+	}
+	if resMode != config.ScanOff {
+		// The mapped error too: it carries part of what the server said.
+		res = h.guardResult(ctx, info, a, res, resMode)
 	}
 	return res, nil
 }
