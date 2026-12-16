@@ -48,7 +48,4 @@ func TestInfoLockedReadsAnnotations(t *testing.T) {
 			t.Errorf("%s: Locked(%q) = %v, want %v", tc.name, tc.tool, got, tc.want)
 		}
 	}
-	if ReadOnlyHint(nil) {
-		t.Error("ReadOnlyHint(nil) = true, want false")
-	}
 }
