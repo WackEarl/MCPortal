@@ -94,6 +94,10 @@ type Config struct {
 	// Provision are the bots whose tokens are created at start from files
 	// ("provision.bots"), sorted by name.
 	Provision []ProvisionBot
+	// SecretFiles are the files that ${file:...} references of the config
+	// named, with the state they were read in (a hash, never content), sorted
+	// by path. The watcher reloads when one of them changes.
+	SecretFiles []SecretFile
 	// Warnings are non-fatal findings. They never contain resolved values.
 	Warnings []string
 }
@@ -265,10 +269,14 @@ var knownFields = func() map[string]bool {
 // server running without the isolation the operator asked for).
 var sandboxFields = []string{"image", "network", "memory", "user", "cpus"}
 
-// Parse parses and validates data. Values are substituted from lookup. An
+// Parse parses and validates data. Values are substituted from lookup, and
+// from the files of ${file:...} references (see WithSecretsDir). An
 // unusable top level returns an error wrapping ErrInvalidConfig; problems of a
-// single server are reported in Server.Error so that the others still run.
-func Parse(data []byte, lookup LookupFunc) (*Config, error) {
+// single server (a missing variable, a file that cannot be used) are reported
+// in Server.Error so that the others still run.
+func Parse(data []byte, lookup LookupFunc, opts ...Option) (*Config, error) {
+	files := newSecretReader(newSecretOptions(opts))
+	rs := &resolver{lookup: lookup, files: files}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, jsonErrorText(err))
@@ -301,7 +309,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		return nil, fmt.Errorf("%w: mcpServers: %v", ErrInvalidConfig, jsonErrorText(err))
 	}
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
-		s, warnings := parseServer(name, servers[name], lookup)
+		s, warnings := parseServer(name, servers[name], rs)
 		if msg := dups.inServer[name]; msg != "" {
 			s.Error = msg
 		}
@@ -318,7 +326,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	if rawEvents, ok := top["events"]; ok {
-		receivers, warnings, err := parseEvents(rawEvents, lookup, cfg.Servers)
+		receivers, warnings, err := parseEvents(rawEvents, rs, cfg.Servers)
 		if err != nil {
 			return nil, err
 		}
@@ -334,6 +342,8 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	dups.applyTo(cfg)
+	cfg.SecretFiles = files.files()
+	cfg.Warnings = append(cfg.Warnings, files.warnings()...)
 	slices.Sort(cfg.Warnings)
 	return cfg, nil
 }
@@ -532,11 +542,11 @@ type serverParser struct {
 // only once the whole server is known. A mistake in any step puts the server
 // out of service (Error is set, and the warnings so far stay): nothing is
 // skipped or defaulted.
-func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFunc) (*Server, []string) {
+func parseServer(name string, fields map[string]json.RawMessage, rs *resolver) (*Server, []string) {
 	p := &serverParser{s: &Server{Name: name}, name: name, fields: fields}
 	err := p.readFields()
 	if err == nil {
-		err = p.checkKind(lookup)
+		err = p.checkKind(rs)
 	}
 	if err != nil {
 		p.s.Error = err.Error()
@@ -642,7 +652,7 @@ func (p *serverParser) readPlainFields() error {
 
 // checkKind is step 2: it settles the kind of the server and checks what that
 // kind needs and what it must not have.
-func (p *serverParser) checkKind(lookup LookupFunc) error {
+func (p *serverParser) checkKind(rs *resolver) error {
 	s := p.s
 	if err := p.setKind(); err != nil {
 		return err
@@ -659,7 +669,7 @@ func (p *serverParser) checkKind(lookup LookupFunc) error {
 			return err
 		}
 	}
-	if err := s.substitute(lookup); err != nil {
+	if err := s.substitute(rs); err != nil {
 		return err
 	}
 	if s.Kind == KindHTTP && !strings.HasPrefix(s.URL, "http://") && !strings.HasPrefix(s.URL, "https://") {
@@ -952,32 +962,42 @@ func validContainerName(name string) bool {
 	return true
 }
 
-func (s *Server) substitute(lookup LookupFunc) error {
+// substitute expands ${VAR} everywhere and ${file:...} in env and headers,
+// the two fields for secrets: command, args and url show in the process
+// list and in logs. The first error wins and names the field, never a
+// value.
+func (s *Server) substitute(rs *resolver) error {
 	var err error
-	one := func(field string, v *string) {
+	one := func(field string, v *string, allowFile bool) {
 		if err != nil {
 			return
 		}
 		var out string
-		if out, err = Expand(*v, lookup); err != nil {
+		if out, err = rs.expand(*v, allowFile); err != nil {
 			err = fmt.Errorf("%s: %w", field, err)
 			return
 		}
 		*v = out
 	}
-	one("command", &s.Command)
+	one("command", &s.Command, false)
 	for i := range s.Args {
-		one("args", &s.Args[i])
+		one("args", &s.Args[i], false)
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 		v := s.Env[k]
-		one("env."+k, &v)
+		one("env."+k, &v, true)
 		s.Env[k] = v
 	}
-	one("url", &s.URL)
+	one("url", &s.URL, false)
 	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
 		v := s.Headers[k]
-		one("headers."+k, &v)
+		one("headers."+k, &v, true)
+		// A header with a line break (a secret file that holds more than
+		// one line) cannot be sent; saying so now beats an error at the
+		// first call.
+		if err == nil && strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			err = fmt.Errorf("headers.%s: the value contains a control character (a line break inside a secret file, for example)", k)
+		}
 		s.Headers[k] = v
 	}
 	return err
