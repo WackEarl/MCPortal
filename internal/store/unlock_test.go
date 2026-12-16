@@ -120,6 +120,38 @@ func TestWindowGrantAndExpiry(t *testing.T) {
 	}
 }
 
+func TestHasOnceUsesNothingUp(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 0, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.HasOnce(ctx, "alpha", "mail", "send", "h"); err != nil || ok {
+		t.Errorf("HasOnce() before the grant = %v, %v, want false", ok, err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 10 * time.Minute, Via: "cli"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ bot, server, tool, hash string }{
+		{"beta", "mail", "send", "h"}, {"alpha", "other", "send", "h"}, {"alpha", "mail", "other", "h"}, {"alpha", "mail", "send", "other-hash"},
+	} {
+		if ok, err := s.HasOnce(ctx, tc.bot, tc.server, tc.tool, tc.hash); err != nil || ok {
+			t.Errorf("HasOnce(%+v) = %v, %v, want false", tc, ok, err)
+		}
+	}
+	for range 3 {
+		if ok, err := s.HasOnce(ctx, "alpha", "mail", "send", "h"); err != nil || !ok {
+			t.Fatalf("HasOnce() = %v, %v, want true every time", ok, err)
+		}
+	}
+	if ok, _ := s.ConsumeOnce(ctx, "alpha", "mail", "send", "h"); !ok {
+		t.Error("ConsumeOnce() after HasOnce = false, want the grant")
+	}
+	if ok, _ := s.HasOnce(ctx, "alpha", "mail", "send", "h"); ok {
+		t.Error("HasOnce() after ConsumeOnce = true")
+	}
+}
+
 func TestConsumeOnceExactlyOnce(t *testing.T) {
 	s, clk := openFake(t)
 	ctx := t.Context()

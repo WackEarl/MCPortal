@@ -110,6 +110,13 @@ func (e *env) clientFor(bot string) *env {
 // and an MCP client connected to /hub.
 func newEnv(t *testing.T, extra map[string]any) *env {
 	t.Helper()
+	return newEnvWith(t, extra, nil)
+}
+
+// newEnvWith is newEnv with the connector of the supervisor wrapped by wrap,
+// for tests that need a server whose start fails.
+func newEnvWith(t *testing.T, extra map[string]any, wrap func(supervisor.Connector) supervisor.Connector) *env {
+	t.Helper()
 	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fakemcp.NewServer() }, nil))
 	t.Cleanup(up.Close)
 	cmd, args := fakemcp.StdioCommand()
@@ -126,7 +133,11 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sv := supervisor.New(supervisor.Options{Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))})
+	var conn supervisor.Connector = supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))
+	if wrap != nil {
+		conn = wrap(conn)
+	}
+	sv := supervisor.New(supervisor.Options{Connector: conn})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- sv.Run(ctx, cfg) }()

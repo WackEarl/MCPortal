@@ -180,6 +180,49 @@ func TestGateCreatesSingleCallRequestAndConsumesGrantOnce(t *testing.T) {
 	}
 }
 
+// Check finds a single-call grant without using it up; Admit uses it up, once.
+func TestCheckLeavesASingleCallGrantForAdmit(t *testing.T) {
+	e := newEnv(t, false)
+	ctx := t.Context()
+	c := call("alpha", "send", `{"to": "x"}`)
+	// Without a grant Check asks like Admit does, and names the same request.
+	first := lockedErr(t, errOf(e.svc.Check(ctx, c)))
+	if _, err := e.svc.Decide(ctx, first.Request.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if via, err := e.svc.Check(ctx, c); err != nil || via != ViaSingleCall {
+			t.Fatalf("Check #%d = %v, %v, want the single-call grant", i+1, via, err)
+		}
+	}
+	if _, err := e.svc.Check(ctx, call("alpha", "send", `{"to": "y"}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Check(other arguments) = %v, want locked", err)
+	}
+	if _, err := e.svc.Check(ctx, call("beta", "send", `{"to": "x"}`)); !errors.Is(err, ErrLocked) {
+		t.Errorf("Check(other bot) = %v, want locked", err)
+	}
+	if via, err := e.svc.Admit(ctx, c); err != nil || via != ViaSingleCall {
+		t.Fatalf("Admit() = %v, %v, want the single-call grant", via, err)
+	}
+	if _, err := e.svc.Check(ctx, c); !errors.Is(err, ErrLocked) {
+		t.Errorf("Check() after Admit = %v, want locked", err)
+	}
+	if _, err := e.svc.Admit(ctx, c); !errors.Is(err, ErrLocked) {
+		t.Errorf("second Admit() = %v, want locked", err)
+	}
+	// An expired grant is not found.
+	r := lockedErr(t, errOf(e.svc.Check(ctx, c))).Request
+	if _, err := e.svc.Decide(ctx, r.ID, true, nil, "cli", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(11 * time.Minute)
+	if _, err := e.svc.Check(ctx, c); !errors.Is(err, ErrLocked) {
+		t.Errorf("Check() of an expired grant = %v, want locked", err)
+	}
+}
+
+func errOf(_ Admission, err error) error { return err }
+
 func TestTimeWindowGrantCoversItsToolUntilExpiry(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()

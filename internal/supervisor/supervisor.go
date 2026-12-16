@@ -560,7 +560,8 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 // connection fails after the call was sent, the call is repeated once only
 // for tools with readOnlyHint, unless the context says WithoutRetry;
 // otherwise ErrCallInterrupted is returned and the server reconnects in the
-// background.
+// background. A function set with WithBeforeSend runs once the server is
+// ready and before the call is first sent.
 func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
 	s, err := sv.lookup(name)
 	if err != nil {
@@ -584,6 +585,14 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 				return nil, err
 			}
 		}
+		if attempt == 0 {
+			if before := beforeSend(ctx); before != nil {
+				if err := before(ctx); err != nil {
+					s.release(r.lease, false)
+					return nil, err
+				}
+			}
+		}
 		res, err := r.conn.Call(ctx, tool, args, sv.opts.CallTimeout)
 		failed := errors.Is(err, upstream.ErrTransport)
 		s.release(r.lease, failed)
@@ -595,6 +604,22 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
 	}
+}
+
+type beforeSendKey struct{}
+
+// WithBeforeSend makes Call run f after the server is ready and right before
+// the call is sent for the first time. If f returns an error the call is not
+// sent and Call returns that error unchanged. It is the place to use up a
+// single-call approval: a call that fails before this point (the server does
+// not start, the caller gives up) was never sent and costs no approval.
+func WithBeforeSend(ctx context.Context, f func(context.Context) error) context.Context {
+	return context.WithValue(ctx, beforeSendKey{}, f)
+}
+
+func beforeSend(ctx context.Context) func(context.Context) error {
+	f, _ := ctx.Value(beforeSendKey{}).(func(context.Context) error)
+	return f
 }
 
 type noRetryKey struct{}

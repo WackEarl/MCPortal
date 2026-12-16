@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A single-call approval is no longer lost when the call fails before it is sent. It used to be used up at the gate, before the server was started: if the server did not start (`wake_timeout`, `server_down`) or the bot gave up, nothing had reached the server, but the approval was gone and the operator had to approve again. Now the gate only checks the grant, and the grant is used up right before the call is sent, after the server is ready; the use is still atomic, so two parallel calls never use one approval, and the second one is locked again. A call that fails after it was sent still uses the approval. The audit entry `grant_used` is written when the call is sent.
+
 ## [1.1.0-rc1] - 2026-12-16
 
 First release candidate of 1.1.0, the feature release after 1.0.3: rules on the arguments of a call (`unlock.rules`), secret detection (`secretScan`), tool pinning (`pinTools`), a call limit per tool (`rateLimit`), a per-bot tool filter, `unlock.lockUnlessReadOnly`, a reason for an unlock request, a check of the arguments against the tool schema, name suggestions for unknown tools, headers for event receivers, a better approk status light, and a default `mcp.json`.
