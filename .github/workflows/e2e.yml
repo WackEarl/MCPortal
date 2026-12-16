@@ -16,6 +16,7 @@ on:
     - cron: "17 3 * * *"
   push:
     tags: ["v*-rc*"]
+    branches: [feat/e2e] # TEMP: first runs of the branch, removed before the merge
   workflow_dispatch:
     inputs:
       mcportal_version:
@@ -137,7 +138,7 @@ jobs:
         env:
           E2E_SECRETS: ${{ runner.temp }}/e2e-secrets
           E2E_ARTIFACTS: ${{ github.workspace }}/e2e/artifacts
-          E2E_FAST: ${{ inputs.fast && '1' || '0' }}
+          E2E_FAST: ${{ (inputs.fast || github.ref_type == 'branch') && '1' || '0' }} # TEMP
           E2E_STRICT_KNOWN: ${{ inputs.strict_known && '1' || '0' }}
         run: |
           set -o pipefail
@@ -237,7 +238,7 @@ jobs:
           RESULT: ${{ needs.e2e.result }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
-          FAST: ${{ inputs.fast && 'yes' || 'no' }}
+          FAST: ${{ (inputs.fast || github.ref_type == 'branch') && 'yes' || 'no' }} # TEMP
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
