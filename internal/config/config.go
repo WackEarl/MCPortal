@@ -239,14 +239,26 @@ func (c *Config) Names() []string {
 	return slices.Sorted(maps.Keys(c.Servers))
 }
 
-var knownFields = map[string]bool{
-	"command": true, "args": true, "env": true, "type": true, "url": true,
-	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
-	"idleMinutes": true, "description": true, "wake": true, "rateLimit": true, "pinTools": true, "secretScan": true,
-	"image": true, "network": true, "memory": true,
-	"user": true, "cpus": true,
-	"package": true, "bin": true, "python": true,
+// plainFields are the fields of a server that are read without serverFields
+// (readPlainFields and idleMinutes).
+var plainFields = []string{
+	"command", "args", "env", "type", "url", "headers", "idleMinutes", "description",
+	"image", "network", "memory", "user", "cpus", "package", "bin", "python",
 }
+
+// knownFields is every field of a server: the plain fields and the keys of
+// serverFields. Nothing else is listed, so a field cannot be known without
+// being read.
+var knownFields = func() map[string]bool {
+	m := map[string]bool{}
+	for _, k := range plainFields {
+		m[k] = true
+	}
+	for _, f := range serverFields {
+		m[f.key] = true
+	}
+	return m
+}()
 
 // sandboxFields are the fields that only make sense for type "docker". On
 // any other server they put it out of service (a typo must never leave a
@@ -262,7 +274,12 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, jsonErrorText(err))
 	}
 	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
-	for k := range top {
+	for _, k := range slices.Sorted(maps.Keys(top)) {
+		// Without "bots" every bot may use every server: a misspelt "bots" must
+		// not do that (fail closed), so the whole config is refused.
+		if misspeltBots(k) {
+			return nil, fmt.Errorf("%w: top-level field %q is not supported; the access lists of the bots are in \"bots\"", ErrInvalidConfig, k)
+		}
 		if k != "mcpServers" && k != "bots" && k != "events" && k != "provision" {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
@@ -360,40 +377,193 @@ func validServerName(name string) bool {
 	return true
 }
 
+// serverField is a field of a server whose value is read by a function of its
+// own. The table below is the one place that knows them, in the order they are
+// read.
+//
+// A field that protects the server has typos: the spellings (lower case, without
+// "_" and "-") that are a misspelling of key. A server that is meant to be
+// locked, filtered, limited, pinned or scanned must not run without it because
+// of a typo, so such a field puts the server out of service instead of only
+// being warned about (fail closed); hint names the right field in the error.
+//
+// A field whose parse is nil is read elsewhere (the tool filter is read with
+// the plain fields); it is in the table only for the check of its misspellings.
+type serverField struct {
+	key   string
+	typos []string
+	hint  string
+	parse func(s *Server, raw json.RawMessage) error
+}
+
+// serverFields are read after the plain ones. The wake settings have no check
+// for a misspelt name: a server whose "wake" is misspelt does not wake its
+// containers and fails (it does not run with less protection), so a warning is
+// enough.
+var serverFields = []serverField{
+	{
+		key:   "allowTools",
+		typos: []string{"allowtools", "allowtool", "allowedtools", "allowlist", "toolallowlist", "whitelist", "toolwhitelist", "includetools", "onlytools", "tools"},
+		hint:  `the tool filter is "allowTools"`,
+	},
+	{
+		key: "denyTools",
+		typos: []string{"denytools", "denytool", "deniedtools", "denylist", "tooldenylist", "blocklist", "blacklist", "toolblocklist", "toolblacklist",
+			"blocktools", "blockedtools", "disabletools", "disabledtools", "excludetools", "hidetools", "hiddentools"},
+		hint: `the tool filter is "denyTools"`,
+	},
+	{
+		key: "unlock",
+		typos: []string{"unlock", "unlocks", "unlocked", "unlocking", "unlocktools", "unlockrule", "unlockrules", "unlok", "unlcok", "unlockk",
+			"lock", "locks", "locked", "locking", "locktools", "lockedtools", "toollock", "toollocks", "approval", "approvals", "approve", "requireapproval"},
+		hint: `the unlock settings are in "unlock"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.Unlock, err = parseUnlock(raw)
+			return err
+		},
+	},
+	{
+		key: "rateLimit", typos: []string{"ratelimit", "ratelimits"},
+		hint: `the call limits are in "rateLimit"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.RateLimits, err = parseRateLimit(raw)
+			return err
+		},
+	},
+	{
+		key:   "pinTools",
+		typos: []string{"pintools", "pintool", "toolpin", "toolpins", "toolpinning", "pinning", "pin", "pins", "pinnedtools"},
+		hint:  `tool pinning is "pinTools"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.PinTools, err = parsePinTools(raw)
+			return err
+		},
+	},
+	{
+		key: "secretScan",
+		typos: []string{"secretscan", "secretscans", "secretscanning", "secretsscan", "secretsscanning", "scansecrets",
+			"secretdetection", "secretsdetection", "detectsecrets", "secretscanner", "secretfilter"},
+		hint: `the secret detection is "secretScan"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.SecretScan, err = parseSecretScan(raw)
+			return err
+		},
+	},
+	{key: "wake", parse: func(s *Server, raw json.RawMessage) (err error) {
+		s.Wake, err = parseWake(raw)
+		return err
+	}},
+}
+
+var fieldNameNoise = strings.NewReplacer("_", "", "-", "")
+
+// botsTypos are the misspellings of the top-level field "bots" (spelt like the
+// typos of serverField).
+var botsTypos = []string{"bots", "bot", "botaccess", "botsaccess", "botlist", "botlists", "botservers", "botpermissions", "perbot",
+	"access", "accesslist", "accesslists", "acl"}
+
+// misspeltBots reports whether name is a misspelling of "bots".
+func misspeltBots(name string) bool {
+	return name != "bots" && slices.Contains(botsTypos, fieldNameNoise.Replace(strings.ToLower(name)))
+}
+
+// misspelt returns the field of serverFields that name is a misspelling of.
+func misspelt(name string) (serverField, bool) {
+	n := fieldNameNoise.Replace(strings.ToLower(name))
+	for _, f := range serverFields {
+		if name != f.key && slices.Contains(f.typos, n) {
+			return f, true
+		}
+	}
+	return serverField{}, false
+}
+
+// serverParser holds what the steps of parseServer share.
+type serverParser struct {
+	s        *Server
+	name     string
+	fields   map[string]json.RawMessage
+	warnings []string
+
+	// Read with the plain fields, used when the kind is known.
+	typ                                  string
+	sbImage, sbNetwork, sbMemory, sbUser string
+	pkgSpec, pkgBin, pkgPython           string
+}
+
+// parseServer reads one server in three steps: its fields (what each says),
+// its kind (stdio, http or docker, and what that kind needs) and what holds
+// only once the whole server is known. A mistake in any step puts the server
+// out of service (Error is set, and the warnings so far stay): nothing is
+// skipped or defaulted.
 func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFunc) (*Server, []string) {
-	s := &Server{Name: name}
-	var warnings []string
-	fail := func(format string, args ...any) (*Server, []string) {
-		s.Error = fmt.Sprintf(format, args...)
-		return s, warnings
+	p := &serverParser{s: &Server{Name: name}, name: name, fields: fields}
+	err := p.readFields()
+	if err == nil {
+		err = p.checkKind(lookup)
 	}
-	if !validServerName(name) {
-		return fail("invalid server name (allowed: letters, digits, '-', '_', '.')")
+	if err != nil {
+		p.s.Error = err.Error()
+		return p.s, p.warnings
 	}
-	for _, k := range slices.Sorted(maps.Keys(fields)) {
+	p.finish()
+	return p.s, p.warnings
+}
+
+// readFields is step 1: the name, the fields that are not known, the plain
+// fields and the fields of serverFields.
+func (p *serverParser) readFields() error {
+	if !validServerName(p.name) {
+		return errors.New("invalid server name (allowed: letters, digits, '-', '_', '.')")
+	}
+	if err := p.checkUnknownFields(); err != nil {
+		return err
+	}
+	if err := p.readPlainFields(); err != nil {
+		return err
+	}
+	if v, ok := p.fields["idleMinutes"]; ok {
+		if err := json.Unmarshal(v, &p.s.IdleMinutes); err != nil || p.s.IdleMinutes < 1 || p.s.IdleMinutes > MaxIdleMinutes {
+			return fmt.Errorf("field \"idleMinutes\" must be an integer from 1 to %d", MaxIdleMinutes)
+		}
+	}
+	for _, f := range serverFields {
+		if v, ok := p.fields[f.key]; ok && f.parse != nil {
+			if err := f.parse(p.s, v); err != nil {
+				// Fail closed: a mistake must never leave a server without
+				// the limit, lock, pinning or scan the operator asked for.
+				return fmt.Errorf("%s: %w", f.key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkUnknownFields refuses what cannot be read and warns about the rest. The
+// fields are looked at in sorted order, so the first mistake is always the same.
+func (p *serverParser) checkUnknownFields() error {
+	for _, k := range slices.Sorted(maps.Keys(p.fields)) {
 		if knownFields[k] {
 			continue
 		}
 		if k == "oauth" {
-			return fail("upstream OAuth is not supported")
+			return errors.New("upstream OAuth is not supported")
 		}
-		if rateLimitKey(k) {
-			// Fail closed: a typo must never leave a tool without its limit.
-			return fail("field %q is not supported; the call limits are in \"rateLimit\"", k)
+		if f, ok := misspelt(k); ok {
+			return fmt.Errorf("field %q is not supported; %s", k, f.hint)
 		}
-		if pinToolsKey(k) {
-			// Fail closed: a typo must never leave a server's tools unpinned.
-			return fail("field %q is not supported; tool pinning is \"pinTools\"", k)
-		}
-		if secretScanKey(k) {
-			// Fail closed: a typo must never leave a server unscanned.
-			return fail("field %q is not supported; the secret detection is \"secretScan\"", k)
-		}
-		warnings = append(warnings, fmt.Sprintf("server %q: field %q is not supported and ignored", name, k))
+		p.warnings = append(p.warnings, fmt.Sprintf("server %q: field %q is not supported and ignored", p.name, k))
 	}
-	var err error
+	return nil
+}
+
+// readPlainFields reads the fields that are a string, a list or a map of
+// strings. All of them are read, and the first mistake in the order below is
+// the one that is reported.
+func (p *serverParser) readPlainFields() error {
+	s := p.s
 	str := func(key string, dst *string) error {
-		if v, ok := fields[key]; ok {
+		if v, ok := p.fields[key]; ok {
 			if err := json.Unmarshal(v, dst); err != nil {
 				return fmt.Errorf("field %q must be a string", key)
 			}
@@ -401,7 +571,7 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		return nil
 	}
 	strs := func(key string, dst *[]string) error {
-		if v, ok := fields[key]; ok {
+		if v, ok := p.fields[key]; ok {
 			if err := json.Unmarshal(v, dst); err != nil {
 				return fmt.Errorf("field %q must be an array of strings", key)
 			}
@@ -409,127 +579,117 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 		return nil
 	}
 	strMap := func(key string, dst *map[string]string) error {
-		if v, ok := fields[key]; ok {
+		if v, ok := p.fields[key]; ok {
 			if err := json.Unmarshal(v, dst); err != nil {
 				return fmt.Errorf("field %q must be an object of strings", key)
 			}
 		}
 		return nil
 	}
-	var typ string
-	var sbImage, sbNetwork, sbMemory, sbUser string
-	var pkgSpec, pkgBin, pkgPython string
 	for _, step := range []error{
 		str("command", &s.Command), strs("args", &s.Args), strMap("env", &s.Env),
-		str("type", &typ), str("url", &s.URL), strMap("headers", &s.Headers),
+		str("type", &p.typ), str("url", &s.URL), strMap("headers", &s.Headers),
 		strs("allowTools", &s.AllowTools), strs("denyTools", &s.DenyTools),
 		str("description", &s.Description),
-		str("image", &sbImage), str("network", &sbNetwork), str("memory", &sbMemory), str("user", &sbUser),
-		str("package", &pkgSpec), str("bin", &pkgBin), str("python", &pkgPython),
+		str("image", &p.sbImage), str("network", &p.sbNetwork), str("memory", &p.sbMemory), str("user", &p.sbUser),
+		str("package", &p.pkgSpec), str("bin", &p.pkgBin), str("python", &p.pkgPython),
 	} {
 		if step != nil {
-			return fail("%v", step)
+			return step
 		}
 	}
-	if v, ok := fields["idleMinutes"]; ok {
-		if err := json.Unmarshal(v, &s.IdleMinutes); err != nil || s.IdleMinutes < 1 || s.IdleMinutes > MaxIdleMinutes {
-			return fail("field \"idleMinutes\" must be an integer from 1 to %d", MaxIdleMinutes)
-		}
-	}
-	if v, ok := fields["unlock"]; ok {
-		if s.Unlock, err = parseUnlock(v); err != nil {
-			// Fail closed: a typo must never leave a server unlocked.
-			return fail("unlock: %v", err)
-		}
-	}
-	if v, ok := fields["rateLimit"]; ok {
-		if s.RateLimits, err = parseRateLimit(v); err != nil {
-			return fail("rateLimit: %v", err)
-		}
-	}
-	if v, ok := fields["pinTools"]; ok {
-		if s.PinTools, err = parsePinTools(v); err != nil {
-			return fail("pinTools: %v", err)
-		}
-	}
-	if v, ok := fields["secretScan"]; ok {
-		if s.SecretScan, err = parseSecretScan(v); err != nil {
-			return fail("secretScan: %v", err)
-		}
-	}
-	if v, ok := fields["wake"]; ok {
-		if s.Wake, err = parseWake(v); err != nil {
-			return fail("wake: %v", err)
-		}
-	}
+	return nil
+}
 
-	switch {
-	case typ == "sse" || typ == "unix" || typ == "tcp":
-		return fail("type %q is not supported", typ)
-	case typ == "docker":
-		s.Kind = KindDocker
-		if s.Command != "" || s.URL != "" || len(s.Headers) > 0 || s.Wake != nil {
-			return fail("a docker server takes no command, url, headers or wake: the image's entrypoint starts the server, args are passed to it")
-		}
-		if s.Sandbox, err = parseSandbox(fields, sbImage, sbNetwork, sbMemory, sbUser); err != nil {
-			return fail("%v", err)
-		}
-	case typ == "http" || typ == "streamable-http" || (typ == "" && s.URL != ""):
-		s.Kind = KindHTTP
-		if s.URL == "" {
-			return fail("http server without url")
-		}
-		if s.Command != "" {
-			return fail("both command and url are set")
-		}
-	case typ == "stdio" || (typ == "" && (s.Command != "" || pkgSpec != "")):
-		s.Kind = KindStdio
-		if s.Command == "" && pkgSpec == "" {
-			return fail("stdio server without command")
-		}
-	case typ == "":
-		return fail("neither command nor url is set")
-	default:
-		return fail("type %q is not supported", typ)
+// checkKind is step 2: it settles the kind of the server and checks what that
+// kind needs and what it must not have.
+func (p *serverParser) checkKind(lookup LookupFunc) error {
+	s := p.s
+	if err := p.setKind(); err != nil {
+		return err
 	}
-
 	if s.Kind != KindStdio {
 		for _, k := range packageFields {
-			if _, ok := fields[k]; ok {
-				return fail("field %q is only for stdio servers started from a package", k)
+			if _, ok := p.fields[k]; ok {
+				return fmt.Errorf("field %q is only for stdio servers started from a package", k)
 			}
 		}
-	} else if s.Package, err = parsePackage(fields, s.Command, pkgSpec, pkgBin, pkgPython); err != nil {
-		return fail("%v", err)
+	} else {
+		var err error
+		if s.Package, err = parsePackage(p.fields, s.Command, p.pkgSpec, p.pkgBin, p.pkgPython); err != nil {
+			return err
+		}
 	}
 	if err := s.substitute(lookup); err != nil {
-		return fail("%v", err)
+		return err
 	}
 	if s.Kind == KindHTTP && !strings.HasPrefix(s.URL, "http://") && !strings.HasPrefix(s.URL, "https://") {
-		return fail("url must start with http:// or https://")
+		return errors.New("url must start with http:// or https://")
 	}
 	if s.Wake != nil && s.Kind != KindHTTP {
-		return fail("wake is only supported for http servers")
+		return errors.New("wake is only supported for http servers")
 	}
 	if s.Kind != KindDocker {
 		for _, k := range sandboxFields {
-			if _, ok := fields[k]; ok {
-				return fail("field %q needs type \"docker\"", k)
+			if _, ok := p.fields[k]; ok {
+				return fmt.Errorf("field %q needs type \"docker\"", k)
 			}
 		}
 	}
+	return nil
+}
+
+// setKind reads "type" (or infers it from command, package and url) and checks
+// the fields of that kind.
+func (p *serverParser) setKind() error {
+	s, typ := p.s, p.typ
+	switch {
+	case typ == "sse" || typ == "unix" || typ == "tcp":
+		return fmt.Errorf("type %q is not supported", typ)
+	case typ == "docker":
+		s.Kind = KindDocker
+		if s.Command != "" || s.URL != "" || len(s.Headers) > 0 || s.Wake != nil {
+			return errors.New("a docker server takes no command, url, headers or wake: the image's entrypoint starts the server, args are passed to it")
+		}
+		var err error
+		s.Sandbox, err = parseSandbox(p.fields, p.sbImage, p.sbNetwork, p.sbMemory, p.sbUser)
+		return err
+	case typ == "http" || typ == "streamable-http" || (typ == "" && s.URL != ""):
+		s.Kind = KindHTTP
+		if s.URL == "" {
+			return errors.New("http server without url")
+		}
+		if s.Command != "" {
+			return errors.New("both command and url are set")
+		}
+	case typ == "stdio" || (typ == "" && (s.Command != "" || p.pkgSpec != "")):
+		s.Kind = KindStdio
+		if s.Command == "" && p.pkgSpec == "" {
+			return errors.New("stdio server without command")
+		}
+	case typ == "":
+		return errors.New("neither command nor url is set")
+	default:
+		return fmt.Errorf("type %q is not supported", typ)
+	}
+	return nil
+}
+
+// finish is step 3: what holds once the whole server is read. It only adds
+// warnings and the hash of the start parameters.
+func (p *serverParser) finish() {
+	s := p.s
 	if s.Kind == KindStdio && s.Package == nil {
-		warnings = append(warnings, unpinnedWarnings(name, s.Command, s.Args)...)
+		p.warnings = append(p.warnings, unpinnedWarnings(p.name, s.Command, s.Args)...)
 	}
 	if s.Unlock != nil {
 		for i, r := range s.Unlock.Rules {
 			if r.CoveredBy(s.Unlock.Tools) {
-				warnings = append(warnings, fmt.Sprintf("server %q: unlock rule %d has no effect: its tools are locked for every call by \"tools\"", name, i+1))
+				p.warnings = append(p.warnings, fmt.Sprintf("server %q: unlock rule %d has no effect: its tools are locked for every call by \"tools\"", p.name, i+1))
 			}
 		}
 	}
 	s.startHash = hashStart(s)
-	return s, warnings
 }
 
 // imageRef matches repository@sha256:<digest>: a repository path with an
