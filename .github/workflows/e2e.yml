@@ -143,7 +143,7 @@ jobs:
           E2E_SECRETS: ${{ runner.temp }}/e2e-secrets
           E2E_ARTIFACTS: ${{ github.workspace }}/e2e/artifacts
           E2E_FAST: ${{ (inputs.fast || github.ref_type == 'branch') && '1' || '0' }} # TEMP
-          E2E_STRICT_KNOWN: ${{ inputs.strict_known && '1' || '0' }}
+          E2E_STRICT_KNOWN: ${{ (inputs.strict_known || github.ref_type == 'branch') && '1' || '0' }} # TEMP: deliberately red
         run: |
           set -o pipefail
           mkdir -p artifacts
