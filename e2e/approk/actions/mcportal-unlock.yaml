@@ -1,0 +1,22 @@
+# The unlock action of docs/approk.md, with a higher rate limit: the test run
+# makes far more than 20 requests in an hour.
+id: mcportal-unlock
+title: "MCPortal: unlock server"
+description: "Unlocks a locked MCP server in MCPortal for a bot. Compare the code with the one the bot names."
+approval: required
+rate_limit: {max: 1000, per: 1h}
+params:
+  - {name: server,  type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+  - {name: minutes, type: int, min: 0, max: 240, required: true, description: "0 = only this one call"}
+  - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
+  - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
+  - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
+  - {name: arguments, type: string, max_len: 8192, default: "", description: "Arguments of a single call, shown to the approver; display only"}
+parts:
+  - id: confirm
+    title: "Confirm unlock"
+    purpose: "Harmless read-only call to MCPortal; MCPortal grants access itself after checking the run"
+    category: safe
+    executor: mcportal
+    language: http
+    code: "call health"

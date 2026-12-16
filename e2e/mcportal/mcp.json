@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "dummy": {
+      "type": "http",
+      "url": "http://dummy:9000/mcp",
+      "description": "The dummy server of the end-to-end tests: echo (locked) and ping (open)",
+      "unlock": {"tools": ["echo"], "maxMinutes": 30}
+    }
+  },
+  "provision": {
+    "bots": {
+      "e2e-01": {"tokenFile": "/secrets/bot_e2e-01"},
+      "e2e-02": {"tokenFile": "/secrets/bot_e2e-02"},
+      "e2e-03": {"tokenFile": "/secrets/bot_e2e-03"},
+      "e2e-04": {"tokenFile": "/secrets/bot_e2e-04"},
+      "e2e-05": {"tokenFile": "/secrets/bot_e2e-05"},
+      "e2e-06": {"tokenFile": "/secrets/bot_e2e-06"},
+      "e2e-07": {"tokenFile": "/secrets/bot_e2e-07"},
+      "e2e-08": {"tokenFile": "/secrets/bot_e2e-08"},
+      "e2e-09": {"tokenFile": "/secrets/bot_e2e-09"},
+      "e2e-10": {"tokenFile": "/secrets/bot_e2e-10"},
+      "e2e-11": {"tokenFile": "/secrets/bot_e2e-11"},
+      "e2e-12": {"tokenFile": "/secrets/bot_e2e-12"},
+      "e2e-13": {"tokenFile": "/secrets/bot_e2e-13"},
+      "e2e-14": {"tokenFile": "/secrets/bot_e2e-14"},
+      "e2e-15": {"tokenFile": "/secrets/bot_e2e-15"},
+      "e2e-16": {"tokenFile": "/secrets/bot_e2e-16"},
+      "e2e-17": {"tokenFile": "/secrets/bot_e2e-17"},
+      "e2e-18": {"tokenFile": "/secrets/bot_e2e-18"},
+      "e2e-19": {"tokenFile": "/secrets/bot_e2e-19"},
+      "e2e-20": {"tokenFile": "/secrets/bot_e2e-20"},
+      "e2e-21": {"tokenFile": "/secrets/bot_e2e-21"},
+      "e2e-22": {"tokenFile": "/secrets/bot_e2e-22"},
+      "e2e-23": {"tokenFile": "/secrets/bot_e2e-23"},
+      "e2e-24": {"tokenFile": "/secrets/bot_e2e-24"}
+    }
+  }
+}

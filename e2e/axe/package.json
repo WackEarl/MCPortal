@@ -1,0 +1,8 @@
+{
+  "name": "mcportal-e2e-axe",
+  "private": true,
+  "description": "axe-core, the accessibility checker that the browser scenarios inject into the pages (s08_ui_test.go). Installed with npm ci; nothing here runs on its own.",
+  "dependencies": {
+    "axe-core": "4.14.1"
+  }
+}

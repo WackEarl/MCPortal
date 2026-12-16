@@ -1,0 +1,79 @@
+# MCPortal, approk and a dummy MCP server for the end-to-end tests (see
+# README.md). The workflow starts it with scripts/up.sh; the tests then talk to
+# the published ports from the runner.
+#
+# The images are named by the environment: MCPORTAL_IMAGE and APPROK_IMAGE
+# (the workflow pins both by digest), DUMMY_IMAGE is built from cmd/dummymcp.
+name: mcportal-e2e
+
+services:
+  dummy:
+    build:
+      context: .
+      dockerfile: cmd/dummymcp/Dockerfile
+    image: ${DUMMY_IMAGE:-mcportal-e2e-dummy:local}
+    ports:
+      - "127.0.0.1:8082:9001" # control port: down, up, stats
+    networks: [backend]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  approk:
+    image: ${APPROK_IMAGE:?set APPROK_IMAGE (scripts/up.sh does)}
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      APPROK_SECRET_KEY_FILE: /secrets/approk_secret_key
+      APPROK_BOOTSTRAP_USER: admin
+      APPROK_BOOTSTRAP_PASSWORD_FILE: /secrets/approk_bootstrap_password
+    volumes:
+      - ./approk/config.yaml:/config/config.yaml:ro
+      - ./approk/actions:/actions:ro
+      - ${E2E_SECRETS:?set E2E_SECRETS (scripts/up.sh does)}:/secrets:ro
+      - approk-data:/data
+      - approk-archive:/archive
+    networks: [backend]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  mcportal:
+    image: ${MCPORTAL_IMAGE:?set MCPORTAL_IMAGE (scripts/up.sh does)}
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MCPORTAL_PUBLIC_URL: http://localhost:8080
+      MCPORTAL_TRUSTED_PROXIES: 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      MCPORTAL_SECRET_KEY_FILE: /secrets/mcportal_secret_key
+      MCPORTAL_OPERATOR_PASSWORD_FILE: /secrets/mcportal_operator_password
+      MCPORTAL_APPROK_URL: http://approk:8080
+      MCPORTAL_APPROK_TOKEN_FILE: /secrets/approk_client_token
+      # The signing secret exists only after approk has set the callback URL
+      # (scripts/up.sh starts MCPortal after that).
+      MCPORTAL_APPROK_CALLBACK_SECRET_FILE: /secrets/approk_callback_secret
+      MCPORTAL_UPDATE_CHECK: "false" # no calls to GitHub from the stack under test
+    volumes:
+      - ./mcportal/mcp.json:/config/mcp.json:ro
+      - ${E2E_SECRETS:?set E2E_SECRETS (scripts/up.sh does)}:/secrets:ro
+      - mcportal-data:/data
+      - mcportal-cache:/cache
+      - mcportal-packages:/packages
+    networks: [backend]
+    # MCPortal starts as root so that it can run stdio servers under their own
+    # UID; it needs only these capabilities.
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  backend:
+
+volumes:
+  approk-data:
+  approk-archive:
+  mcportal-data:
+  mcportal-cache:
+  mcportal-packages:
