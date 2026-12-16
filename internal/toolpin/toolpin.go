@@ -200,8 +200,10 @@ type View struct {
 // was approved, except that it is no longer read-only unless the server also
 // claims it now (a server that drops the claim must not leave the tool open,
 // and one that adds it must not open it): the claim of the approved definition
-// and the claim of the live one both have to hold. If a stored definition
-// cannot be read, the tool counts as new.
+// and the claim of every entry the server lists under that name both have to
+// hold, so a name that is listed twice, one entry claiming read-only and the
+// other not, is served as not read-only. If a stored definition cannot be
+// read, the tool counts as new.
 func Apply(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool) View {
 	entries := Classify(live, pins, include)
 	state := make(map[string]Entry, len(entries))
@@ -233,7 +235,7 @@ func Apply(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name st
 		case e.State == Approved:
 			v.Tools = append(v.Tools, t)
 		case e.State == Changed && e.Pinned != nil && !served[t.Name]:
-			v.Tools = append(v.Tools, stillApproved(e.Pinned, e.Live))
+			v.Tools = append(v.Tools, stillApproved(e.Pinned, toolhint.ReadOnlyTool(live, t.Name)))
 		}
 		served[t.Name] = true
 	}
@@ -243,12 +245,14 @@ func Apply(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name st
 }
 
 // stillApproved is the approved definition of a tool whose live definition
-// changed. It is a copy: the stored one is not shared.
-func stillApproved(pinned, live *mcp.Tool) *mcp.Tool {
+// changed. liveReadOnly says whether every live entry of the name claims
+// read-only ([toolhint.ReadOnlyTool]); without it the copy is not read-only. It
+// is a copy: the stored one is not shared.
+func stillApproved(pinned *mcp.Tool, liveReadOnly bool) *mcp.Tool {
 	t := *pinned
 	if t.Annotations != nil {
 		a := *t.Annotations
-		if !toolhint.ReadOnly(live) {
+		if !liveReadOnly {
 			a.ReadOnlyHint = false
 		}
 		t.Annotations = &a

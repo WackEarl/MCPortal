@@ -247,6 +247,41 @@ func TestRetryFollowsTheApprovedAnnotations(t *testing.T) {
 	}
 }
 
+// A server that lists a tool twice, one entry claiming read-only and one not,
+// must not make the tool read-only because the entry that is shown claims it:
+// the lock of lockUnlessReadOnly and the retry rule see the same answer.
+func TestPinnedToolListedTwiceIsReadOnlyOnlyIfEveryEntryClaimsIt(t *testing.T) {
+	const cfg = `{"mcpServers": {"s": {"command": "x", "pinTools": true, "unlock": {"lockUnlessReadOnly": true}}}}`
+	pins := &fakePins{}
+	pins.approve(t, "s", mkTool("get", "Get.", true))
+	h := newHarness(t, cfg, func(o *Options) { o.Pins = pins })
+	// The first entry that differs from the approval claims read-only, the
+	// second does not.
+	h.conn.setTools(mkTool("get", "Get, changed.", true), mkTool("get", "Get, changed again.", false))
+	calls := 0
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		c := newFakeConn()
+		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+			calls++
+			return nil, transportErr()
+		}
+		return c, nil
+	})
+	if _, err := h.sv.Call(t.Context(), "s", "get", nil); !errors.Is(err, ErrCallInterrupted) {
+		t.Fatalf("Call() error = %v, want ErrCallInterrupted", err)
+	}
+	if calls != 1 {
+		t.Errorf("the call was sent %d times, want once: one live entry does not claim read-only", calls)
+	}
+	info, err := h.sv.Lookup("s")
+	if err != nil || !info.ToolsKnown {
+		t.Fatalf("Lookup() = %+v, %v; want the tools known", info, err)
+	}
+	if !info.Locked("get") {
+		t.Error("get is not locked: lockUnlessReadOnly let it through because one entry claims read-only")
+	}
+}
+
 // countingConnector makes every connection count the calls that reach it.
 func countingConnector(h *harness) *atomic.Int32 {
 	var n atomic.Int32
