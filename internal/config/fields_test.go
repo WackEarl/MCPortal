@@ -9,6 +9,8 @@ import (
 // serverFieldCases give every field of serverFields a valid value, to show that
 // the real name is accepted and a misspelt one is refused whatever it holds.
 var serverFieldCases = map[string]string{
+	"allowTools": `["echo"]`,
+	"denyTools":  `["echo"]`,
 	"unlock":     `true`,
 	"rateLimit":  `{"echo": {"calls": 1, "perMinutes": 1}}`,
 	"pinTools":   `true`,
@@ -31,11 +33,8 @@ func parseWithField(t *testing.T, field, value string) *Server {
 func TestMisspeltSecurityFieldsPutTheServerOutOfService(t *testing.T) {
 	// A new field of the table either gets typos and a hint or is named here
 	// on purpose.
-	withoutCheck := []string{"unlock", "wake"}
+	withoutCheck := []string{"wake"}
 	for _, f := range serverFields {
-		if !knownFields[f.key] {
-			t.Errorf("field %q of serverFields is not in knownFields", f.key)
-		}
 		if len(f.typos) == 0 {
 			if f.hint != "" || !slices.Contains(withoutCheck, f.key) {
 				t.Errorf("field %q has no misspellings: give it some, or add it to the fields without a check on purpose", f.key)
@@ -69,7 +68,7 @@ func TestMisspeltSecurityFieldsPutTheServerOutOfService(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{"rateLimit", "pinTools", "secretScan"} {
+	for _, key := range []string{"allowTools", "denyTools", "unlock", "rateLimit", "pinTools", "secretScan"} {
 		if !slices.ContainsFunc(serverFields, func(f serverField) bool { return f.key == key && len(f.typos) > 0 }) {
 			t.Errorf("%q is a security field and needs a check for misspellings", key)
 		}

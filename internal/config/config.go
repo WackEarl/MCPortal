@@ -239,14 +239,26 @@ func (c *Config) Names() []string {
 	return slices.Sorted(maps.Keys(c.Servers))
 }
 
-var knownFields = map[string]bool{
-	"command": true, "args": true, "env": true, "type": true, "url": true,
-	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
-	"idleMinutes": true, "description": true, "wake": true, "rateLimit": true, "pinTools": true, "secretScan": true,
-	"image": true, "network": true, "memory": true,
-	"user": true, "cpus": true,
-	"package": true, "bin": true, "python": true,
+// plainFields are the fields of a server that are read without serverFields
+// (readPlainFields and idleMinutes).
+var plainFields = []string{
+	"command", "args", "env", "type", "url", "headers", "idleMinutes", "description",
+	"image", "network", "memory", "user", "cpus", "package", "bin", "python",
 }
+
+// knownFields is every field of a server: the plain fields and the keys of
+// serverFields. Nothing else is listed, so a field cannot be known without
+// being read.
+var knownFields = func() map[string]bool {
+	m := map[string]bool{}
+	for _, k := range plainFields {
+		m[k] = true
+	}
+	for _, f := range serverFields {
+		m[f.key] = true
+	}
+	return m
+}()
 
 // sandboxFields are the fields that only make sense for type "docker". On
 // any other server they put it out of service (a typo must never leave a
@@ -262,7 +274,12 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, jsonErrorText(err))
 	}
 	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
-	for k := range top {
+	for _, k := range slices.Sorted(maps.Keys(top)) {
+		// Without "bots" every bot may use every server: a misspelt "bots" must
+		// not do that (fail closed), so the whole config is refused.
+		if misspeltBots(k) {
+			return nil, fmt.Errorf("%w: top-level field %q is not supported; the access lists of the bots are in \"bots\"", ErrInvalidConfig, k)
+		}
 		if k != "mcpServers" && k != "bots" && k != "events" && k != "provision" {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
@@ -366,9 +383,12 @@ func validServerName(name string) bool {
 //
 // A field that protects the server has typos: the spellings (lower case, without
 // "_" and "-") that are a misspelling of key. A server that is meant to be
-// limited, pinned or scanned must not run without it because of a typo, so such
-// a field puts the server out of service instead of only being warned about
-// (fail closed); hint names the right field in the error.
+// locked, filtered, limited, pinned or scanned must not run without it because
+// of a typo, so such a field puts the server out of service instead of only
+// being warned about (fail closed); hint names the right field in the error.
+//
+// A field whose parse is nil is read elsewhere (the tool filter is read with
+// the plain fields); it is in the table only for the check of its misspellings.
 type serverField struct {
 	key   string
 	typos []string
@@ -376,14 +396,32 @@ type serverField struct {
 	parse func(s *Server, raw json.RawMessage) error
 }
 
-// serverFields are read after the plain ones. The unlock rules and the wake
-// settings have no check for a misspelt name: a misspelt field of them is
-// warned about like any unknown field.
+// serverFields are read after the plain ones. The wake settings have no check
+// for a misspelt name: a server whose "wake" is misspelt does not wake its
+// containers and fails (it does not run with less protection), so a warning is
+// enough.
 var serverFields = []serverField{
-	{key: "unlock", parse: func(s *Server, raw json.RawMessage) (err error) {
-		s.Unlock, err = parseUnlock(raw)
-		return err
-	}},
+	{
+		key:   "allowTools",
+		typos: []string{"allowtools", "allowtool", "allowedtools", "allowlist", "toolallowlist", "whitelist", "toolwhitelist", "includetools", "onlytools", "tools"},
+		hint:  `the tool filter is "allowTools"`,
+	},
+	{
+		key: "denyTools",
+		typos: []string{"denytools", "denytool", "deniedtools", "denylist", "tooldenylist", "blocklist", "blacklist", "toolblocklist", "toolblacklist",
+			"blocktools", "blockedtools", "disabletools", "disabledtools", "excludetools", "hidetools", "hiddentools"},
+		hint: `the tool filter is "denyTools"`,
+	},
+	{
+		key: "unlock",
+		typos: []string{"unlock", "unlocks", "unlocked", "unlocking", "unlocktools", "unlockrule", "unlockrules", "unlok", "unlcok", "unlockk",
+			"lock", "locks", "locked", "locking", "locktools", "lockedtools", "toollock", "toollocks", "approval", "approvals", "approve", "requireapproval"},
+		hint: `the unlock settings are in "unlock"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.Unlock, err = parseUnlock(raw)
+			return err
+		},
+	},
 	{
 		key: "rateLimit", typos: []string{"ratelimit", "ratelimits"},
 		hint: `the call limits are in "rateLimit"`,
@@ -418,6 +456,16 @@ var serverFields = []serverField{
 }
 
 var fieldNameNoise = strings.NewReplacer("_", "", "-", "")
+
+// botsTypos are the misspellings of the top-level field "bots" (spelt like the
+// typos of serverField).
+var botsTypos = []string{"bots", "bot", "botaccess", "botsaccess", "botlist", "botlists", "botservers", "botpermissions", "perbot",
+	"access", "accesslist", "accesslists", "acl"}
+
+// misspeltBots reports whether name is a misspelling of "bots".
+func misspeltBots(name string) bool {
+	return name != "bots" && slices.Contains(botsTypos, fieldNameNoise.Replace(strings.ToLower(name)))
+}
 
 // misspelt returns the field of serverFields that name is a misspelling of.
 func misspelt(name string) (serverField, bool) {
@@ -480,7 +528,7 @@ func (p *serverParser) readFields() error {
 		}
 	}
 	for _, f := range serverFields {
-		if v, ok := p.fields[f.key]; ok {
+		if v, ok := p.fields[f.key]; ok && f.parse != nil {
 			if err := f.parse(p.s, v); err != nil {
 				// Fail closed: a mistake must never leave a server without
 				// the limit, lock, pinning or scan the operator asked for.
