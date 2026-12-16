@@ -28,9 +28,16 @@ type callCtx struct {
 	filter           *toolfilter.Filter // set by the filter stage
 	argMode, resMode config.ScanMode
 	reportWarned     func() // reports a warned secret once the call is sent; nil if none
-	release          func() // gives the counted call back; set by the limit stage
+	release          func() // gives the counted call back; set by the limit stage, never nil
 	neverRepeat      bool   // an operator approved exactly this call
 	called           bool   // the call was handed to the server (it may have been woken)
+}
+
+// newCallCtx starts a call. release does nothing until the limit stage has
+// counted the call, so that a gate that runs without it (the stages in another
+// order) refuses the call instead of panicking.
+func newCallCtx(req *mcp.CallToolRequest) *callCtx {
+	return &callCtx{req: req, release: func() {}}
 }
 
 // callStage is one step of call_tool. It returns nil to let the call go on and
@@ -39,7 +46,7 @@ type callStage func(ctx context.Context, c *callCtx) *mcp.CallToolResult
 
 // callTool answers call_tool and reports the finished call.
 func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	c := &callCtx{req: req}
+	c := newCallCtx(req)
 	if h.opts.OnCall == nil {
 		return h.serveCall(ctx, c), nil
 	}
@@ -51,7 +58,7 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 
 // forwardCall is callTool without the event.
 func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return h.serveCall(ctx, &callCtx{req: req}), nil
+	return h.serveCall(ctx, newCallCtx(req)), nil
 }
 
 // serveCall runs the stages of call_tool in the order of SPEC 5.3: the request
@@ -105,8 +112,7 @@ func (h *Hub) stageServer(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		c.info = info
 	}
 	if err != nil {
-		res, _ := h.fail(ctx, ToolCallTool, c.a.Server, err)
-		return res
+		return h.failResult(ctx, ToolCallTool, c.a.Server, err)
 	}
 	return nil
 }
@@ -127,16 +133,14 @@ func (h *Hub) stageFilter(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	info := &c.info
 	if info.Pins != nil && info.Pins.Unreadable {
-		res, _ := h.fail(ctx, ToolCallTool, c.a.Server, supervisor.ErrPinsUnreadable)
-		return res
+		return h.failResult(ctx, ToolCallTool, c.a.Server, supervisor.ErrPinsUnreadable)
 	}
 	if info.Pins != nil && !info.ToolsKnown {
 		// Read the list (this wakes the server, like list_tools does) and
 		// decide on what it says.
 		tools, err := h.b.Tools(ctx, c.a.Server)
 		if err != nil {
-			res, _ := h.fail(ctx, ToolCallTool, c.a.Server, err)
-			return res
+			return h.failResult(ctx, ToolCallTool, c.a.Server, err)
 		}
 		info.Tools, info.ToolsKnown = tools, true
 	}
@@ -259,7 +263,7 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	c.called = true
 	res, err := h.b.Call(ctx, c.a.Server, c.a.Tool, callArgs)
 	if err != nil {
-		res, _ = h.fail(ctx, ToolCallTool, c.a.Server, err)
+		res = h.failResult(ctx, ToolCallTool, c.a.Server, err)
 	}
 	return res
 }

@@ -1,11 +1,16 @@
 package hub
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
 )
@@ -152,4 +157,87 @@ func TestCallToolStageOrder(t *testing.T) {
 		{"secret in the result", beta, map[string]any{"server": "ordres", "tool": "raw_args", "arguments": secretArg}, CodeSecretDetected,
 			effects{Awake: true, Forwards: 2, Requests: 1, Secrets: 3}},
 	})
+}
+
+// The filter acts before the tool list. A pinned server whose tools are not
+// known is woken to read them, so a call to a tool that the filter hides must
+// be refused before that: the hidden tool does not exist for the bot, and it
+// must not cost a wake. (newEnv has no approvals store, so the pinned server
+// is set up like in the pin tests.)
+func TestCallToolFilterActsBeforeTheToolListOfAPinnedServer(t *testing.T) {
+	pe := newPinEnv(t, map[string]any{"mail": map[string]any{"command": "x", "pinTools": true, "denyTools": []string{"send"}}},
+		map[string][]*mcp.Tool{"mail": {pinTool("echo", "Echo.", false), pinTool("send", "Send.", false)}})
+	status := func() supervisor.Status {
+		t.Helper()
+		info, err := pe.sv.Info("mail")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Status
+	}
+	callMail := func(tool string) {
+		t.Helper()
+		pe.fails(ToolCallTool, map[string]any{"server": "mail", "tool": tool, "arguments": map[string]any{"text": "hi"}}, CodeUnknownTool)
+	}
+	if got := status(); got != supervisor.StatusSleeping {
+		t.Fatalf("before the calls: status %v, want sleeping", got)
+	}
+	callMail("send")
+	if got := status(); got != supervisor.StatusSleeping {
+		t.Fatalf("a tool hidden by the filter woke the server: status %v", got)
+	}
+	// The control: a tool that the filter lets pass is looked up in the tool
+	// list, which wakes the server (and it is not approved, so it is unknown).
+	callMail("echo")
+	if got := status(); got == supervisor.StatusSleeping {
+		t.Fatalf("a tool that the filter allows did not read the tool list: status %v", got)
+	}
+	if calls := pe.calls.get(); len(calls) != 0 {
+		t.Errorf("the server received %v", calls)
+	}
+}
+
+// The stages are listed in one place, but a gate that runs without the limit
+// stage before it (the list changed) has no counted call to give back: it must
+// still refuse the call, not panic.
+func TestStageGateWithoutTheLimitStageRefuses(t *testing.T) {
+	e := newEnv(t, orderServers())
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
+		Arguments: json.RawMessage(`{"server":"ord","tool":"echo","arguments":{"text":"hi"}}`)}}
+	ctx := auth.WithBot(t.Context(), "alpha")
+	c := newCallCtx(req)
+	for _, stage := range []callStage{e.hub.stageRequest, e.hub.stageServer, e.hub.stageFilter, e.hub.stageToolList, e.hub.stageCanonicalArguments} {
+		if res := stage(ctx, c); res != nil {
+			t.Fatalf("stage before the gate refused: %s", text(res))
+		}
+	}
+	res := e.hub.stageGate(ctx, c)
+	if res == nil || !res.IsError {
+		t.Fatalf("the gate let a call to a locked tool pass: %+v", res)
+	}
+	var p errorPayload
+	data, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data, &p); err != nil || p.Code != CodeLocked {
+		t.Errorf("code %q (%s), want %q", p.Code, text(res), CodeLocked)
+	}
+}
+
+// The name of a server that is not on the bot's list is bot input: the log
+// line gets it cut, like the log line of fail does.
+func TestServerNotOnTheBotsListIsLoggedShort(t *testing.T) {
+	e := newEnv(t, nil)
+	e.hub.SetAccess(accessOf(t, `{"alpha": {"servers": ["local"]}}`))
+	var buf bytes.Buffer
+	e.hub.log = slog.New(slog.NewTextHandler(&buf, nil))
+	name := strings.Repeat("s", 1<<20)
+	_, _, listed, err := e.hub.resolveServer(auth.WithBot(t.Context(), "alpha"), name)
+	if listed || !errors.Is(err, supervisor.ErrUnknownServer) {
+		t.Fatalf("listed = %v, err = %v, want the server unknown and not listed", listed, err)
+	}
+	if n := buf.Len(); n == 0 || n > 1000 {
+		t.Errorf("log entry has %d bytes, want it short but present", n)
+	}
+	if !strings.Contains(buf.String(), "…") {
+		t.Errorf("log entry has no cut mark: %.300q", buf.String())
+	}
 }
