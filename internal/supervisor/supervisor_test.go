@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -627,5 +628,92 @@ func TestWithoutRetryIsHonouredForReadOnlyTools(t *testing.T) {
 				t.Errorf("the call was sent %d times, want %d", n, tt.wantSent)
 			}
 		})
+	}
+}
+
+// The lock (unlock.lockUnlessReadOnly) and the retry after a broken connection
+// use the same rule for "read-only": a tool the server contradicts itself about,
+// one that is listed twice with a differing claim, one without the claim and
+// one that is not listed are not read-only. Only a tool whose every entry
+// claims readOnlyHint (and not destructiveHint) is open and may be sent twice.
+func TestLockAndRetryShareTheReadOnlyRule(t *testing.T) {
+	yes := true
+	tools := []*mcp.Tool{
+		{Name: "read", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "contradiction", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &yes}},
+		{Name: "twice", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "twice"},
+		{Name: "both", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "both", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		{Name: "write", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}},
+		{Name: "plain"},
+	}
+	tests := []struct {
+		tool     string
+		readOnly bool
+	}{
+		{"read", true},
+		{"contradiction", false},
+		{"twice", false},
+		{"both", true},
+		{"write", false},
+		{"plain", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.tool, func(t *testing.T) {
+			h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "unlock": {"lockUnlessReadOnly": true}}}}`)
+			h.conn.setTools(tools...)
+			var sent atomic.Int32
+			h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+				c := newFakeConn()
+				c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+					if sent.Add(1) == 1 {
+						return nil, transportErr()
+					}
+					return &mcp.CallToolResult{}, nil
+				}
+				return c, nil
+			})
+			_, err := h.sv.Call(t.Context(), "s", tc.tool, nil)
+			info, infoErr := h.sv.Info("s")
+			if infoErr != nil {
+				t.Fatal(infoErr)
+			}
+			if locked := info.Locked(tc.tool); locked == tc.readOnly {
+				t.Errorf("Locked(%q) = %v, want %v", tc.tool, locked, !tc.readOnly)
+			}
+			wantSent, wantErr := int32(1), true
+			if tc.readOnly {
+				wantSent, wantErr = 2, false
+			}
+			if n := sent.Load(); n != wantSent {
+				t.Errorf("the call of %q was sent %d times, want %d", tc.tool, n, wantSent)
+			}
+			if gotErr := errors.Is(err, ErrCallInterrupted); gotErr != wantErr || (err != nil) != wantErr {
+				t.Errorf("Call(%q) error = %v, want ErrCallInterrupted: %v", tc.tool, err, wantErr)
+			}
+		})
+	}
+}
+
+// Info shows the new config as soon as Reload has returned, so that a reload
+// that tightens a rule holds for the very next call. The actor takes the
+// command over a channel without a buffer, so a config published only by the
+// actor is visible a moment later.
+func TestReloadPublishesTheConfigBeforeItReturns(t *testing.T) {
+	h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "description": "0"}}}`)
+	for i := 1; i <= 300; i++ {
+		want := strconv.Itoa(i)
+		cfg := parseConfig(t, `{"mcpServers": {"s": {"command": "x", "description": "`+want+`"}}}`)
+		if _, err := h.sv.Reload(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		info, err := h.sv.Info("s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Config.Description != want {
+			t.Fatalf("Info().Config.Description right after reload %d = %q, want %q", i, info.Config.Description, want)
+		}
 	}
 }
