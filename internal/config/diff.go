@@ -2,6 +2,7 @@ package config
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/WackEarl/mcportal/internal/packages"
@@ -92,7 +93,7 @@ func unlockEqual(a, b *Unlock) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.MaxMinutes == b.MaxMinutes && a.LockUnlessReadOnly == b.LockUnlessReadOnly && slices.Equal(a.Tools, b.Tools)
+	return a.MaxMinutes == b.MaxMinutes && a.LockUnlessReadOnly == b.LockUnlessReadOnly && slices.Equal(a.Tools, b.Tools) && reflect.DeepEqual(a.Rules, b.Rules)
 }
 
 // wakeSettingsEqual compares the wake settings that take effect without a

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WackEarl/mcportal/internal/argrules"
 	"github.com/WackEarl/mcportal/internal/events"
 	"github.com/WackEarl/mcportal/internal/packages"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -107,6 +108,10 @@ type Unlock struct {
 	// that is not in the tool list, counts as not read-only). It adds to
 	// Tools and never takes a tool out of it.
 	LockUnlessReadOnly bool
+	// Rules lock a tool only for the calls whose arguments they match (see
+	// internal/argrules). They add to Tools and LockUnlessReadOnly and never open
+	// a tool that these lock.
+	Rules []argrules.Rule
 	// MaxMinutes is the longest time-window grant (0..240).
 	MaxMinutes int
 }
@@ -200,6 +205,23 @@ func (s *Server) Locked(tool string, readOnly bool) bool {
 		return true
 	}
 	return s.Unlock.LockUnlessReadOnly && !readOnly
+}
+
+// RuleLocks returns the number (1-based) of the first rule of the unlock
+// settings that locks a call of tool with args, the canonical arguments of the
+// call, or 0. It does not look at Tools or LockUnlessReadOnly: Locked is the
+// decision for them.
+func (s *Server) RuleLocks(tool string, args []byte) int {
+	if s.Unlock == nil {
+		return 0
+	}
+	return argrules.Match(s.Unlock.Rules, tool, args)
+}
+
+// HasRules reports whether a rule of the unlock settings is about tool, so that
+// some calls of it are locked even if Locked is false.
+func (s *Server) HasRules(tool string) bool {
+	return s.Unlock != nil && argrules.Applicable(s.Unlock.Rules, tool)
 }
 
 // HasUnlock reports whether any served server has unlock settings.
@@ -499,6 +521,13 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	if s.Kind == KindStdio && s.Package == nil {
 		warnings = append(warnings, unpinnedWarnings(name, s.Command, s.Args)...)
 	}
+	if s.Unlock != nil {
+		for i, r := range s.Unlock.Rules {
+			if r.CoveredBy(s.Unlock.Tools) {
+				warnings = append(warnings, fmt.Sprintf("server %q: unlock rule %d has no effect: its tools are locked for every call by \"tools\"", name, i+1))
+			}
+		}
+	}
 	s.startHash = hashStart(s)
 	return s, warnings
 }
@@ -621,14 +650,15 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 		return nil, nil
 	}
 	var obj struct {
-		Tools              *[]string `json:"tools"`
-		MaxMinutes         *int      `json:"maxMinutes"`
-		LockUnlessReadOnly *bool     `json:"lockUnlessReadOnly"`
+		Tools              *[]string       `json:"tools"`
+		MaxMinutes         *int            `json:"maxMinutes"`
+		LockUnlessReadOnly *bool           `json:"lockUnlessReadOnly"`
+		Rules              json.RawMessage `json:"rules"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&obj); err != nil {
-		return nil, errors.New("must be true or an object with only \"tools\", \"maxMinutes\" and \"lockUnlessReadOnly\" (true or false)")
+		return nil, errors.New("must be true or an object with only \"tools\", \"maxMinutes\", \"lockUnlessReadOnly\" (true or false) and \"rules\"")
 	}
 	u := &Unlock{Tools: []string{"*"}, MaxMinutes: DefaultUnlockMaxMinutes}
 	if obj.LockUnlessReadOnly != nil && *obj.LockUnlessReadOnly {
@@ -636,6 +666,15 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 		// are not read-only are locked.
 		u.LockUnlessReadOnly = true
 		u.Tools = nil
+	}
+	if hasRaw(obj.Rules) {
+		rules, err := argrules.Parse(obj.Rules)
+		if err != nil {
+			return nil, err
+		}
+		// Without "tools" the rules are the whole rule: only the calls they match
+		// are locked.
+		u.Rules, u.Tools = rules, nil
 	}
 	if obj.Tools != nil {
 		if len(*obj.Tools) == 0 {
@@ -650,6 +689,11 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 		u.MaxMinutes = *obj.MaxMinutes
 	}
 	return u, nil
+}
+
+// hasRaw reports whether a raw JSON field was given (and is not null).
+func hasRaw(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(bytes.TrimSpace(raw)) != "null"
 }
 
 func parseWake(raw json.RawMessage) (*Wake, error) {

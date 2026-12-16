@@ -109,7 +109,7 @@ func newPinEnv(t *testing.T, servers map[string]any, tools map[string][]*mcp.Too
 		return info.Config.Unlock.MaxMinutes, true
 	}, ToolLocked: func(server, tool string) bool {
 		info, err := sv.Info(server)
-		return err == nil && info.Config.Error == "" && info.Locked(tool)
+		return err == nil && info.Config.Error == "" && info.Lockable(tool)
 	}})
 	h := New(sv, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us})
 	h.SetUnlockVisible(cfg.HasUnlock())

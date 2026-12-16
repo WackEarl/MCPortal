@@ -405,6 +405,24 @@ func (i Info) Locked(tool string) bool {
 	return i.Config.Locked(tool, i.Config.Unlock.LockUnlessReadOnly && ReadOnlyTool(i.Tools, tool))
 }
 
+// Lockable reports whether a call of tool can be locked: Locked, or an unlock
+// rule is about the tool (it locks the calls whose arguments match). Time
+// windows and unlocks in advance are for such tools.
+func (i Info) Lockable(tool string) bool {
+	return i.Locked(tool) || i.Config.HasRules(tool)
+}
+
+// LockedFor reports whether a call of tool with args (the canonical arguments)
+// is locked, and by which rule (its number, 1-based) if it is only an unlock
+// rule that locks it: rule is 0 for a call that Locked locks.
+func (i Info) LockedFor(tool string, args []byte) (locked bool, rule int) {
+	if i.Locked(tool) {
+		return true, 0
+	}
+	rule = i.Config.RuleLocks(tool, args)
+	return rule != 0, rule
+}
+
 // Info describes a server.
 type Info struct {
 	Name   string

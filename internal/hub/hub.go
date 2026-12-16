@@ -19,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/argrules"
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/ratelimit"
@@ -371,6 +372,9 @@ type serverEntry struct {
 	PendingTools int      `json:"pendingTools,omitempty"`
 	Locked       bool     `json:"locked,omitempty"`
 	LockedTools  []string `json:"lockedTools,omitempty"`
+	// ArgumentLockedTools are the tool patterns of the unlock rules: calls of
+	// these tools are locked if their arguments match (list_tools says how).
+	ArgumentLockedTools []string `json:"argumentLockedTools,omitempty"`
 	// LockedUnlessReadOnly is set if the server also locks every tool that
 	// it does not report as read-only; list_tools says which tools that are.
 	LockedUnlessReadOnly bool `json:"lockedUnlessReadOnly,omitempty"`
@@ -405,7 +409,8 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 		}
 		if cfg.Unlock != nil {
 			e.Locked = true
-			e.LockedTools = h.visibleLockedTools(ctx, cfg, info)
+			e.LockedTools = h.visiblePatterns(ctx, cfg, info, cfg.Unlock.Tools)
+			e.ArgumentLockedTools = h.visiblePatterns(ctx, cfg, info, ruleTools(cfg.Unlock.Rules))
 			e.LockedUnlessReadOnly = cfg.Unlock.LockUnlessReadOnly
 			if h.opts.Unlocker != nil && bot != "" {
 				windows, err := h.opts.Unlocker.Windows(ctx, bot, info.Name)
@@ -443,23 +448,36 @@ func (h *Hub) pendingTools(ctx context.Context, cfg *config.Server, info supervi
 	return n
 }
 
-// visibleLockedTools are the unlock patterns of the server as the calling bot
-// may read them. Where tools are hidden from the bot (by the server's own
+// ruleTools are the tool patterns of the rules, each once.
+func ruleTools(rules []argrules.Rule) []string {
+	var out []string
+	for i := range rules {
+		for _, p := range rules[i].Tools {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// visiblePatterns are the given unlock patterns of the server (the locked tools
+// or the tools of its rules) as the calling bot may read them. Where tools are hidden from the bot (by the server's own
 // allowTools/denyTools or by the bot's own filter) they are cut down to the
 // patterns that match a tool the bot can see, because a pattern (or an exact
 // name) of a hidden tool would tell it that the tool exists. If the tools are
 // not known yet, none is named.
-func (h *Hub) visibleLockedTools(ctx context.Context, cfg *config.Server, info supervisor.Info) []string {
+func (h *Hub) visiblePatterns(ctx context.Context, cfg *config.Server, info supervisor.Info, patterns []string) []string {
 	bot, _ := auth.Bot(ctx)
 	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && h.access.Load().Tools(bot, info.Name) == nil {
-		return cfg.Unlock.Tools // nothing is hidden on this server for this bot
+		return patterns // nothing is hidden on this server for this bot
 	}
 	if !info.ToolsKnown {
 		return nil
 	}
 	visible := visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools)
 	var out []string
-	for _, p := range cfg.Unlock.Tools {
+	for _, p := range patterns {
 		if slices.ContainsFunc(visible, func(t *mcp.Tool) bool { return toolfilter.Match(p, t.Name) }) {
 			out = append(out, p)
 		}
@@ -506,6 +524,10 @@ type toolEntry struct {
 	Annotations     *mcp.ToolAnnotations `json:"annotations,omitempty"`
 	HasOutputSchema bool                 `json:"hasOutputSchema"`
 	Locked          bool                 `json:"locked,omitempty"`
+	// LockedWhen says which calls of a tool that is not locked for every call
+	// are locked, by the unlock rules of the server that are about it: the
+	// conditions on the arguments, in words.
+	LockedWhen []string `json:"lockedWhen,omitempty"`
 	// ChangePending is set if the server changed the tool after the operator
 	// approved it: what is shown is the approved definition, the new one waits.
 	ChangePending bool `json:"changePending,omitempty"`
@@ -539,10 +561,28 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
 			HasOutputSchema: t.OutputSchema != nil, Locked: lockInfo.Locked(t.Name),
+			LockedWhen:    lockedWhen(lockInfo, t.Name),
 			ChangePending: changePending(info, t.Name),
 		})
 	}
 	return result(map[string]any{"server": a.Server, "tools": entries})
+}
+
+// lockedWhen describes the unlock rules that lock some calls of tool, or nil if
+// the tool is locked for every call (or has no rule): a bot reads it to know
+// which arguments need an unlock. It holds the operator's own conditions, never
+// anything of a call.
+func lockedWhen(info supervisor.Info, tool string) []string {
+	if info.Config.Unlock == nil || info.Locked(tool) {
+		return nil
+	}
+	var out []string
+	for i := range info.Config.Unlock.Rules {
+		if r := &info.Config.Unlock.Rules[i]; r.AppliesTo(tool) {
+			out = append(out, r.Describe())
+		}
+	}
+	return out
 }
 
 // withFreshPins returns info with the pinning state as it is after the tools
@@ -634,15 +674,20 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return h.fail(ctx, ToolGetToolSchema, a.Server, err)
 	}
-	return result(map[string]any{
+	out := map[string]any{
 		"server": a.Server, "name": t.Name, "title": t.Title, "description": t.Description,
 		"inputSchema": t.InputSchema, "outputSchema": t.OutputSchema, "annotations": t.Annotations,
 		"locked": info.Locked(t.Name), "changePending": changePending(info, t.Name),
-	})
+	}
+	if w := lockedWhen(info, t.Name); len(w) > 0 {
+		out["lockedWhen"] = w
+	}
+	return result(out)
 }
 
-// callTool follows the gate order: filter (unknown?) → schema check → call
-// limit → unlock gate → wake → call. Authentication happens before the request reaches the hub.
+// callTool follows the gate order: filter (unknown?) → schema check → secret
+// scan of the arguments → call limit → unlock gate (the tool's lock and the unlock
+// rules for its arguments) → wake → call → scan of the result. Authentication happens before the request reaches the hub.
 func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if h.opts.OnCall == nil {
 		return h.forwardCall(ctx, req)
@@ -765,10 +810,19 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	}
 	// Gate before every forward to a locked tool (fail closed: with
 	// lockUnlessReadOnly a tool whose annotations are not known is locked).
-	if info.Locked(a.Tool) {
+	// The gate also holds a call that an unlock rule of the server locks for its
+	// arguments. They are the canonical ones, the bytes that the server receives.
+	// A rule that cannot decide locks.
+	if locked, rule := info.LockedFor(a.Tool, a.Arguments); locked {
 		via, te := h.gate(ctx, a)
 		if te != nil {
 			release()
+			if rule != 0 {
+				h.log.Info("call locked by an unlock rule", "server", a.Server, "tool", a.Tool, "rule", rule)
+				if te.code == CodeLocked {
+					te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
+				}
+			}
 			return errorResult(te), nil
 		}
 		if via == unlock.ViaSingleCall {
