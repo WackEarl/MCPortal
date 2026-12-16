@@ -478,6 +478,8 @@ func TestRefusedMatchDoesNotHideTheNextOne(t *testing.T) {
 		"disk-x " + smp["sk-api-key"],
 		"xhf_" + strings.Repeat("a", 36) + " " + smp["huggingface-token"],
 		"ask-ask-ask-" + smp["sk-api-key"],
+		"xey" + "J" + strings.Repeat("eyJ", 50) + ".ey" + "Jaaaaaaaa. " + smp["jwt"],
+		"a" + strings.Repeat("eyJ", 50) + " " + smp["jwt"],
 	} {
 		res := ScanText("x", text)
 		if len(res.Findings) == 0 {

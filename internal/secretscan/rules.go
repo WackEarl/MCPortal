@@ -44,10 +44,24 @@ func (r rule) leadAlnum() rule {
 	return r
 }
 
-// nested marks a rule of which a refused match can contain the next prefix
-// ("sk-" is a character of its own key): after a refusal the search goes on at
-// the next prefix, never inside a refused match.
-func (r rule) nested() rule { r.jump = true; return r }
+// nested marks a rule whose match has no bound and whose class contains the
+// characters of its own prefix ("sk-" and "eyJ" are made of characters of their
+// own keys): without it a refused match is searched again from its second
+// character, and a chain of prefixes costs time in proportion to the square of
+// its length. After a refusal the search goes on at the next prefix.
+//
+// It needs a rule with exactly one literal, and that literal must be what the
+// match starts with (nextLead looks only at lits[0]): a rule such as telegram
+// ("[0-9]{8,10}:AA", whose literal is inside the match) must never have it, so
+// this panics when the rule is built.
+func (r rule) nested() rule {
+	prefix, _ := r.re.LiteralPrefix()
+	if len(r.lits) != 1 || r.fold || !r.lead || !strings.HasPrefix(prefix, r.lits[0]) {
+		panic("secretscan: nested needs a lead rule with one literal that starts the match: " + r.kind)
+	}
+	r.jump = true
+	return r
+}
 
 func leadOK(str string, start int) bool { return start == 0 || !isAlnum(str[start-1]) }
 
@@ -172,7 +186,7 @@ var rules = []rule{
 	// as "mcp__github__get_automations_configuration_for_repository" is no token.
 	newRule("mcportal-token", []string{"mcp_"}, `mcp_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]`).leadAlnum().tailOf(tailToken),
 	newRule("private-key", []string{"PRIVATE KEY"}, `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`),
-	newRule("jwt", []string{"eyJ"}, `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`).leadAlnum(),
+	newRule("jwt", []string{"eyJ"}, `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`).leadAlnum().nested(),
 	newRule("url-credentials", []string{"://"}, `[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s/:@"'<>]{1,64}:[^\s/@"'<>]{3,}@[^\s/"'<>]`),
 	// The two rules below ignore case; so does their literal pre-check.
 	newFoldRule("bearer-token", []string{"bearer"}, `(?i)bearer\s+[A-Za-z0-9._~+/-]{20,}=*`).leadAlnum(),
