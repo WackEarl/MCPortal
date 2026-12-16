@@ -34,17 +34,6 @@ func (s *Server) RateLimit(tool string) (Rate, bool) {
 	return r, ok
 }
 
-// rateLimitKey reports whether a server field is a misspelling of "rateLimit".
-// A limit that silently does not apply would leave the tool unlimited, so such
-// a field puts the server out of service instead of only warning.
-func rateLimitKey(field string) bool {
-	if field == "rateLimit" {
-		return false
-	}
-	n := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(field))
-	return n == "ratelimit" || n == "ratelimits"
-}
-
 // parseRateLimit reads "rateLimit" of a server: tool name to {calls,
 // perMinutes}. It is strict, because a mistake must not leave a tool without
 // the limit the operator asked for: anything but a non-empty object of exact
