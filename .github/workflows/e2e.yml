@@ -125,8 +125,12 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/go.sum') }}
       - name: Install the browser
         working-directory: e2e
-        # The system libraries are not cached: they come from apt.
-        run: go run github.com/mxschmitt/playwright-go/cmd/playwright install --with-deps chromium
+        # The system libraries are not cached: they come from apt. The package
+        # source of Microsoft on the runner image answers 403 at times and
+        # `apt-get update` then fails; nothing here needs it.
+        run: |
+          sudo sh -c 'grep -rl packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r rm -f'
+          go run github.com/mxschmitt/playwright-go/cmd/playwright install --with-deps chromium
 
       - name: Start the stack
         env:
