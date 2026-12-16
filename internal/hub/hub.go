@@ -272,9 +272,15 @@ const maxScannedError = 64 << 10
 // name is bot input (an unknown one is not bounded by anything), so the log
 // gets it cut like the message does.
 func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.CallToolResult, error) {
+	return h.failResult(ctx, tool, server, err), nil
+}
+
+// failResult is fail for the callers that have no error to return (the stages
+// of call_tool): the logged, mapped tool error.
+func (h *Hub) failResult(ctx context.Context, tool, server string, err error) *mcp.CallToolResult {
 	te := mapError(ctx, server, err)
 	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", loggedError(err))
-	return errorResult(te), nil
+	return errorResult(te)
 }
 
 // loggedError is the error text for the log: cut to maxLoggedError characters,
@@ -353,7 +359,7 @@ func (h *Hub) resolveServer(ctx context.Context, name string) (info supervisor.I
 	switch {
 	case !listed:
 		bot, _ := auth.Bot(ctx)
-		h.log.Info("server is not on the bot's list", "bot", bot, "server", name)
+		h.log.Info("server is not on the bot's list", "bot", bot, "server", shorten(name, maxTypedLen))
 		return info, found, false, supervisor.ErrUnknownServer
 	case err != nil:
 		return info, false, true, err
