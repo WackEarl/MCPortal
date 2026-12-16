@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strings"
 )
 
 // ScanMode says what MCPortal does with a secret it finds in a call.
@@ -39,22 +38,6 @@ func (m ScanMode) String() string {
 type SecretScan struct {
 	Arguments ScanMode
 	Results   ScanMode
-}
-
-// secretScanKey reports whether a server field is a misspelling of
-// "secretScan". A server that is meant to be scanned must not run unscanned
-// because of a typo, so such a field puts the server out of service instead
-// of only warning.
-func secretScanKey(field string) bool {
-	if field == "secretScan" {
-		return false
-	}
-	switch strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(field)) {
-	case "secretscan", "secretscans", "secretscanning", "secretsscan", "secretsscanning", "scansecrets",
-		"secretdetection", "secretsdetection", "detectsecrets", "secretscanner", "secretfilter":
-		return true
-	}
-	return false
 }
 
 // parseSecretScan reads "secretScan" of a server. It is strict, because a
