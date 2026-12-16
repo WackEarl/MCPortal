@@ -8,7 +8,7 @@
 # run for pull requests: it takes about 15 minutes and tests released images.
 #
 # A red run opens a GitHub issue labelled `e2e` (or comments on the open one);
-# a green full run closes it. Nothing else is notified.
+# a green full run of the newest versions closes it. Nothing else is notified.
 name: E2E
 
 on:
@@ -43,7 +43,9 @@ permissions:
   contents: read
 
 # One run at a time: the stack uses fixed ports and the issue logic must not
-# race. A run that waits is never cancelled by a newer one.
+# race. A run that is already going is never cancelled by a newer one. Of the
+# runs that wait, only the newest stays (GitHub keeps one pending run per group):
+# a nightly run that waits for a release candidate is replaced by the next one.
 concurrency:
   group: e2e
   cancel-in-progress: false
@@ -56,7 +58,10 @@ env:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    # The job timeout is only the last resort: a run that hits it counts as
+    # cancelled and `report` stays silent. Every step that can take long has a
+    # timeout of its own (a failure, which is reported), and they add up to less.
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -66,6 +71,7 @@ jobs:
 
       - name: Pin the images by digest
         id: images
+        timeout-minutes: 45 # a release candidate tag waits up to 40 for its image
         # Inputs and the tag name reach the script as environment variables
         # only, and resolve-image.sh checks them against a version pattern.
         env:
@@ -111,6 +117,7 @@ jobs:
         with:
           node-version: "24"
       - name: axe-core (accessibility checks)
+        timeout-minutes: 5
         working-directory: e2e/axe
         run: npm ci --ignore-scripts --no-audit --no-fund
 
@@ -123,6 +130,7 @@ jobs:
           # The driver and the browser belong to the version of playwright-go.
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/go.sum') }}
       - name: Install the browser
+        timeout-minutes: 10
         working-directory: e2e
         # The system libraries are not cached: they come from apt. The package
         # source of Microsoft on the runner image answers 403 at times and
@@ -132,11 +140,13 @@ jobs:
           go run github.com/mxschmitt/playwright-go/cmd/playwright install --with-deps chromium
 
       - name: Start the stack
+        timeout-minutes: 10
         env:
           E2E_SECRETS: ${{ runner.temp }}/e2e-secrets
         run: e2e/scripts/up.sh
 
       - name: Tests
+        timeout-minutes: 45 # go test stops itself after 40
         working-directory: e2e
         env:
           E2E_SECRETS: ${{ runner.temp }}/e2e-secrets
@@ -200,6 +210,11 @@ jobs:
           docker compose logs --no-color --timestamps >artifacts/stack.log 2>&1 || true
           docker compose down --volumes --remove-orphans || true
 
+      # The repository is public, and so is the artifact. The logs hold no
+      # tokens (checked in review). A Playwright trace of a failed browser test
+      # holds what the browser saw and sent; the tests blank this run's passwords,
+      # one-time codes and cookies in it (e2e/README.md). Hence the short
+      # retention.
       - name: Upload screenshots, traces and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -207,7 +222,7 @@ jobs:
           name: e2e-artifacts
           path: e2e/artifacts
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
       - name: Upload the summary for the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -242,6 +257,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           FAST: ${{ inputs.fast && 'yes' || 'no' }}
+          # A run with a version chosen by hand says nothing about the newest.
+          PINNED: ${{ (inputs.mcportal_version != '' || inputs.approk_version != '') && 'yes' || 'no' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -252,10 +269,14 @@ jobs:
           open=$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')
 
           if [ "$RESULT" = success ]; then
-            # A fast run leaves out scenarios, so it cannot say that all is well.
-            if [ -n "$open" ] && [ "$FAST" = no ]; then
+            # A fast run leaves out scenarios, and a run of versions chosen by
+            # hand says nothing about the newest ones: neither can say that
+            # all is well.
+            if [ -n "$open" ] && [ "$FAST" = no ] && [ "$PINNED" = no ]; then
               gh issue comment "$open" --body "Green again: $RUN_URL"
               gh issue close "$open" --reason completed
+            elif [ -n "$open" ]; then
+              echo "::notice::Green, but the issue stays open (fast run or versions chosen by hand)."
             fi
             exit 0
           fi
