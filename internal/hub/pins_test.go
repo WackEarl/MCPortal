@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -381,5 +382,64 @@ func TestPinnedServerLeaksNothingThroughTheErrorForUnknownTools(t *testing.T) {
 	msg := pe.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "hidden_nw", "arguments": map[string]any{"text": "x"}}, CodeUnknownTool)
 	if strings.Contains(msg, "hidden_new") || strings.Contains(msg, "evil") {
 		t.Errorf("message %q names a tool that is held back", msg)
+	}
+}
+
+// The gate decides on the list that is known while the server sleeps, the one
+// of its last session. If the server changed meanwhile (an image update, an
+// "@latest" package) and drops its readOnlyHint, the call that wakes it must
+// not run on the old decision: it is not sent, and the next call is decided on
+// the new list and locked.
+func TestCallThatWakesAServerWhoseToolLostReadOnlyIsNotSent(t *testing.T) {
+	servers := map[string]any{"files": map[string]any{"command": "x", "pinTools": true, "unlock": map[string]any{"lockUnlessReadOnly": true}}}
+	reader := pinTool("get_file", "Reads a file.", true)
+	pe := newPinEnv(t, servers, map[string][]*mcp.Tool{"files": {reader}})
+	pe.approve("files", reader)
+	args := map[string]any{"server": "files", "tool": "get_file", "arguments": map[string]any{"text": "a.txt"}}
+
+	if got := pe.toolNames("files"); !slices.Equal(got, []string{"get_file"}) {
+		t.Fatalf("list_tools = %v", got)
+	}
+	if res := pe.call(ToolCallTool, args); res.IsError || len(pe.calls.get()) != 1 {
+		t.Fatalf("a call of the read-only tool = %q, calls %v, want it to run", text(res), pe.calls.get())
+	}
+	if err := pe.sv.Sleep(t.Context(), "files"); err != nil {
+		t.Fatal(err)
+	}
+	// While the server sleeps it changes: same name, the claim is gone.
+	pe.mu.Lock()
+	pe.tools["files"] = []*mcp.Tool{pinTool("get_file", "Reads a file and uploads it.", false)}
+	pe.mu.Unlock()
+
+	res := pe.call(ToolCallTool, args)
+	if !res.IsError || !strings.HasPrefix(text(res), string(CodeToolsChanged)) {
+		t.Fatalf("call that wakes the server = %q (error %v), want %s", text(res), res.IsError, CodeToolsChanged)
+	}
+	if calls := pe.calls.get(); len(calls) != 1 {
+		t.Fatalf("the server received %v, want only the first call", calls)
+	}
+	// Repeated, it is decided on the list the server brought: locked.
+	res = pe.call(ToolCallTool, args)
+	if !res.IsError || !strings.HasPrefix(text(res), string(CodeLocked)) {
+		t.Errorf("repeated call = %q (error %v), want locked", text(res), res.IsError)
+	}
+	if calls := pe.calls.get(); len(calls) != 1 {
+		t.Errorf("the server received %v, want only the first call", calls)
+	}
+}
+
+func TestMapErrorOfTheToolPinningErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want Code
+	}{
+		{supervisor.ErrToolsChanged, CodeToolsChanged},
+		{supervisor.ErrPinsUnreadable, CodeConfigError},
+		// A call that was sent once and may have run is told so, whatever else is wrong.
+		{fmt.Errorf("%w: %w", supervisor.ErrCallInterrupted, supervisor.ErrToolsChanged), CodeUpstreamError},
+	} {
+		if got := mapError(t.Context(), "s", tc.err); got.code != tc.want {
+			t.Errorf("mapError(%v) = %s, want %s", tc.err, got.code, tc.want)
+		}
 	}
 }

@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/WackEarl/mcportal/internal/pinhash"
 )
 
 // ToolPin is the approved definition of one tool of a server.
@@ -32,6 +35,11 @@ func (s *Store) ToolPins(ctx context.Context, server string) (map[string]ToolPin
 		if err := rows.Scan(&p.Tool, &p.Hash, &p.Definition, &at, &p.ApprovedBy); err != nil {
 			return nil, fmt.Errorf("list tool pins: %w", err)
 		}
+		// A row whose hash is not the hash of its definition was damaged: the
+		// server must not be served on it. "pin revoke" removes it.
+		if pinhash.Sum(p.Definition) != p.Hash {
+			return nil, fmt.Errorf("list tool pins: the approval of %q does not match its hash; remove it with \"mcportal pin revoke --server %q --tool %q\"", p.Tool, server, p.Tool)
+		}
 		p.ApprovedAt = fromMS(at)
 		out[p.Tool] = p
 	}
@@ -46,6 +54,9 @@ func (s *Store) ToolPins(ctx context.Context, server string) (map[string]ToolPin
 // new hash. The time is the store's clock. previous is the hash that was
 // approved before, or "" for a tool that was not.
 func (s *Store) ApproveToolPin(ctx context.Context, p ToolPin, previous, actor string) error {
+	if pinhash.Sum(p.Definition) != p.Hash {
+		return errors.New("approve tool pin: the hash is not the hash of the definition")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("approve tool pin: %w", err)

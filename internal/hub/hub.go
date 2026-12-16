@@ -675,6 +675,9 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if !f.Allowed(a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
+	if info.Pins != nil && info.Pins.Unreadable {
+		return h.fail(ctx, ToolCallTool, a.Server, supervisor.ErrPinsUnreadable)
+	}
 	if info.Pins != nil && !info.ToolsKnown {
 		// With tool pinning a call must not pass on a list nobody has seen: the
 		// tool may be one the operator has not approved. Read the list (this
@@ -738,6 +741,18 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	var callArgs any
 	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
 		callArgs = a.Arguments
+	}
+	if info.Pins != nil {
+		// The decisions above were made on this definition of the tool. The
+		// server may be woken for the call and bring another one (it changed
+		// while it slept): the call is only sent if the session serves the
+		// same definition.
+		for _, t := range info.Tools {
+			if t.Name == a.Tool {
+				ctx = supervisor.WithServedTool(ctx, t)
+				break
+			}
+		}
 	}
 	res, err := h.b.Call(ctx, a.Server, a.Tool, callArgs)
 	if err != nil {

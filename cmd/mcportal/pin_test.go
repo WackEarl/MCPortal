@@ -211,15 +211,18 @@ func TestPinApproveAndShowAChange(t *testing.T) {
 	if strings.ContainsAny(out, "\x1b\u202e") {
 		t.Errorf("show passes control or direction characters through: %q", out)
 	}
-	// --hash approves only the definition that was reviewed.
-	if code, _, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", "deadbeef"); code != 1 || !strings.Contains(errOut, "another definition") {
+	// --hash approves only the definition that was reviewed, named by its whole
+	// hash: a prefix (also a long one) is refused as a mistake in the call.
+	_, hash, _ := toolpin.Of(v2)
+	if code, _, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", strings.Repeat("d", 64)); code != 1 || !strings.Contains(errOut, "another definition") {
 		t.Errorf("approve with a wrong hash = %d, %q", code, errOut)
 	}
-	if code, _, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", "xyz"); code != 2 || !strings.Contains(errOut, "--hash") {
-		t.Errorf("approve with a bad hash = %d, %q", code, errOut)
+	for _, bad := range []string{"xyz", "deadbeef", hash[:16], hash[:63], strings.ToUpper(hash), hash + "0"} {
+		if code, _, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", bad); code != 2 || !strings.Contains(errOut, "--hash") {
+			t.Errorf("approve with the hash %q = %d, %q, want 2 and a message about --hash", bad, code, errOut)
+		}
 	}
-	_, hash, _ := toolpin.Of(v2)
-	if code, out, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", hash[:10]); code != 0 || !strings.Contains(out, "approved send") {
+	if code, out, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send", "--hash", hash); code != 0 || !strings.Contains(out, "approved send") {
 		t.Errorf("approve with the right hash = %d, %q, %q", code, out, errOut)
 	}
 	if code, _, errOut := pinCLI(t, cfg, data, "approve", "--server", "mail", "--tool", "send"); code != 1 || !strings.Contains(errOut, "does not wait") {
@@ -229,6 +232,28 @@ func TestPinApproveAndShowAChange(t *testing.T) {
 	seedSnapshot(t, cfg, data, "mail", &mcp.Tool{Name: "delete", Description: "Delete."})
 	if _, out, _ := pinCLI(t, cfg, data, "list"); !strings.Contains(out, "gone") {
 		t.Errorf("list after the server dropped the tool:\n%s", out)
+	}
+}
+
+// A server that lists a name twice with different definitions cannot be
+// approved: which entry would be meant? It stays as it is until the server
+// lists the name once.
+func TestPinApproveRefusesAmbiguousTool(t *testing.T) {
+	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "pinTools": true}}}`)
+	data := t.TempDir() + "/data"
+	seedSnapshot(t, cfg, data, "mail", &mcp.Tool{Name: "send", Description: "One."}, &mcp.Tool{Name: "send", Description: "Two."}, &mcp.Tool{Name: "read", Description: "Read."})
+	for _, args := range [][]string{{"--tool", "send"}, {"--all"}} {
+		code, out, errOut := pinCLI(t, cfg, data, append([]string{"approve", "--server", "mail"}, args...)...)
+		if code != 1 || !strings.Contains(errOut, "more than once") {
+			t.Errorf("approve %v = %d, %q, %q, want 1 and a message about the double entry", args, code, out, errOut)
+		}
+	}
+	// The other tool was approved by --all; the double one was not.
+	if _, out, _ := pinCLI(t, cfg, data, "list"); !strings.Contains(out, "approved") || strings.Count(out, "new") != 1 {
+		t.Errorf("list after --all:\n%s\nwant read approved and send still new", out)
+	}
+	if _, out, _ := pinCLI(t, cfg, data, "show", "--server", "mail", "--tool", "send"); !strings.Contains(out, "more than once") {
+		t.Errorf("show of the double tool does not say so:\n%s", out)
 	}
 }
 

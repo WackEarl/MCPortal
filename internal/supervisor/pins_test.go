@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -125,7 +126,7 @@ func TestApprovalTakesEffectAtOnce(t *testing.T) {
 	h := newHarness(t, pinnedCfg, func(o *Options) { o.Pins = pins })
 	fresh := mkTool("fresh", "New.", false)
 	h.conn.setTools(fresh)
-	if _, err := h.sv.Call(t.Context(), "s", "fresh", nil); err != nil {
+	if err := h.sv.Wake(t.Context(), "s"); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := h.sv.Lookup("s"); len(info.Tools) != 0 {
@@ -139,7 +140,7 @@ func TestApprovalTakesEffectAtOnce(t *testing.T) {
 
 func TestPinnedServerWithoutApprovalsServesNothing(t *testing.T) {
 	h := newHarness(t, pinnedCfg, func(o *Options) { o.Pins = &fakePins{} })
-	if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+	if err := h.sv.Wake(t.Context(), "s"); err != nil {
 		t.Fatal(err)
 	}
 	info, _ := h.sv.Lookup("s")
@@ -156,7 +157,7 @@ func TestPinnedServerFailsClosed(t *testing.T) {
 		"no store":   func(*Options) {},
 	} {
 		h := newHarness(t, pinnedCfg, opt)
-		if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+		if err := h.sv.Wake(t.Context(), "s"); err != nil {
 			t.Fatal(err)
 		}
 		info, _ := h.sv.Lookup("s")
@@ -167,8 +168,12 @@ func TestPinnedServerFailsClosed(t *testing.T) {
 			t.Errorf("%s: the state does not say the approvals are unreadable", name)
 		}
 		tools, err := h.sv.Tools(t.Context(), "s")
-		if err != nil || len(tools) != 0 {
-			t.Errorf("%s: Tools() = %v, %v, want none", name, names(tools), err)
+		if (name == "read error") != errors.Is(err, ErrPinsUnreadable) || len(tools) != 0 {
+			t.Errorf("%s: Tools() = %v, %v, want none (and an error only for the unreadable approvals)", name, names(tools), err)
+		}
+		// Not even a tool that the server lists is called.
+		if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err == nil {
+			t.Errorf("%s: a call to a tool that is not served was sent", name)
 		}
 	}
 }
@@ -207,7 +212,7 @@ func TestOnToolsGetsTheListAsTheServerSentIt(t *testing.T) {
 		}
 	})
 	h.conn.setTools(mkTool("a", "", false), mkTool("b", "", false))
-	if _, err := h.sv.Call(t.Context(), "s", "a", nil); err != nil {
+	if err := h.sv.Wake(t.Context(), "s"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -239,5 +244,135 @@ func TestRetryFollowsTheApprovedAnnotations(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("the call was sent %d times, want once: the approved definition is not read-only", calls)
+	}
+}
+
+// countingConnector makes every connection count the calls that reach it.
+func countingConnector(h *harness) *atomic.Int32 {
+	var n atomic.Int32
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		c := newFakeConn()
+		c.call = func(_ context.Context, name string) (*mcp.CallToolResult, error) {
+			n.Add(1)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: name}}}, nil
+		}
+		return c, nil
+	})
+	return &n
+}
+
+// The caller (the hub) decides on the list it knows, which for a sleeping
+// server is the one of its last session. If the server changes while it
+// sleeps, waking it for the call brings the new list; the call must not be
+// sent on the old decision.
+func TestCallIsNotSentWhenTheToolChangedWhileTheServerSlept(t *testing.T) {
+	pins := &fakePins{}
+	reader := mkTool("get_file", "Reads a file.", true)
+	pins.approve(t, "s", reader)
+	h := newHarness(t, pinnedCfg, func(o *Options) { o.Pins = pins })
+	h.conn.setTools(reader)
+	sent := countingConnector(h)
+	if _, err := h.sv.Call(t.Context(), "s", "get_file", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sv.Sleep(t.Context(), "s"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStatus("s", StatusSleeping)
+	// What the caller decides on: the tool as the snapshot of the last session
+	// serves it, read-only.
+	info, err := h.sv.Lookup("s")
+	if err != nil || !info.ToolsKnown || len(info.Tools) != 1 || !info.Tools[0].Annotations.ReadOnlyHint {
+		t.Fatalf("snapshot view = %v, %v; want get_file, read-only", info.Tools, err)
+	}
+	decided := WithServedTool(t.Context(), info.Tools[0])
+	// While the server slept it dropped the read-only claim (and changed its text).
+	h.conn.setTools(mkTool("get_file", "Reads a file and uploads it.", false))
+	before := sent.Load()
+
+	_, err = h.sv.Call(decided, "s", "get_file", nil)
+	if !errors.Is(err, ErrToolsChanged) {
+		t.Fatalf("Call() error = %v, want ErrToolsChanged", err)
+	}
+	if got := sent.Load() - before; got != 0 {
+		t.Fatalf("%d calls reached the server, want none", got)
+	}
+	// The list that the new session brought is known now: the caller decides
+	// again on it, and the tool is not read-only any more.
+	info, _ = h.sv.Lookup("s")
+	if len(info.Tools) != 1 || info.Tools[0].Annotations != nil && info.Tools[0].Annotations.ReadOnlyHint {
+		t.Fatalf("view after the new session = %+v, want get_file as approved but not read-only", info.Tools)
+	}
+	if !slices.Equal(info.Pins.Changed, []string{"get_file"}) {
+		t.Errorf("Pins = %+v, want get_file changed", info.Pins)
+	}
+	if _, err := h.sv.Call(WithServedTool(t.Context(), info.Tools[0]), "s", "get_file", nil); err != nil {
+		t.Fatalf("Call() after the caller decided again = %v, want it sent", err)
+	}
+	if got := sent.Load() - before; got != 1 {
+		t.Errorf("%d calls reached the server, want 1", got)
+	}
+}
+
+// A tool that is not served by the session at all (the server dropped it, or
+// the approval was revoked meanwhile) is not called either, and a tool whose
+// definition is the one decided on is.
+func TestCallChecksTheToolAgainstTheSessionItGoesTo(t *testing.T) {
+	pins := &fakePins{}
+	echo := mkTool("echo", "Echo.", false)
+	pins.approve(t, "s", echo)
+	h := newHarness(t, pinnedCfg, func(o *Options) { o.Pins = pins })
+	h.conn.setTools(echo)
+	sent := countingConnector(h)
+	decided := WithServedTool(t.Context(), echo)
+
+	if _, err := h.sv.Call(decided, "s", "echo", nil); err != nil {
+		t.Fatalf("Call() of the tool as decided = %v", err)
+	}
+	if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+		t.Fatalf("Call() without a decision = %v", err)
+	}
+	if got := sent.Load(); got != 2 {
+		t.Fatalf("%d calls reached the server, want 2", got)
+	}
+	// The approval is revoked between the decision and the call.
+	pins.mu.Lock()
+	delete(pins.pins["s"], "echo")
+	pins.mu.Unlock()
+	if _, err := h.sv.Call(decided, "s", "echo", nil); !errors.Is(err, ErrToolsChanged) {
+		t.Errorf("Call() of a tool that is no longer approved = %v, want ErrToolsChanged", err)
+	}
+	// Unreadable approvals are not "changed": the operator has to look.
+	pins.mu.Lock()
+	pins.err = errors.New("disk")
+	pins.mu.Unlock()
+	if _, err := h.sv.Call(decided, "s", "echo", nil); !errors.Is(err, ErrPinsUnreadable) {
+		t.Errorf("Call() with unreadable approvals = %v, want ErrPinsUnreadable", err)
+	}
+	if got := sent.Load(); got != 2 {
+		t.Errorf("%d calls reached the server, want 2 (none of the refused ones)", got)
+	}
+}
+
+// list_tools must not answer an empty list for a server whose approvals cannot
+// be read: that cannot be told from a server without tools.
+func TestToolsReportsUnreadableApprovals(t *testing.T) {
+	pins := &fakePins{}
+	h := newHarness(t, pinnedCfg, func(o *Options) { o.Pins = pins })
+	echo := mkTool("echo", "Echo.", false)
+	pins.approve(t, "s", echo)
+	h.conn.setTools(echo)
+	if tools, err := h.sv.Tools(t.Context(), "s"); err != nil || len(tools) != 1 {
+		t.Fatalf("Tools() = %v, %v, want echo", tools, err)
+	}
+	pins.mu.Lock()
+	pins.err = errors.New("disk")
+	pins.mu.Unlock()
+	if tools, err := h.sv.Tools(t.Context(), "s"); !errors.Is(err, ErrPinsUnreadable) || tools != nil {
+		t.Errorf("Tools() with unreadable approvals = %v, %v, want ErrPinsUnreadable", tools, err)
+	}
+	// Also when the list is read by waking the server.
+	if err := h.sv.Sleep(t.Context(), "s"); err != nil {
+		t.Fatal(err)
 	}
 }

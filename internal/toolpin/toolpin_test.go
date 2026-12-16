@@ -187,8 +187,18 @@ func TestClassifyANameListedTwice(t *testing.T) {
 			t.Errorf("%s: Classify = %+v, want one changed entry showing the differing definition", name, got)
 		}
 	}
-	if got := Classify([]*mcp.Tool{a, a}, pinsOf(t, a), all); len(got) != 1 || got[0].State != Approved {
-		t.Errorf("the same definition twice: Classify = %+v, want approved", got)
+	if got := Classify([]*mcp.Tool{a, a}, pinsOf(t, a), all); len(got) != 1 || got[0].State != Approved || got[0].Ambiguous {
+		t.Errorf("the same definition twice: Classify = %+v, want approved and not ambiguous", got)
+	}
+	// Different definitions under one name are ambiguous, in any state: the
+	// operator cannot approve "the" definition of such a tool.
+	for name, pins := range map[string]map[string]store.ToolPin{"approved one": pinsOf(t, a), "no approval": nil} {
+		if got := Classify([]*mcp.Tool{a, b}, pins, all); len(got) != 1 || !got[0].Ambiguous {
+			t.Errorf("%s: Classify = %+v, want an ambiguous entry", name, got)
+		}
+	}
+	if got := Classify([]*mcp.Tool{a}, pinsOf(t, a), all); got[0].Ambiguous {
+		t.Errorf("a name listed once is ambiguous: %+v", got)
 	}
 	if got := Classify([]*mcp.Tool{a, b}, nil, all); len(got) != 1 || got[0].State != New {
 		t.Errorf("without approval: Classify = %+v, want new", got)

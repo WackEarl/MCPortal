@@ -10,22 +10,15 @@ package toolpin
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/pinhash"
 	"github.com/WackEarl/mcportal/internal/store"
 )
-
-// hashDomain separates the hash of a definition from every other SHA-256 in
-// MCPortal and carries the version of the definition format: a change of what
-// the hash covers changes this string, which makes every approval unapproved
-// instead of silently comparing different things.
-const hashDomain = "mcportal tool pin v1\n"
 
 // core is what a pin covers: everything a bot or the gate reads from a tool
 // definition. It leaves out what is not part of the definition's meaning and
@@ -69,10 +62,7 @@ func Definition(t *mcp.Tool) ([]byte, error) {
 }
 
 // Hash returns the hash of a definition from [Definition], as 64 hex digits.
-func Hash(definition []byte) string {
-	sum := sha256.Sum256(append([]byte(hashDomain), definition...))
-	return hex.EncodeToString(sum[:])
-}
+func Hash(definition []byte) string { return pinhash.Sum(definition) }
 
 // Of returns the definition of t and its hash.
 func Of(t *mcp.Tool) (definition []byte, hash string, err error) {
@@ -123,6 +113,11 @@ type Entry struct {
 	// Pinned is the approved definition (nil for New or when the stored
 	// definition cannot be read).
 	Pinned *mcp.Tool
+	// Ambiguous is set if the server lists the name more than once with
+	// different definitions. Such a tool cannot be approved (which entry
+	// would it be?) and stays unapproved or changed until the server lists
+	// the name once.
+	Ambiguous bool
 }
 
 // Classify compares the tools a server lists with the approvals. Only tools
@@ -134,6 +129,7 @@ type Entry struct {
 // server does not list is Gone.
 func Classify(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool) []Entry {
 	byName := map[string]*Entry{}
+	first := map[string]string{} // name -> hash of its first entry
 	var names []string
 	for _, t := range live {
 		if t == nil || !include(t.Name) {
@@ -145,7 +141,10 @@ func Classify(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name
 		if !seen {
 			e = &Entry{Name: t.Name, State: Approved, Live: t, Hash: hash, PinnedHash: pin.Hash}
 			byName[t.Name] = e
+			first[t.Name] = hash
 			names = append(names, t.Name)
+		} else if hash != first[t.Name] || hash == "" {
+			e.Ambiguous = true
 		}
 		switch {
 		case !pinned:

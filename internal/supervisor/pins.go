@@ -96,3 +96,46 @@ func (sv *Supervisor) withPins(info Info) Info {
 	info.Tools, info.Pins = sv.pinView(info.Config, info.Tools)
 	return info
 }
+
+type servedToolKey struct{}
+
+// WithServedTool tells [Supervisor.Call] which definition of its tool the
+// caller decided on (the filter, the schema check, the unlock gate). For a
+// server with tool pinning the call is only sent if the session it ends up on
+// serves the tool with the same definition, see [ErrToolsChanged].
+func WithServedTool(ctx context.Context, t *mcp.Tool) context.Context {
+	return context.WithValue(ctx, servedToolKey{}, t)
+}
+
+// checkServed checks, on the session that a call is about to use, that tool is
+// served and, if the caller said what it decided on ([WithServedTool]), that it
+// is served as the caller saw it. The caller's list can be older than the
+// session: it was read from the snapshot while the server slept, and waking it
+// can bring a new list. A change that matters, such as a lost readOnlyHint, is
+// then not decided on by the gate that has already run.
+func (sv *Supervisor) checkServed(ctx context.Context, cfg *config.Server, tools []*mcp.Tool, tool string) error {
+	served, state := sv.pinView(cfg, tools)
+	if state.Unreadable {
+		return ErrPinsUnreadable
+	}
+	var now *mcp.Tool
+	for _, t := range served {
+		if t.Name == tool {
+			now = t
+			break
+		}
+	}
+	if now == nil {
+		return ErrToolsChanged
+	}
+	want, _ := ctx.Value(servedToolKey{}).(*mcp.Tool)
+	if want == nil {
+		return nil
+	}
+	_, a, errA := toolpin.Of(want)
+	_, b, errB := toolpin.Of(now)
+	if errA != nil || errB != nil || a != b {
+		return ErrToolsChanged
+	}
+	return nil
+}

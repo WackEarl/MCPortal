@@ -55,6 +55,15 @@ var (
 	// ErrCallInterrupted: the connection failed after the call was sent and
 	// the tool is not read-only, so it was not retried.
 	ErrCallInterrupted = errors.New("connection failed during the call")
+
+	// ErrToolsChanged: the server was woken or reconnected for the call and
+	// its tool list is not the one the caller decided on (tool pinning): the
+	// tool is no longer served, or its served definition differs. Nothing was
+	// sent; the call may be repeated and is then decided on the new list.
+	ErrToolsChanged = errors.New("the tool list changed while the server started")
+	// ErrPinsUnreadable: the approved tool definitions of a server with
+	// tool pinning cannot be read, so none of its tools is served.
+	ErrPinsUnreadable = errors.New("the approved tools cannot be read")
 )
 
 // Conn is an upstream session. Close must be idempotent; Done is closed
@@ -481,6 +490,9 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 		return nil, err
 	}
 	if info := sv.withPins(s.info()); info.ToolsKnown {
+		if info.Pins != nil && info.Pins.Unreadable {
+			return nil, ErrPinsUnreadable
+		}
 		return info.Tools, nil
 	}
 	r, err := s.acquire(ctx)
@@ -489,7 +501,10 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	}
 	s.release(r.lease, false)
 	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
-		tools, _ := sv.pinView(cfg, r.tools)
+		tools, state := sv.pinView(cfg, r.tools)
+		if state.Unreadable {
+			return nil, ErrPinsUnreadable
+		}
 		return tools, nil
 	}
 	return r.tools, nil
@@ -558,6 +573,19 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		r, err := s.acquire(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+			// The caller decided on a list that may be older than this session
+			// (the server was asleep, or reconnected): do not send the call to
+			// a tool that is no longer served as it was decided on.
+			if err := sv.checkServed(ctx, cfg, r.tools, tool); err != nil {
+				s.release(r.lease, false)
+				if attempt > 0 {
+					// The first attempt was sent and failed: it may have run.
+					return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
+				}
+				return nil, err
+			}
 		}
 		res, err := r.conn.Call(ctx, tool, args, sv.opts.CallTimeout)
 		failed := errors.Is(err, upstream.ErrTransport)

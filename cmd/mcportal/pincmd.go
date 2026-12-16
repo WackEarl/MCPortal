@@ -31,8 +31,10 @@ const pinUsage = `usage:
   mcportal pin revoke --server SERVER [--tool TOOL]
 `
 
-// minPinHash is the shortest prefix of a hash that --hash accepts.
-const minPinHash = 8
+// pinHashLen is the length of the hash that --hash takes: the whole hash, as
+// "pin show" prints it. A prefix would bind the approval to far fewer bits than
+// the server can search for (it knows the definition that is being read).
+const pinHashLen = 64
 
 var hexHash = regexp.MustCompile(`^[0-9a-f]+$`)
 
@@ -207,6 +209,9 @@ func (e *pinEnv) show(ctx context.Context, server, tool string, stdout, stderr i
 	if en.PinnedHash != "" {
 		fmt.Fprintf(stdout, "hash of the approved definition: %s\n", en.PinnedHash)
 	}
+	if en.Ambiguous {
+		fmt.Fprintln(stdout, "the server lists this tool more than once with different definitions: it cannot be approved until it lists it once (the first of the differing entries is shown)")
+	}
 	fmt.Fprintln(stdout, "(text below is written by the server: invisible characters are shown as \\uXXXX)")
 	switch en.State {
 	case toolpin.New:
@@ -356,8 +361,8 @@ func (e *pinEnv) approve(ctx context.Context, server, tool, hash string, stdout,
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if hash != "" && (len(hash) < minPinHash || !hexHash.MatchString(hash)) {
-		fmt.Fprintf(stderr, "--hash must be the start of a hash: at least %d lowercase hex digits\n", minPinHash)
+	if hash != "" && (len(hash) != pinHashLen || !hexHash.MatchString(hash)) {
+		fmt.Fprintf(stderr, "--hash must be the whole hash that \"pin show\" prints: %d lowercase hex digits\n", pinHashLen)
 		return 2
 	}
 	var todo []toolpin.Entry
@@ -372,7 +377,7 @@ func (e *pinEnv) approve(ctx context.Context, server, tool, hash string, stdout,
 			fmt.Fprintf(stderr, "tool %q of server %q does not wait for an approval (unknown, approved already, or not listed)\n", plain(tool), server)
 			return 1
 		}
-		if hash != "" && !strings.HasPrefix(todo[0].Hash, hash) {
+		if hash != "" && todo[0].Hash != hash {
 			fmt.Fprintf(stderr, "the server lists another definition of %q now (hash %s); review it with \"mcportal pin show\"\n", plain(tool), shortHash(todo[0].Hash))
 			return 1
 		}
@@ -386,6 +391,11 @@ func (e *pinEnv) approve(ctx context.Context, server, tool, hash string, stdout,
 	}
 	status := 0
 	for _, en := range todo {
+		if en.Ambiguous {
+			fmt.Fprintf(stderr, "tool %s: the server lists it more than once with different definitions, so it cannot be approved\n", plain(en.Name))
+			status = 1
+			continue
+		}
 		def, h, err := toolpin.Of(en.Live)
 		if err != nil || h != en.Hash {
 			fmt.Fprintf(stderr, "tool %s: its definition cannot be pinned\n", plain(en.Name))

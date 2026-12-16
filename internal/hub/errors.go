@@ -31,6 +31,9 @@ const (
 	// CodeRateLimited is a call refused because the call limit of the tool is
 	// used up.
 	CodeRateLimited Code = "rate_limited"
+	// CodeToolsChanged is a call that was not sent because the tool list of a
+	// server with tool pinning changed while the server was woken for it.
+	CodeToolsChanged Code = "tools_changed"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
@@ -76,10 +79,14 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 	switch {
 	case errors.Is(err, supervisor.ErrUnknownServer):
 		return errorf(CodeUnknownServer, "unknown server %q; call list_servers for the available servers", shorten(server, maxTypedLen))
+	case errors.Is(err, supervisor.ErrPinsUnreadable):
+		return errorf(CodeConfigError, "the approved tools of server %q cannot be read, so none of its tools is served; tell the operator", server)
 	case errors.Is(err, supervisor.ErrConfig):
 		return errorf(CodeConfigError, "server %q has a config error and is not served; the operator has to fix the configuration", server)
 	case errors.Is(err, supervisor.ErrWakeTimeout):
 		return errorf(CodeWakeTimeout, "server %q did not start in time; try again in a minute", server)
+	case errors.Is(err, supervisor.ErrToolsChanged) && !errors.Is(err, supervisor.ErrCallInterrupted):
+		return errorf(CodeToolsChanged, "the tools of server %q changed while it started, so the call was not sent; call it again and it is checked against the new list", server)
 	case errors.Is(err, supervisor.ErrCallInterrupted):
 		return errorf(CodeUpstreamError, "the connection to server %q failed during the call, so it may or may not have run; check its effect before repeating it (the server reconnects in the background)", server)
 	case errors.Is(err, upstream.ErrCallTimeout):

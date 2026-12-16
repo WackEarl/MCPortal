@@ -142,7 +142,7 @@ flags:
   --server SERVER server name
   --tool TOOL     tool name
   --hash HASH     approve only if the server still lists the definition with
-                  this hash (the start of it, at least 8 digits)
+                  this hash (the whole hash, as "pin show" prints it)
   --all           approve every tool that waits for an approval
 `,
 	"token": tokenUsage,
