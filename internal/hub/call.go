@@ -132,6 +132,17 @@ func (h *Hub) stageFilter(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 // seen, because the tool may be one the operator has not approved.
 func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	info := &c.info
+	if !info.ToolsKnown && len(c.a.Tool) > maxTypedLen {
+		// Nothing says whether the tool exists, but no tool has a name of
+		// this length (validToolName, request_unlock refuses it too). A name
+		// of up to 1 MB must not reach a limit counter, a secret finding, the
+		// gate or an unlock request (which stores it); the answer is the one
+		// for an unknown tool. This comes before the list of a pinned server
+		// is read, so it wakes nothing. Shorter names with other characters
+		// go on as before: the messages quote them cut and escaped (%q), and
+		// at most 128 bytes are stored.
+		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
+	}
 	if info.Pins != nil && info.Pins.Unreadable {
 		return h.failResult(ctx, ToolCallTool, c.a.Server, supervisor.ErrPinsUnreadable)
 	}
@@ -226,7 +237,7 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if te != nil {
 		c.release()
 		if rule != 0 {
-			h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", c.a.Tool, "rule", rule)
+			h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", shorten(c.a.Tool, maxTypedLen), "rule", rule)
 			if te.code == CodeLocked {
 				te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
 			}
