@@ -284,7 +284,7 @@ MCPortal can tell other systems what happens: a server went down or is back, an 
     "ops": {
       "url": "https://hooks.example.com/mcportal",
       "secret": "${EVENTS_SECRET}",
-      "events": ["server_down", "server_up", "unlock_granted", "unlock_expired", "unlock_revoked"],
+      "events": ["server_down", "server_up", "unlock_granted", "unlock_expired", "unlock_revoked", "tool_changed"],
       "timeoutSeconds": 5,
       "retries": 3
     }
@@ -296,7 +296,7 @@ MCPortal can tell other systems what happens: a server went down or is back, an 
 - Every request is signed: `X-Mcportal-Signature: t=<unix>,v1=<hex>` where `v1` is the hex HMAC-SHA256 of `t + "." + body` with the secret; `t` is the Unix time of the attempt in seconds. Check it in constant time and refuse a timestamp older than 5 minutes. `X-Mcportal-Delivery` stays the same across retries; use it to drop duplicates.
 - A failed delivery is retried with growing waits (1 s, 2 s, 4 s, up to 30 s) as often as `retries` says. A slow or unreachable receiver never slows MCPortal down: each receiver has its own queue of 256 events, and when it is full the newer events for that receiver are dropped, counted and logged. Queued events are not kept over a restart.
 - `headers` adds fixed request headers to every delivery of a receiver, for endpoints that want `Authorization: Bearer <key>` and do not check the signature (see [Endpoints that want a bearer token](#endpoints-that-want-a-bearer-token)).
-- `bots` and `servers` narrow a receiver down to the events about those bots and servers (exact names, empty or absent means all). An event without that field does not match: `bots` never matches `server_down` and `server_up`, while `servers` matches those as well. A receiver with a problem in them (empty or duplicated name, `bots` together with server events only) is off with a warning; the other receivers keep working. See [Wake a bot when its unlock is approved](#wake-a-bot-when-its-unlock-is-approved).
+- `bots` and `servers` narrow a receiver down to the events about those bots and servers (exact names, empty or absent means all). An event without that field does not match: `bots` never matches `server_down`, `server_up` and `tool_changed`, while `servers` matches those as well. A receiver with a problem in them (empty or duplicated name, `bots` together with server events only) is off with a warning; the other receivers keep working. See [Wake a bot when its unlock is approved](#wake-a-bot-when-its-unlock-is-approved).
 - With metrics on, `mcportal_event_deliveries_total{receiver,outcome}` counts `delivered`, `failed` and `dropped`.
 - Only the running server sends events. `mcportal unlock`, `lock` and `token revoke` run in their own process and change the database without an event; the page, approk and the expiry sweep are covered.
 - The payloads have no tokens, arguments, results or hashes. The field list is in [docs/SPEC.md](SPEC.md#125-signed-events-in-v1).

@@ -338,8 +338,14 @@ type serverEntry struct {
 	CPUPercent  *float64 `json:"cpuPercent,omitempty"`
 	ToolCount   *int     `json:"toolCount,omitempty"`
 	Error       string   `json:"error,omitempty"`
-	Locked      bool     `json:"locked,omitempty"`
-	LockedTools []string `json:"lockedTools,omitempty"`
+	// Pinned is set for a server with tool pinning: only tools the operator
+	// approved are listed. PendingTools is how many tools wait for an approval
+	// (new ones, which are not listed, and changed ones, which are listed as
+	// approved); tell the operator.
+	Pinned       bool     `json:"pinned,omitempty"`
+	PendingTools int      `json:"pendingTools,omitempty"`
+	Locked       bool     `json:"locked,omitempty"`
+	LockedTools  []string `json:"lockedTools,omitempty"`
 	// LockedUnlessReadOnly is set if the server also locks every tool that
 	// it does not report as read-only; list_tools says which tools that are.
 	LockedUnlessReadOnly bool `json:"lockedUnlessReadOnly,omitempty"`
@@ -365,6 +371,13 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 			n := len(visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools))
 			e.ToolCount = &n
 		}
+		if info.Pins != nil {
+			e.Pinned = true
+			e.PendingTools = h.pendingTools(ctx, cfg, info)
+			if info.Pins.Unreadable && e.Error == "" {
+				e.Error = "the approved tools cannot be read, so no tool is served; tell the operator"
+			}
+		}
 		if cfg.Unlock != nil {
 			e.Locked = true
 			e.LockedTools = h.visibleLockedTools(ctx, cfg, info)
@@ -389,6 +402,20 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 		servers = append(servers, e)
 	}
 	return result(map[string]any{"servers": servers})
+}
+
+// pendingTools counts the tools of a pinned server that wait for an approval and
+// that the calling bot could use: a tool that its filter hides does not exist
+// for it, so it is not counted either.
+func (h *Hub) pendingTools(ctx context.Context, cfg *config.Server, info supervisor.Info) int {
+	f := h.toolFilter(ctx, cfg, info.Name)
+	n := 0
+	for _, name := range slices.Concat(info.Pins.New, info.Pins.Changed) {
+		if f.Allowed(name) {
+			n++
+		}
+	}
+	return n
 }
 
 // visibleLockedTools are the unlock patterns of the server as the calling bot
@@ -454,6 +481,9 @@ type toolEntry struct {
 	Annotations     *mcp.ToolAnnotations `json:"annotations,omitempty"`
 	HasOutputSchema bool                 `json:"hasOutputSchema"`
 	Locked          bool                 `json:"locked,omitempty"`
+	// ChangePending is set if the server changed the tool after the operator
+	// approved it: what is shown is the approved definition, the new one waits.
+	ChangePending bool `json:"changePending,omitempty"`
 }
 
 func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -469,6 +499,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	if err != nil {
 		return h.fail(ctx, ToolListTools, a.Server, err)
 	}
+	info = h.withFreshPins(ctx, info, a.Server)
 	if info.Status != supervisor.StatusUp && info.ToolsKnown {
 		// Answered from the snapshot: start the server in the background so
 		// that the expected call does not wait for it.
@@ -483,9 +514,28 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
 			HasOutputSchema: t.OutputSchema != nil, Locked: lockInfo.Locked(t.Name),
+			ChangePending: changePending(info, t.Name),
 		})
 	}
 	return result(map[string]any{"server": a.Server, "tools": entries})
+}
+
+// withFreshPins returns info with the pinning state as it is after the tools
+// were read: a server whose tools were not known before has been woken for
+// them, and what pinning holds back is only known now.
+func (h *Hub) withFreshPins(ctx context.Context, info supervisor.Info, server string) supervisor.Info {
+	if info.Pins == nil {
+		return info
+	}
+	if fresh, err := h.serverInfo(ctx, server); err == nil {
+		info.Pins = fresh.Pins
+	}
+	return info
+}
+
+// changePending reports whether the server changed tool after its approval.
+func changePending(info supervisor.Info, tool string) bool {
+	return info.Pins != nil && slices.Contains(info.Pins.Changed, tool)
 }
 
 func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Info, *mcp.Tool, error) {
@@ -502,6 +552,7 @@ func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Inf
 		return info, nil, err
 	}
 	info.Tools = tools // the list just read: the lock decision looks at its annotations
+	info = h.withFreshPins(ctx, info, server)
 	for _, t := range tools {
 		if t.Name == tool {
 			return info, t, nil
@@ -561,7 +612,7 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	return result(map[string]any{
 		"server": a.Server, "name": t.Name, "title": t.Title, "description": t.Description,
 		"inputSchema": t.InputSchema, "outputSchema": t.OutputSchema, "annotations": t.Annotations,
-		"locked": info.Locked(t.Name),
+		"locked": info.Locked(t.Name), "changePending": changePending(info, t.Name),
 	})
 }
 
@@ -624,6 +675,19 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if !f.Allowed(a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
+	if info.Pins != nil && info.Pins.Unreadable {
+		return h.fail(ctx, ToolCallTool, a.Server, supervisor.ErrPinsUnreadable)
+	}
+	if info.Pins != nil && !info.ToolsKnown {
+		// With tool pinning a call must not pass on a list nobody has seen: the
+		// tool may be one the operator has not approved. Read the list (this
+		// wakes the server, like list_tools does) and decide on what it says.
+		tools, err := h.b.Tools(ctx, a.Server)
+		if err != nil {
+			return h.fail(ctx, ToolCallTool, a.Server, err)
+		}
+		info.Tools, info.ToolsKnown = tools, true
+	}
 	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
@@ -677,6 +741,18 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	var callArgs any
 	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
 		callArgs = a.Arguments
+	}
+	if info.Pins != nil {
+		// The decisions above were made on this definition of the tool. The
+		// server may be woken for the call and bring another one (it changed
+		// while it slept): the call is only sent if the session serves the
+		// same definition.
+		for _, t := range info.Tools {
+			if t.Name == a.Tool {
+				ctx = supervisor.WithServedTool(ctx, t)
+				break
+			}
+		}
 	}
 	res, err := h.b.Call(ctx, a.Server, a.Tool, callArgs)
 	if err != nil {

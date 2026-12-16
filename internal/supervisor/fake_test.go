@@ -22,6 +22,7 @@ type fakeConn struct {
 	closed    atomic.Bool
 	pingErr   atomic.Pointer[error]
 	call      func(ctx context.Context, name string) (*mcp.CallToolResult, error)
+	tools     []*mcp.Tool // nil: fakeTools
 }
 
 func newFakeConn() *fakeConn { return &fakeConn{done: make(chan struct{})} }
@@ -31,7 +32,12 @@ var fakeTools = []*mcp.Tool{
 	{Name: "read", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 }
 
-func (c *fakeConn) Tools(context.Context) ([]*mcp.Tool, error) { return fakeTools, nil }
+func (c *fakeConn) Tools(context.Context) ([]*mcp.Tool, error) {
+	if c.tools != nil {
+		return c.tools, nil
+	}
+	return fakeTools, nil
+}
 
 func (c *fakeConn) Call(ctx context.Context, name string, _ any, _ time.Duration) (*mcp.CallToolResult, error) {
 	if c.call != nil {
@@ -63,6 +69,7 @@ type fakeConnector struct {
 	count   atomic.Int32
 	conns   []*fakeConn
 	connect func(ctx context.Context, srv *config.Server) (*fakeConn, error)
+	tools   []*mcp.Tool // what new connections list; nil: fakeTools
 }
 
 func (f *fakeConnector) Connect(ctx context.Context, srv *config.Server, _ time.Duration) (Conn, error) {
@@ -81,6 +88,9 @@ func (f *fakeConnector) Connect(ctx context.Context, srv *config.Server, _ time.
 		return nil, err
 	}
 	f.mu.Lock()
+	if c.tools == nil {
+		c.tools = f.tools
+	}
 	f.conns = append(f.conns, c)
 	f.mu.Unlock()
 	return c, nil
@@ -90,6 +100,13 @@ func (f *fakeConnector) setConnect(h func(ctx context.Context, srv *config.Serve
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.connect = h
+}
+
+// setTools sets the tool list that later connections report.
+func (f *fakeConnector) setTools(tools ...*mcp.Tool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools = tools
 }
 
 func (f *fakeConnector) last(t *testing.T) *fakeConn {

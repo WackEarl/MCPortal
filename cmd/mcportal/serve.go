@@ -167,6 +167,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	// Closed last: the installs of packages end with the process.
 	pkgs := newPackageManager(ctx, log, settings)
 	defer pkgs.Close()
+	pw := newPinWatch(db, log, pe.d.Emit)
 	sv := supervisor.New(supervisor.Options{
 		Containers: containers,
 		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
@@ -174,6 +175,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			Sandbox: sandbox, Packages: pkgs,
 		})),
 		Store:       db,
+		Pins:        db,
+		OnTools:     pw.onTools,
 		Logger:      log,
 		DefaultIdle: time.Duration(settings.IdleMinutes) * time.Minute,
 		OnStatus:    pe.onStatus,
@@ -542,6 +545,9 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 			log.Info("docker sandbox server", "server", name, "network", s.Sandbox.Network, "memoryBytes", s.Sandbox.MemoryBytes)
 		case s.Unlock != nil:
 			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "lockUnlessReadOnly", s.Unlock.LockUnlessReadOnly, "maxMinutes", s.Unlock.MaxMinutes)
+		}
+		if s.Error == "" && s.PinTools {
+			log.Info("tool pinning on: only approved tools are served; approve them with \"mcportal pin\"", "server", name)
 		}
 		if s.Error == "" && len(s.RateLimits) > 0 {
 			log.Info("call limits", "server", name, "tools", slices.Sorted(maps.Keys(s.RateLimits)))

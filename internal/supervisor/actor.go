@@ -291,6 +291,7 @@ func (a *actor) startConnect(ctx context.Context) {
 	sctx, cancel := context.WithCancel(ctx)
 	a.connectCancel = cancel
 	connector, st, clk := a.opts().Connector, a.sv.opts.Store, a.opts().Clock
+	onTools := a.opts().OnTools
 	woken, stopped := a.woken(), a.stopped
 	a.bg.Go(func() {
 		r := connectResult{gen: gen, cancel: cancel}
@@ -310,6 +311,9 @@ func (a *actor) startConnect(ctx context.Context) {
 			} else {
 				r.conn = conn
 				saveSnapshot(sctx, st, cfg, r.tools, clk.Now())
+				if onTools != nil {
+					onTools(sctx, cfg, r.tools)
+				}
 			}
 		}
 		r.err = err

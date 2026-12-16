@@ -163,6 +163,9 @@ type Server struct {
 	// RateLimits are the call limits by exact tool name ("rateLimit"); nil
 	// without.
 	RateLimits map[string]Rate
+	// PinTools turns tool pinning on ("pinTools"): only tool definitions that
+	// the operator approved reach a bot, see internal/toolpin.
+	PinTools bool
 
 	// Error is set when the server cannot be served (status config_error).
 	// It never contains resolved values.
@@ -214,7 +217,7 @@ func (c *Config) Names() []string {
 var knownFields = map[string]bool{
 	"command": true, "args": true, "env": true, "type": true, "url": true,
 	"headers": true, "allowTools": true, "denyTools": true, "unlock": true,
-	"idleMinutes": true, "description": true, "wake": true, "rateLimit": true,
+	"idleMinutes": true, "description": true, "wake": true, "rateLimit": true, "pinTools": true,
 	"image": true, "network": true, "memory": true,
 	"user": true, "cpus": true,
 	"package": true, "bin": true, "python": true,
@@ -353,6 +356,10 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 			// Fail closed: a typo must never leave a tool without its limit.
 			return fail("field %q is not supported; the call limits are in \"rateLimit\"", k)
 		}
+		if pinToolsKey(k) {
+			// Fail closed: a typo must never leave a server's tools unpinned.
+			return fail("field %q is not supported; tool pinning is \"pinTools\"", k)
+		}
 		warnings = append(warnings, fmt.Sprintf("server %q: field %q is not supported and ignored", name, k))
 	}
 	var err error
@@ -409,6 +416,11 @@ func parseServer(name string, fields map[string]json.RawMessage, lookup LookupFu
 	if v, ok := fields["rateLimit"]; ok {
 		if s.RateLimits, err = parseRateLimit(v); err != nil {
 			return fail("rateLimit: %v", err)
+		}
+	}
+	if v, ok := fields["pinTools"]; ok {
+		if s.PinTools, err = parsePinTools(v); err != nil {
+			return fail("pinTools: %v", err)
 		}
 	}
 	if v, ok := fields["wake"]; ok {

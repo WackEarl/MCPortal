@@ -55,6 +55,15 @@ var (
 	// ErrCallInterrupted: the connection failed after the call was sent and
 	// the tool is not read-only, so it was not retried.
 	ErrCallInterrupted = errors.New("connection failed during the call")
+
+	// ErrToolsChanged: the server was woken or reconnected for the call and
+	// its tool list is not the one the caller decided on (tool pinning): the
+	// tool is no longer served, or its served definition differs. Nothing was
+	// sent; the call may be repeated and is then decided on the new list.
+	ErrToolsChanged = errors.New("the tool list changed while the server started")
+	// ErrPinsUnreadable: the approved tool definitions of a server with
+	// tool pinning cannot be read, so none of its tools is served.
+	ErrPinsUnreadable = errors.New("the approved tools cannot be read")
 )
 
 // Conn is an upstream session. Close must be idempotent; Done is closed
@@ -123,6 +132,14 @@ type Options struct {
 	Logger    *slog.Logger
 	// Containers is nil when no Docker socket proxy is configured.
 	Containers Containers
+	// Pins holds the approved tool definitions of the servers with "pinTools".
+	// Without it such a server serves no tool.
+	Pins PinStore
+	// OnTools is called with the tool list of a server after every successful
+	// tools/list, from a goroutine of the connect: it must not call back into
+	// the supervisor. The list is what the server sent, before tool pinning.
+	// ctx belongs to the session; it ends if the session does.
+	OnTools func(ctx context.Context, cfg *config.Server, tools []*mcp.Tool)
 
 	DefaultIdle      time.Duration // 60 min
 	WakeTimeout      time.Duration // 120 s, stdio start budget
@@ -184,6 +201,9 @@ type Supervisor struct {
 
 	mu      sync.RWMutex
 	servers map[string]*server
+	// readPins reads the approved tool definitions of a server (see pinReader);
+	// nil until Run has started.
+	readPins func(server string) (map[string]store.ToolPin, error)
 
 	reloads chan reloadRequest
 	ready   chan struct{} // closed once Run has created the actors
@@ -214,6 +234,9 @@ type reloadRequest struct {
 // returns once every actor has ended. ctx is the supervisor context: every
 // server runtime context derives from it.
 func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
+	sv.mu.Lock()
+	sv.readPins = sv.pinReader(ctx)
+	sv.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, name := range cfg.Names() {
 		sv.add(ctx, &wg, cfg.Servers[name])
@@ -399,6 +422,9 @@ type Info struct {
 	// since the previous status request, in percent of one core; nil when
 	// there is no previous request to compare with (or as for MemoryBytes).
 	CPUPercent *float64
+	// Pins is set for a server with "pinTools": what pinning holds back.
+	// Tools is then the list that is served, not the one the server sent.
+	Pins *PinState
 	// Since is when the current session came up; zero if none is up.
 	Since time.Time
 	// LastError is why the last start failed or the connection was lost;
@@ -416,7 +442,7 @@ func (sv *Supervisor) List() []Info {
 	sv.mu.RUnlock()
 	out := make([]Info, 0, len(servers))
 	for _, s := range servers {
-		out = append(out, s.info())
+		out = append(out, sv.withPins(s.info()))
 	}
 	sv.addMemory(out)
 	slices.SortFunc(out, func(a, b Info) int {
@@ -452,7 +478,7 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return s.info(), nil
+	return sv.withPins(s.info()), nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -463,7 +489,10 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	if err != nil {
 		return nil, err
 	}
-	if info := s.info(); info.ToolsKnown {
+	if info := sv.withPins(s.info()); info.ToolsKnown {
+		if info.Pins != nil && info.Pins.Unreadable {
+			return nil, ErrPinsUnreadable
+		}
 		return info.Tools, nil
 	}
 	r, err := s.acquire(ctx)
@@ -471,6 +500,13 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 		return nil, err
 	}
 	s.release(r.lease, false)
+	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+		tools, state := sv.pinView(cfg, r.tools)
+		if state.Unreadable {
+			return nil, ErrPinsUnreadable
+		}
+		return tools, nil
+	}
 	return r.tools, nil
 }
 
@@ -538,13 +574,26 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if err != nil {
 			return nil, err
 		}
+		if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+			// The caller decided on a list that may be older than this session
+			// (the server was asleep, or reconnected): do not send the call to
+			// a tool that is no longer served as it was decided on.
+			if err := sv.checkServed(ctx, cfg, r.tools, tool); err != nil {
+				s.release(r.lease, false)
+				if attempt > 0 {
+					// The first attempt was sent and failed: it may have run.
+					return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
+				}
+				return nil, err
+			}
+		}
 		res, err := r.conn.Call(ctx, tool, args, sv.opts.CallTimeout)
 		failed := errors.Is(err, upstream.ErrTransport)
 		s.release(r.lease, failed)
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && readOnly(r.tools, tool) && !NoRetry(ctx) {
+		if attempt == 0 && !NoRetry(ctx) && readOnly(sv.servedTools(s, r.tools), tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
@@ -563,6 +612,17 @@ func WithoutRetry(ctx context.Context) context.Context {
 func NoRetry(ctx context.Context) bool {
 	v, _ := ctx.Value(noRetryKey{}).(bool)
 	return v
+}
+
+// servedTools is the tool list of a session as it is served: for a server with
+// tool pinning only the approved definitions count, so that a server cannot make
+// a tool retryable by changing its annotation.
+func (sv *Supervisor) servedTools(s *server, tools []*mcp.Tool) []*mcp.Tool {
+	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
+		served, _ := sv.pinView(cfg, tools)
+		return served
+	}
+	return tools
 }
 
 func readOnly(tools []*mcp.Tool, name string) bool {

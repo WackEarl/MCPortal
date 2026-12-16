@@ -125,6 +125,26 @@ flags (grant, revoke):
   --bot BOT       bot name
   --server SERVER server name
 `,
+	"pin": pinUsage + `
+Tool pinning ("pinTools": true on a server): only tool definitions that the
+operator approved reach a bot. "list" shows what each pinned server lists
+against the approvals (approved, changed, new, gone), "show" prints a tool
+with what changed since its approval, "approve" confirms the definition the
+server lists now, and "revoke" takes an approval back. A running MCPortal
+reads the approvals on every request. The tools come from the list that
+MCPortal stored at the last start of the server.
+
+States: approved (listed as approved), changed (listed differently; the
+approved definition is still served), new (not approved, not served), gone
+(approved, no longer listed).
+
+flags:
+  --server SERVER server name
+  --tool TOOL     tool name
+  --hash HASH     approve only if the server still lists the definition with
+                  this hash (the whole hash, as "pin show" prints it)
+  --all           approve every tool that waits for an approval
+`,
 	"token": tokenUsage,
 	"audit": `usage: mcportal audit [--limit N] [--bot BOT]
 
