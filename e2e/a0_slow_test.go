@@ -5,11 +5,14 @@ import (
 	"time"
 )
 
-// The scenarios that wait: an unlock request is valid for ten minutes and the
-// cooldown after a denial lasts two. Each starts early (it creates its request
-// here, in the first test of the package), then calls t.Parallel(), so that the
-// other scenarios run while it waits; the rest of the test is checked when
-// the clock has run out. Each also looks half-way: a time that is too short
+// The scenarios that wait: an unlock request is valid for ten minutes, the
+// cooldown after a denial lasts two and a time window one. They all call
+// t.Parallel(), so that the other scenarios run while they wait; the rest of the
+// test is checked when the clock has run out. A parallel test goes on only when
+// the sequential tests are through, so what must start its clock late (the
+// cooldown, the window) calls t.Parallel() first, and the one that is worth
+// starting early (the expiry of a request, ten minutes) creates its request
+// first. Each also looks half-way: a time that is too short
 // (an expiry or a cooldown that ends early) shows there, not only at the end.
 // E2E_FAST=1 skips them.
 
@@ -73,10 +76,15 @@ func TestA0ExpiredRequestGrantsNothing(t *testing.T) {
 
 // Scenario 3: after the two minutes of the cooldown the bot is told about the
 // denial once, and the call after that asks anew.
+//
+// Like TestA0WindowEnds it calls t.Parallel() first: the cooldown must not start
+// before the sequential tests are through, or half of it could be over when the
+// test goes on, and the half-way look would no longer be half-way.
 func TestA0CooldownEnds(t *testing.T) {
 	if stack.fast {
 		t.Skip("E2E_FAST=1")
 	}
+	t.Parallel()
 	b := newBot(t, 12)
 	ap := loginApprover(t)
 
@@ -89,7 +97,6 @@ func TestA0CooldownEnds(t *testing.T) {
 	if r.Code() != "deny_cooldown" {
 		t.Fatalf("in the cooldown: %q: %s", r.Code(), clip(r.Text, 300))
 	}
-	t.Parallel()
 	// Half-way the cooldown still holds: it must not end early.
 	time.Sleep(time.Until(denied.Add(denialCooldown / 2)))
 	if mid := b.echo("s03 cooldown"); mid.Code() != "deny_cooldown" {
@@ -112,10 +119,15 @@ func TestA0CooldownEnds(t *testing.T) {
 // lasts (checked half-way) and is locked again when the minute is over. The
 // window starts with the grant, which is no later than the first call that
 // went through, so the end is checked a margin after that call plus a minute.
+//
+// Unlike the two above, this test calls t.Parallel() first: the window must not
+// start before the sequential tests are through, or it would be over when the
+// test goes on.
 func TestA0WindowEnds(t *testing.T) {
 	if stack.fast {
 		t.Skip("E2E_FAST=1")
 	}
+	t.Parallel()
 	b := newBot(t, 21)
 	ap := loginApprover(t)
 
@@ -127,7 +139,6 @@ func TestA0WindowEnds(t *testing.T) {
 	ap.mustApprove(u.ApprovalURL)
 	b.waitEcho("window opens")
 	granted := time.Now() // the grant is not later than this
-	t.Parallel()
 
 	time.Sleep(time.Until(granted.Add(clockMargin)))
 	if r := b.echo("window half-way"); !r.isOK("window half-way") {
