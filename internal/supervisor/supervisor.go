@@ -20,6 +20,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/procmem"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/toolhint"
 	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
@@ -322,6 +323,13 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 			s := sv.servers[ch.Name]
 			sv.mu.RUnlock()
 			if s != nil {
+				// The new config is visible to readers (Info) before apply
+				// returns, so that a reload that tightens the filter, the
+				// unlock rules, pinning or a limit holds for the very next
+				// call. send only waits until the actor has taken the command,
+				// not until it has handled it. The actor keeps its own copy
+				// and switches to it when it handles the command.
+				s.setConfig(cfg.Servers[ch.Name])
 				if err := s.send(ctx, reloadCmd{cfg: cfg.Servers[ch.Name], restart: ch.Kind == config.Restart}); err != nil {
 					log.Warn("config change not applied", "server", ch.Name, "error", err.Error())
 				}
@@ -365,35 +373,6 @@ func (sv *Supervisor) lookup(name string) (*server, error) {
 	return s, nil
 }
 
-// ReadOnlyHint reports whether the server describes t as read-only. It is the
-// server's own claim, not a fact: a tool without annotations is not read-only,
-// and neither is one that also says destructiveHint: true (the two hints
-// contradict each other, so the claim is not believed).
-func ReadOnlyHint(t *mcp.Tool) bool {
-	if t == nil || t.Annotations == nil || !t.Annotations.ReadOnlyHint {
-		return false
-	}
-	d := t.Annotations.DestructiveHint
-	return d == nil || !*d
-}
-
-// ReadOnlyTool reports whether the tool list describes the tool called name as
-// read-only. A name that is not in the list is not read-only. If the list has
-// the name more than once (a misbehaving server), every entry must claim it.
-func ReadOnlyTool(tools []*mcp.Tool, name string) bool {
-	found := false
-	for _, t := range tools {
-		if t.Name != name {
-			continue
-		}
-		if !ReadOnlyHint(t) {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
 // Locked reports whether tool of this server is locked: by the patterns of its
 // unlock settings and, with lockUnlessReadOnly, by its annotations in the tool
 // list. Fails closed: with the option on, a tool that is not in the list (the
@@ -402,7 +381,7 @@ func (i Info) Locked(tool string) bool {
 	if i.Config.Unlock == nil {
 		return false
 	}
-	return i.Config.Locked(tool, i.Config.Unlock.LockUnlessReadOnly && ReadOnlyTool(i.Tools, tool))
+	return i.Config.Locked(tool, i.Config.Unlock.LockUnlessReadOnly && toolhint.ReadOnlyTool(i.Tools, tool))
 }
 
 // Lockable reports whether a call of tool can be locked: Locked, or an unlock
@@ -611,7 +590,7 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && !NoRetry(ctx) && readOnly(sv.servedTools(s, r.tools), tool) {
+		if attempt == 0 && !NoRetry(ctx) && toolhint.ReadOnlyTool(sv.servedTools(s, r.tools), tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
@@ -641,15 +620,6 @@ func (sv *Supervisor) servedTools(s *server, tools []*mcp.Tool) []*mcp.Tool {
 		return served
 	}
 	return tools
-}
-
-func readOnly(tools []*mcp.Tool, name string) bool {
-	for _, t := range tools {
-		if t.Name == name {
-			return t.Annotations != nil && t.Annotations.ReadOnlyHint
-		}
-	}
-	return false
 }
 
 // addMemory fills MemoryBytes and CPUPercent of the running stdio servers

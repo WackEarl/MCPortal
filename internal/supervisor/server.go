@@ -12,7 +12,7 @@ import (
 )
 
 // server is the shared handle of one actor. The fields under mu are a view
-// for readers; only the actor writes them.
+// for readers; only the actor writes them, except cfg (see setConfig).
 type server struct {
 	name   string
 	cmds   chan any      // commands to the actor (unbuffered)
@@ -76,6 +76,9 @@ func (s *server) setTools(tools []*mcp.Tool, known bool) {
 	s.tools, s.toolsKnown = tools, known
 }
 
+// setConfig publishes the config that Info returns. Only Supervisor.apply
+// calls it, before it sends the reloadCmd, never the actor: the actor would
+// publish it too late (see apply).
 func (s *server) setConfig(cfg *config.Server) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

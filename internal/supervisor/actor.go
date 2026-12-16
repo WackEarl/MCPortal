@@ -607,7 +607,6 @@ func (a *actor) cancelConnect(waiterErr error) {
 
 func (a *actor) reload(ctx context.Context, cfg *config.Server, restart bool) {
 	a.cfg = cfg
-	a.s.setConfig(cfg)
 	if !restart {
 		return
 	}

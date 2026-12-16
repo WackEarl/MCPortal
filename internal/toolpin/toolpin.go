@@ -18,6 +18,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/pinhash"
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/toolhint"
 )
 
 // core is what a pin covers: everything a bot or the gate reads from a tool
@@ -247,20 +248,10 @@ func stillApproved(pinned, live *mcp.Tool) *mcp.Tool {
 	t := *pinned
 	if t.Annotations != nil {
 		a := *t.Annotations
-		if !readOnlyClaim(live) {
+		if !toolhint.ReadOnly(live) {
 			a.ReadOnlyHint = false
 		}
 		t.Annotations = &a
 	}
 	return &t
-}
-
-// readOnlyClaim reports whether t claims readOnlyHint: true without the
-// contradicting destructiveHint: true (the same rule the unlock gate uses).
-func readOnlyClaim(t *mcp.Tool) bool {
-	if t == nil || t.Annotations == nil || !t.Annotations.ReadOnlyHint {
-		return false
-	}
-	d := t.Annotations.DestructiveHint
-	return d == nil || !*d
 }
