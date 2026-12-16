@@ -332,22 +332,35 @@ func (h *Hub) toolFilter(ctx context.Context, cfg *config.Server, server string)
 // reported exactly like one that does not exist, so that the list cannot be
 // used to find out which servers exist.
 func (h *Hub) serverInfo(ctx context.Context, name string) (supervisor.Info, error) {
-	if !h.allowed(ctx, name) {
-		bot, _ := auth.Bot(ctx)
-		h.log.Info("server is not on the bot's list", "bot", bot, "server", name)
-		return supervisor.Info{}, supervisor.ErrUnknownServer
+	info, _, listed, err := h.resolveServer(ctx, name)
+	if !listed {
+		return supervisor.Info{}, err
 	}
+	return info, err
+}
+
+// resolveServer is serverInfo with what the call event needs to label the
+// call: found says that the server exists, listed that the bot may use it. A
+// server that exists but is not on the list answers like one that does not
+// exist (the error), and found tells only the operator's metrics apart.
+func (h *Hub) resolveServer(ctx context.Context, name string) (info supervisor.Info, found, listed bool, err error) {
 	// A lookup, not a status request: wake_server and sleep_server read the
 	// status again for their answer, and a sample here would make that
 	// second reading less than half a second later, without cpuPercent.
-	info, err := h.b.Lookup(name)
-	if err != nil {
-		return info, err
+	info, err = h.b.Lookup(name)
+	found = err == nil
+	listed = h.allowed(ctx, name)
+	switch {
+	case !listed:
+		bot, _ := auth.Bot(ctx)
+		h.log.Info("server is not on the bot's list", "bot", bot, "server", name)
+		return info, found, false, supervisor.ErrUnknownServer
+	case err != nil:
+		return info, false, true, err
+	case info.Config.Error != "":
+		return info, true, true, supervisor.ErrConfig
 	}
-	if info.Config.Error != "" {
-		return info, supervisor.ErrConfig
-	}
-	return info, nil
+	return info, true, true, nil
 }
 
 // unlockedTool is a tool with an active time window of the calling bot.
@@ -683,181 +696,6 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 		out["lockedWhen"] = w
 	}
 	return result(out)
-}
-
-// callTool follows the gate order: filter (unknown?) → schema check → secret
-// scan of the arguments → call limit → unlock gate (the tool's lock and the unlock
-// rules for its arguments) → wake → call → scan of the result. Authentication happens before the request reaches the hub.
-func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if h.opts.OnCall == nil {
-		return h.forwardCall(ctx, req)
-	}
-	start := time.Now()
-	res, err := h.forwardCall(ctx, req)
-	h.opts.OnCall(h.callEvent(ctx, req, res, err, time.Since(start)))
-	return res, err
-}
-
-// callEvent labels a finished call_tool. Server and tool are only taken over
-// if they exist: what a bot sends must never become a label value.
-func (h *Hub) callEvent(ctx context.Context, req *mcp.CallToolRequest, res *mcp.CallToolResult, err error, d time.Duration) CallEvent {
-	ev := CallEvent{Server: LabelUnknown, Tool: LabelUnknown, Outcome: OutcomeOK, Duration: d}
-	a, te := parseArgs(req, true, true)
-	switch {
-	case err != nil:
-		ev.Outcome = string(CodeUpstreamError)
-	case res != nil && res.IsError:
-		if p, ok := res.StructuredContent.(errorPayload); ok {
-			ev.Outcome = string(p.Code)
-		} else {
-			ev.Outcome = OutcomeToolError
-		}
-	}
-	if te != nil {
-		return ev
-	}
-	info, infoErr := h.b.Lookup(a.Server)
-	if infoErr != nil {
-		return ev
-	}
-	ev.Server = info.Name
-	if !h.allowed(ctx, a.Server) {
-		ev.Outcome = OutcomeDenied
-		return ev
-	}
-	if hasTool(info.Tools, a.Tool) && h.toolFilter(ctx, info.Config, a.Server).Allowed(a.Tool) {
-		ev.Tool = a.Tool
-	}
-	return ev
-}
-
-func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	a, te := parseArgs(req, true, true)
-	if te != nil {
-		return errorResult(te), nil
-	}
-	info, err := h.serverInfo(ctx, a.Server)
-	if err != nil {
-		return h.fail(ctx, ToolCallTool, a.Server, err)
-	}
-	// Filter before any wake: filtered tools do not exist for bots.
-	f := h.toolFilter(ctx, info.Config, a.Server)
-	if !f.Allowed(a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
-	}
-	if info.Pins != nil && info.Pins.Unreadable {
-		return h.fail(ctx, ToolCallTool, a.Server, supervisor.ErrPinsUnreadable)
-	}
-	if info.Pins != nil && !info.ToolsKnown {
-		// With tool pinning a call must not pass on a list nobody has seen: the
-		// tool may be one the operator has not approved. Read the list (this
-		// wakes the server, like list_tools does) and decide on what it says.
-		tools, err := h.b.Tools(ctx, a.Server)
-		if err != nil {
-			return h.fail(ctx, ToolCallTool, a.Server, err)
-		}
-		info.Tools, info.ToolsKnown = tools, true
-	}
-	if info.ToolsKnown && !hasTool(info.Tools, a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
-	}
-	// What the operator sees, what is hashed and what the server receives
-	// are the same bytes: the canonical form. Arguments that parsers read
-	// differently (repeated keys, invalid UTF-8) are refused.
-	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
-		canon, err := unlock.Canonical(a.Arguments)
-		if err != nil {
-			return errorResult(errorf(CodeInvalidArguments, "the arguments of the call are refused: %s", argsProblem(err))), nil
-		}
-		a.Arguments = canon
-	}
-	// The arguments must fit the tool's input schema. This runs after the
-	// filter (the tool exists for this bot, so the answer reveals nothing
-	// hidden) and before the unlock gate, so a call that cannot work never
-	// uses up a single-call approval. A tool whose schema cannot be used is
-	// let through.
-	if info.ToolsKnown {
-		for _, t := range info.Tools {
-			if t.Name == a.Tool {
-				if te := h.validateArguments(a.Server, t, a.Arguments); te != nil {
-					return errorResult(te), nil
-				}
-				break
-			}
-		}
-	}
-	// A secret in the arguments: after the schema check (the arguments are
-	// well-formed and the tool exists for the bot), before the call limit and
-	// the unlock gate, so that a call that is refused for it uses neither a call
-	// of the limit nor an approval, and never lands in an unlock request. A
-	// server that only warns reports it once the call is sent.
-	argMode, resMode := info.Config.ScanModes()
-	var reportWarned func()
-	if argMode != config.ScanOff {
-		var te *toolError
-		if reportWarned, te = h.scanArguments(ctx, info, a, argMode); te != nil {
-			return errorResult(te), nil
-		}
-	}
-	// The call limit comes after the filter and the schema check (a call that
-	// cannot work or a tool the bot may not see uses no call) and before the
-	// unlock gate (a call that is over the limit uses up no approval). The call
-	// is counted from here on; it is given back if the gate refuses it, because
-	// then it does not run.
-	release, te := h.takeCall(ctx, info.Config, a.Server, a.Tool)
-	if te != nil {
-		return errorResult(te), nil
-	}
-	// Gate before every forward to a locked tool (fail closed: with
-	// lockUnlessReadOnly a tool whose annotations are not known is locked).
-	// The gate also holds a call that an unlock rule of the server locks for its
-	// arguments. They are the canonical ones, the bytes that the server receives.
-	// A rule that cannot decide locks.
-	if locked, rule := info.LockedFor(a.Tool, a.Arguments); locked {
-		via, te := h.gate(ctx, a)
-		if te != nil {
-			release()
-			if rule != 0 {
-				h.log.Info("call locked by an unlock rule", "server", a.Server, "tool", a.Tool, "rule", rule)
-				if te.code == CodeLocked {
-					te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
-				}
-			}
-			return errorResult(te), nil
-		}
-		if via == unlock.ViaSingleCall {
-			// The operator approved this one call: it is never sent twice.
-			ctx = supervisor.WithoutRetry(ctx)
-		}
-	}
-	var callArgs any
-	if len(a.Arguments) > 0 && string(a.Arguments) != "null" {
-		callArgs = a.Arguments
-	}
-	if info.Pins != nil {
-		// The decisions above were made on this definition of the tool. The
-		// server may be woken for the call and bring another one (it changed
-		// while it slept): the call is only sent if the session serves the
-		// same definition.
-		for _, t := range info.Tools {
-			if t.Name == a.Tool {
-				ctx = supervisor.WithServedTool(ctx, t)
-				break
-			}
-		}
-	}
-	if reportWarned != nil {
-		reportWarned()
-	}
-	res, err := h.b.Call(ctx, a.Server, a.Tool, callArgs)
-	if err != nil {
-		res, _ = h.fail(ctx, ToolCallTool, a.Server, err)
-	}
-	if resMode != config.ScanOff {
-		// The mapped error too: it carries part of what the server said.
-		res = h.guardResult(ctx, info, a, res, resMode)
-	}
-	return res, nil
 }
 
 // takeCall counts a call of the calling bot against the call limit of tool, if
