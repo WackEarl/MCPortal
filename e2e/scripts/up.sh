@@ -4,7 +4,7 @@
 # approk generates the signing secret of its callbacks only when the callback
 # URL is set, and MCPortal reads that secret at its start.
 #
-# Needs MCPORTAL_IMAGE and APPROK_IMAGE (pin both by digest). E2E_SECRETS names
+# Needs Go (the dummy server is built here), MCPORTAL_IMAGE and APPROK_IMAGE (pin both by digest). E2E_SECRETS names
 # the secrets directory (default: e2e/secrets, created here).
 set -euo pipefail
 
@@ -28,6 +28,8 @@ wait_for() { # wait_for NAME URL
 	docker compose logs --no-color --tail 80 >&2 || true
 	return 1
 }
+
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/dummymcp ./cmd/dummymcp
 
 docker compose up -d --build dummy approk
 wait_for approk http://127.0.0.1:8081/readyz
