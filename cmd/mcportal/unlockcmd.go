@@ -53,8 +53,9 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 		toolLocked = func(server, tool string) bool {
 			s, ok := cfg.Servers[server]
 			// The CLI does not know the tool list: with lockUnlessReadOnly every
-			// tool may be locked.
-			return ok && s.Error == "" && s.Locked(tool, false)
+			// tool may be locked. A tool that an unlock rule is about is locked for
+			// some calls.
+			return ok && s.Error == "" && (s.Locked(tool, false) || s.HasRules(tool))
 		}
 	}
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())

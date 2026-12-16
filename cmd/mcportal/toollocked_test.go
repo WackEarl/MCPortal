@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,5 +67,25 @@ func TestToolLockedOfFollowsTheGate(t *testing.T) {
 	}
 	if _, err := src.Info("nope"); !errors.Is(err, supervisor.ErrUnknownServer) {
 		t.Fatalf("fake error = %v", err)
+	}
+}
+
+// A tool that an unlock rule locks for some arguments can be unlocked (a time
+// window, an unlock in advance): toolLockedOf says yes for it, and no for the
+// others.
+func TestToolLockedOfCountsRules(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{"mcpServers": {"files": {"command": "x", "unlock": {"rules": [
+		{"tools": ["write_file"], "when": [{"arg": "/path", "notUnder": "/files"}]}]}}}}`), os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Servers["files"]
+	if s.Error != "" {
+		t.Fatal(s.Error)
+	}
+	src := fakeInfos{"files": {Name: "files", Config: s, Tools: []*mcp.Tool{{Name: "write_file"}, {Name: "read_file"}}, ToolsKnown: true}}
+	locked := toolLockedOf(src)
+	if !locked("files", "write_file") || locked("files", "read_file") {
+		t.Errorf("toolLockedOf: write_file %v, read_file %v, want true and false", locked("files", "write_file"), locked("files", "read_file"))
 	}
 }
