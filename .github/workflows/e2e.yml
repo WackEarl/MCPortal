@@ -16,7 +16,6 @@ on:
     - cron: "17 3 * * *"
   push:
     tags: ["v*-rc*"]
-    branches: [feat/e2e] # TEMP: first runs of the branch, removed before the merge
   workflow_dispatch:
     inputs:
       mcportal_version:
