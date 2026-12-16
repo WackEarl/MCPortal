@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc1] - 2026-12-16
+
+First release candidate of 1.1.0, the feature release after 1.0.3: rules on the arguments of a call (`unlock.rules`), secret detection (`secretScan`), tool pinning (`pinTools`), a call limit per tool (`rateLimit`), a per-bot tool filter, `unlock.lockUnlessReadOnly`, a reason for an unlock request, a check of the arguments against the tool schema, name suggestions for unknown tools, headers for event receivers, a better approk status light, and a default `mcp.json`.
+
+> **Upgrading from 1.0.3:** take a backup of the data directory first. The database is migrated at the start (migrations 7 and 8, new column `reason` and table `tool_pins`) and an older version cannot read it afterwards. Read the two upgrade notes under "Changed" first: a misspelt `unlock`, `allowTools`, `denyTools` or `bots` field and a key listed twice now stop a server (or the whole config for `bots`) instead of only warning, and arguments that do not fit a tool's schema are now refused by MCPortal. Run `mcportal validate` against your `mcp.json` before the upgrade. This is a release candidate: test it, do not promote it to production.
+
 ### Added
 
 - `unlock.rules`: rules on the arguments of a call. A rule `{"tools": ["write_file"], "when": [{"arg": "/path", "notUnder": "/files"}]}` locks the tool only for the calls whose arguments match, so harmless calls run without an approval and risky ones ask like any locked call (the approval is bound to exactly that call). A condition is a JSON pointer into the canonical arguments (`/path`, `/files/*/path`) and one comparison: `in`/`notIn`, `glob`/`notGlob` (only `*`), `under`/`notUnder` (paths are made canonical first: `.`, `..` and repeated slashes are resolved; relative paths, URLs, backslashes, control characters and `%`-escapes are not read), `exists`; `ifMissing: "pass"` lets an absent optional argument not count. Everything that cannot be decided locks the call (missing or odd arguments, a key that differs from the named one only in case, strings over 4096 bytes, paths that cannot be read with certainty, a decision that costs more than a fixed budget), and a mistake in the configuration puts the server out of service. Rules add to `tools` and `lockUnlessReadOnly` and never open a call that these lock. The rules decide after the schema check, the secret scan and the call limit and before the wake; a call that is refused uses no call of the limit. `request_unlock` takes a tool that a rule is about; `list_tools` and `get_tool_schema` say `lockedWhen` for it, `list_servers` lists `argumentLockedTools`. Limits are documented: symbolic links, case-insensitive file systems and Unicode normalisation are not seen, so write allow lists. See SPEC 12.12.
@@ -267,6 +273,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.1.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.1.0-rc1
 [1.0.3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.3
 [1.0.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.2
 [1.0.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.0.1
