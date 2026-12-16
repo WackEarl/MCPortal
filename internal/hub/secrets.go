@@ -124,7 +124,7 @@ func (h *Hub) guardResult(ctx context.Context, info supervisor.Info, a args, res
 	}
 	return errorResult(errorf(CodeSecretDetected,
 		"the result of tool %q of server %q contains what looks like a secret (%s) and is withheld; the tool has already run. Tell the operator",
-		a.Tool, a.Server, strings.Join(r.KindList(), ", ")))
+		shorten(a.Tool, maxTypedLen), a.Server, strings.Join(r.KindList(), ", ")))
 }
 
 // describeFindings names up to limit findings as "kind at position" for a

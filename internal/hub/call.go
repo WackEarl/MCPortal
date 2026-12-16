@@ -132,6 +132,17 @@ func (h *Hub) stageFilter(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 // seen, because the tool may be one the operator has not approved.
 func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	info := &c.info
+	if !info.ToolsKnown && len(c.a.Tool) > maxTypedLen {
+		// Nothing says whether the tool exists, but no tool has a name of
+		// this length (validToolName, request_unlock refuses it too). A name
+		// of up to 1 MB must not reach a limit counter, a secret finding, the
+		// gate or an unlock request (which stores it); the answer is the one
+		// for an unknown tool. This comes before the list of a pinned server
+		// is read, so it wakes nothing. Shorter names with other characters
+		// go on as before: the messages quote them cut and escaped (%q), and
+		// at most 128 bytes are stored.
+		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
+	}
 	if info.Pins != nil && info.Pins.Unreadable {
 		return h.failResult(ctx, ToolCallTool, c.a.Server, supervisor.ErrPinsUnreadable)
 	}
@@ -145,14 +156,6 @@ func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult
 		info.Tools, info.ToolsKnown = tools, true
 	}
 	if info.ToolsKnown && !hasTool(info.Tools, c.a.Tool) {
-		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
-	}
-	if !info.ToolsKnown && !validToolName(c.a.Tool) {
-		// Nothing says whether the tool exists, but no tool name that the
-		// operator can unlock looks like this (request_unlock refuses it
-		// too). Such a name reaches no limit counter, no secret finding, no
-		// gate and no unlock request; the answer is the one for an unknown
-		// tool, and it wakes nothing.
 		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
 	}
 	return nil

@@ -948,7 +948,7 @@ func (h *Hub) newUnlockInfo(ctx context.Context, r store.UnlockRequest, approval
 
 // validToolName accepts what approk's unlock action accepts for "tool".
 func validToolName(s string) bool {
-	if len(s) > 128 {
+	if len(s) > maxTypedLen {
 		return false
 	}
 	for _, r := range s {
