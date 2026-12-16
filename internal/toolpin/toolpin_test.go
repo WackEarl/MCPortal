@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/toolhint"
 )
 
 func tool(name, desc string) *mcp.Tool {
@@ -278,22 +279,39 @@ func TestChangedToolIsReadOnlyOnlyIfBothClaimIt(t *testing.T) {
 	tests := []struct {
 		name     string
 		approved *mcp.Tool
-		live     *mcp.Tool
+		live     []*mcp.Tool
 		want     bool
 	}{
-		{"approved read-only, still claims it", ro("a"), ro("b"), true},
-		{"approved read-only, the server dropped the claim", ro("a"), writing("b"), false},
-		{"approved read-only, the server contradicts itself", ro("a"), contradicting, false},
-		{"approved as writing, the server now claims read-only", writing("a"), ro("b"), false},
+		{"approved read-only, still claims it", ro("a"), []*mcp.Tool{ro("b")}, true},
+		{"approved read-only, the server dropped the claim", ro("a"), []*mcp.Tool{writing("b")}, false},
+		{"approved read-only, the server contradicts itself", ro("a"), []*mcp.Tool{contradicting}, false},
+		{"approved as writing, the server now claims read-only", writing("a"), []*mcp.Tool{ro("b")}, false},
+		// A name that the server lists twice: every entry has to claim it, not
+		// only the one that is shown (the first that differs from the approval).
+		{"listed twice, both claim read-only", ro("a"), []*mcp.Tool{ro("b"), ro("c")}, true},
+		{"listed twice, the first differing entry claims it, the second does not", ro("a"), []*mcp.Tool{ro("b"), writing("c")}, false},
+		{"listed twice, the first differing entry does not claim it, the second does", ro("a"), []*mcp.Tool{writing("c"), ro("b")}, false},
+		{"listed twice, the second contradicts itself", ro("a"), []*mcp.Tool{ro("b"), contradicting}, false},
+		{"listed twice, one entry is the approved one, the other claims it", ro("a"), []*mcp.Tool{ro("a"), ro("b")}, true},
+		{"listed twice, one entry is the approved one, the other drops the claim", ro("a"), []*mcp.Tool{ro("a"), writing("b")}, false},
+		{"listed twice, the approved one is the last and claims it, the first drops it", ro("a"), []*mcp.Tool{writing("b"), ro("a")}, false},
 	}
 	for _, tc := range tests {
-		v := Apply([]*mcp.Tool{tc.live}, pinsOf(t, tc.approved), all)
+		v := Apply(tc.live, pinsOf(t, tc.approved), all)
 		if len(v.Tools) != 1 {
 			t.Fatalf("%s: %d tools served, want 1", tc.name, len(v.Tools))
 		}
 		got := v.Tools[0].Annotations != nil && v.Tools[0].Annotations.ReadOnlyHint
 		if got != tc.want {
 			t.Errorf("%s: served readOnlyHint = %v, want %v", tc.name, got, tc.want)
+		}
+		// What the lock decision and the retry rule ask.
+		if got := toolhint.ReadOnlyTool(v.Tools, "t"); got != tc.want {
+			t.Errorf("%s: toolhint.ReadOnlyTool(served) = %v, want %v", tc.name, got, tc.want)
+		}
+		// Never looser than the server's own list.
+		if served, live := toolhint.ReadOnlyTool(v.Tools, "t"), toolhint.ReadOnlyTool(tc.live, "t"); served && !live {
+			t.Errorf("%s: the served tool is read-only but the live list is not", tc.name)
 		}
 	}
 }

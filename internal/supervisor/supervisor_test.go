@@ -699,7 +699,9 @@ func TestLockAndRetryShareTheReadOnlyRule(t *testing.T) {
 // Info shows the new config as soon as Reload has returned, so that a reload
 // that tightens a rule holds for the very next call. The actor takes the
 // command over a channel without a buffer, so a config published only by the
-// actor is visible a moment later.
+// actor is visible a moment later. This test cannot tell who publishes it, as
+// long as it is there before Reload returns; see
+// TestReloadPublishesTheConfigBeforeTheActorTakesTheCommand for the order.
 func TestReloadPublishesTheConfigBeforeItReturns(t *testing.T) {
 	h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "description": "0"}}}`)
 	for i := 1; i <= 300; i++ {
@@ -715,5 +717,66 @@ func TestReloadPublishesTheConfigBeforeItReturns(t *testing.T) {
 		if info.Config.Description != want {
 			t.Fatalf("Info().Config.Description right after reload %d = %q, want %q", i, info.Config.Description, want)
 		}
+	}
+}
+
+// Apply publishes the config (setConfig) before it sends the command to the
+// actor, not after: a reload that is waiting for a busy actor must not leave
+// the old config in force. The actor is held in its OnStatus hook, so the
+// command cannot be taken and Reload cannot return; the new config has to be
+// visible all the same. Without the order (setConfig behind send, or only the
+// actor publishing) Info shows the old description until the actor is free.
+func TestReloadPublishesTheConfigBeforeTheActorTakesTheCommand(t *testing.T) {
+	var armed atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	h := newHarness(t, `{"mcpServers": {"s": {"command": "x", "description": "old"}}}`, func(o *Options) {
+		o.OnStatus = func(_ string, _, to Status) {
+			if armed.Load() && to == StatusStarting {
+				enteredOnce.Do(func() { close(entered) })
+				<-release
+			}
+		}
+	})
+	t.Cleanup(free) // before the harness shuts down: the actor must be free to end
+
+	armed.Store(true)
+	if err := h.sv.Prewarm(t.Context(), "s"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the actor did not reach its status hook")
+	}
+
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := h.sv.Reload(t.Context(), parseConfig(t, `{"mcpServers": {"s": {"command": "x", "description": "new"}}}`))
+		reloaded <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		info, err := h.sv.Info("s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Config.Description == "new" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Info().Config.Description = %q while the actor is busy, want the new config at once", info.Config.Description)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case err := <-reloaded:
+		t.Fatalf("Reload returned (%v) while the actor was held: the test does not hold the command back", err)
+	default:
+	}
+	free()
+	if err := <-reloaded; err != nil {
+		t.Fatalf("Reload() error = %v", err)
 	}
 }
