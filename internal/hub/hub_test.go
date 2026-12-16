@@ -133,7 +133,7 @@ func newEnvWith(t *testing.T, extra map[string]any, wrap func(supervisor.Connect
 	if err != nil {
 		t.Fatal(err)
 	}
-	var conn supervisor.Connector = supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))
+	conn := supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))
 	if wrap != nil {
 		conn = wrap(conn)
 	}
