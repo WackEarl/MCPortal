@@ -35,8 +35,10 @@ var rules = []rule{
 	newRule("gitlab-token", []string{"glpat-"}, `glpat-[A-Za-z0-9_-]{20,}`),
 	newRule("slack-token", []string{"xox"}, `xox[abeoprs]-[A-Za-z0-9-]{10,}`),
 	newRule("slack-app-token", []string{"xapp-"}, `xapp-[0-9]-[A-Za-z0-9]+-[0-9]+-[A-Za-z0-9]+`),
-	newRule("slack-webhook", []string{"hooks.slack.com"}, `hooks\.slack\.com/services/T[A-Za-z0-9]{6,}/B[A-Za-z0-9]{6,}/[A-Za-z0-9]{16,}`),
-	newRule("discord-webhook", []string{"/api/webhooks/"}, `(?:discord|discordapp)\.com/api/webhooks/[0-9]{16,}/[A-Za-z0-9_-]{40,}`),
+	// The webhook rules start at the path: the host is not part of the secret, and
+	// a rule that names a host would have to be anchored to be a URL check.
+	newRule("slack-webhook", []string{"/services/T"}, `/services/T[A-Za-z0-9]{6,}/B[A-Za-z0-9]{6,}/[A-Za-z0-9]{16,}`),
+	newRule("discord-webhook", []string{"/api/webhooks/"}, `/api/webhooks/[0-9]{16,}/[A-Za-z0-9_-]{40,}`),
 	newRule("stripe-key", []string{"sk_live_", "rk_live_", "sk_test_", "rk_test_"}, `[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`),
 	newRule("google-api-key", []string{"AIza"}, `AIza[0-9A-Za-z_-]{35}`),
 	// OpenAI, Anthropic and others: "sk-" and a long key. The word boundary
