@@ -27,13 +27,15 @@ func TestA0ExpiredRequestGrantsNothing(t *testing.T) {
 	}
 	b := newBot(t, 11)
 	ap := loginApprover(t)
-	before := getDummyStats(t)
 
 	first := mustLocked(t, b.echo("s03 expires"))
 	created := time.Now()
 	t.Parallel()
 	t.Logf("waiting until %s for the request to expire", created.Add(requestTTL+clockMargin).Format(time.TimeOnly))
 	time.Sleep(time.Until(created.Add(requestTTL + clockMargin)))
+	// Counted only now: the other scenarios ran, and echoed, while this one
+	// waited.
+	before := getDummyStats(t)
 
 	// The expired request is gone: the same call asks anew, with another code.
 	second := mustLocked(t, b.echo("s03 expires"))
