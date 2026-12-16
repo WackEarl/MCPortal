@@ -1,8 +1,10 @@
 package secretscan
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -39,7 +41,7 @@ func samples() map[string]string {
 		"vikunja-api-token":         "t" + "k_" + rep("a1", 20),
 		"age-secret-key":            "AGE-SECRET" + "-KEY-1" + rep("Q", 58),
 		"azure-storage-key":         "Account" + "Key=" + rep("a", 64) + "==",
-		"mcportal-token":            "mc" + "p_" + rep("a", 43),
+		"mcportal-token":            "mc" + "p_" + rep("a", 42) + "Q",
 		"private-key":               "-----BEGIN RSA PRIVATE" + " KEY-----",
 		"jwt":                       "ey" + "J" + rep("a", 12) + ".eyJ" + rep("b", 12) + "." + rep("c", 20),
 		"url-credentials":           "postgres://app:" + "hunter22@db.internal/app",
@@ -347,4 +349,121 @@ func FuzzScanJSON(f *testing.F) {
 			}
 		}
 	})
+}
+
+// The token of a bot is "mcp_" and the base64url of 32 bytes: the real ones are
+// found, the name of a tool is not.
+func TestMCPortalTokenIsNotAToolName(t *testing.T) {
+	for i := range 20 {
+		raw := make([]byte, 32)
+		for j := range raw {
+			raw[j] = byte(i*37 + j*11)
+		}
+		tok := "mc" + "p_" + base64.RawURLEncoding.EncodeToString(raw)
+		if res := ScanText("x", "Authorization: "+tok+" end"); res.Count == 0 {
+			t.Errorf("token %d is not found", i)
+		}
+	}
+	for _, name := range []string{
+		"mcp__github__get_automations_configuration_for_repository",
+		"mcp__github__list_secret_scanning_alerts_for_organization",
+		"mcp__claude_ai_Google_Drive__create_file_in_folder_xAQg",
+		"mcp_" + strings.Repeat("a", 42) + "Aextra",
+		"mcp_" + strings.Repeat("a", 42) + "A_more",
+		"mcp_" + strings.Repeat("a", 44),
+		"mcp_" + strings.Repeat("a", 42) + "B", // the last character cannot be B: 4 bits
+		"x" + "mcp_" + strings.Repeat("a", 42) + "A",
+	} {
+		if res := ScanText("x", name); !res.Clean() {
+			t.Errorf("%q: findings %v, want none", name, res.Findings)
+		}
+	}
+	// The same shape in a JSON key and value of a tool call.
+	if res := ScanJSON("arguments", []byte(`{"tool":"mcp__github__get_automations_configuration_for_repository"}`)); !res.Clean() {
+		t.Errorf("tool name in arguments: %v", res.Findings)
+	}
+}
+
+// A word character after the secret or before the prefix does not hide it, for
+// a secret of one exact shape; a prefix that is a common word still needs a
+// start of its own.
+func TestAnchorsDoNotHideSecrets(t *testing.T) {
+	smp := samples()
+	for _, tc := range []struct{ kind, text string }{
+		{"github-token", smp["github-token"] + "_old"},
+		{"github-token", "x" + smp["github-token"] + "Z"},
+		{"aws-access-key-id", smp["aws-access-key-id"] + "_x"},
+		{"aws-access-key-id", "key=" + smp["aws-access-key-id"] + "B"},
+		{"npm-token", "token_" + smp["npm-token"] + "_old"},
+		{"huggingface-token", "key_" + smp["huggingface-token"]},
+		{"huggingface-token", smp["huggingface-token"] + "_x"},
+		{"sk-api-key", "key_" + smp["sk-api-key"]},
+		{"sk-api-key", "OPENAI_API_KEY=" + smp["sk-api-key"]},
+		{"vikunja-api-token", "TOKEN_" + smp["vikunja-api-token"] + "_old"},
+		{"shopify-token", smp["shopify-token"] + "_x"},
+		{"jwt", "token_" + smp["jwt"]},
+		{"bearer-token", "auth_" + smp["bearer-token"]},
+		{"url-credentials", "x_" + smp["url-credentials"]},
+	} {
+		res := ScanText("x", tc.text)
+		if len(res.Findings) == 0 || res.Findings[0].Kind != tc.kind {
+			t.Errorf("%.40q: findings %v, want %s", tc.text, res.Findings, tc.kind)
+		}
+	}
+	// Prefixes of common words still need a start of their own.
+	for _, text := range []string{
+		"disk-" + strings.Repeat("a", 40),
+		"task-" + strings.Repeat("b", 40),
+		"xhf_" + strings.Repeat("a", 36),
+		"stk_" + strings.Repeat("a", 40),
+		"client_secret_" + strings.Repeat("a", 43) + "b",
+		"3" + "12345678901:A" + "A" + strings.Repeat("a", 33),
+	} {
+		if res := ScanText("x", text); !res.Clean() {
+			t.Errorf("%.40q: findings %v, want none", text, res.Findings)
+		}
+	}
+}
+
+func TestOnlyPlainKeysAreNamed(t *testing.T) {
+	v := samples()["aws-access-key-id"]
+	for key, want := range map[string]string{
+		"user_name":                        "arguments.user_name:0",
+		"userName":                         "arguments.userName:0",
+		"a3f2c9d1e4b5a6f7c8d9e0a1b2c3d4e5": "arguments.?:0", // an id used as a key
+		"xK9mQ2vL7pR4tN8w":                 "arguments.?:0",
+		"kQmVxLpRtNwZbYcDfGhJ":             "arguments.?:0", // letters only, but no words
+		"id1":                              "arguments.?:0",
+	} {
+		res := ScanJSON("arguments", []byte(`{"`+key+`":"`+v+`"}`))
+		if len(res.Findings) != 1 {
+			t.Fatalf("key %q: findings %v", key, res.Findings)
+		}
+		if got := res.Findings[0].Path + ":" + strconv.Itoa(res.Findings[0].Offset); got != want {
+			t.Errorf("key %q: position %q, want %q", key, got, want)
+		}
+	}
+}
+
+// The scan of a document counts the bytes it read.
+func TestScannedCountsText(t *testing.T) {
+	res := ScanJSON("r", []byte(`{"ab":"cdef","g":["hi"]}`))
+	if res.Scanned != len("ab")+len("cdef")+len("g")+len("hi") {
+		t.Errorf("Scanned = %d", res.Scanned)
+	}
+	var sum Result
+	sum.Add(res)
+	sum.Add(res)
+	if sum.Scanned != 2*res.Scanned || sum.Count != 0 {
+		t.Errorf("Add: %+v", sum)
+	}
+	v := samples()["jwt"]
+	big := ScanText("r", v)
+	var many Result
+	for range MaxCount + 10 {
+		many.Add(big)
+	}
+	if many.Count != MaxCount || len(many.Findings) != MaxFindings {
+		t.Errorf("Add did not cap: count %d, listed %d", many.Count, len(many.Findings))
+	}
 }

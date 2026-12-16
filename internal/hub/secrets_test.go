@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,6 +106,7 @@ func noValue(t *testing.T, what, s string) {
 
 func TestSecretScanWarnLetsTheCallPassAndReports(t *testing.T) {
 	e, rec, logs := secretEnv(t)
+	e.wake("swarn")
 	res := e.call(ToolCallTool, echoCall("swarn", "token "+ghToken))
 	if res.IsError || !strings.Contains(text(res), ghToken) {
 		t.Fatalf("a warning must not change the call: error %v, text %q", res.IsError, text(res))
@@ -191,12 +193,22 @@ func TestSecretScanBlockRefusesArgumentsBeforeTheCallIsSent(t *testing.T) {
 	e.fails(ToolCallTool, echoCall("sblock", awsKeyID), CodeSecretDetected)
 }
 
-// Before the server has been up the tool is named if it is a plain name.
-func TestSecretScanNamesAPlainToolBeforeTheServerWasUp(t *testing.T) {
+// A tool is named in the report only if the server lists it: a name that the
+// bot made up is not a key of the throttle and not a line of the audit log.
+func TestSecretScanNamesOnlyToolsTheServerLists(t *testing.T) {
 	e, rec, _ := secretEnv(t)
+	// The server has not been up: it lists nothing yet.
 	e.fails(ToolCallTool, echoCall("sblock", ghToken), CodeSecretDetected)
-	if got := rec.events(); len(got) != 1 || got[0].Tool != "echo" {
-		t.Errorf("events = %+v, want one for echo", got)
+	// A tool that does not exist (no schema check yet, so the call is scanned).
+	e.fails(ToolCallTool, map[string]any{"server": "sblock", "tool": "made_up_tool_1", "arguments": map[string]any{"x": ghToken}}, CodeSecretDetected)
+	e.wake("sblock")
+	e.fails(ToolCallTool, echoCall("sblock", ghToken), CodeSecretDetected)
+	var tools []string
+	for _, ev := range rec.events() {
+		tools = append(tools, ev.Tool)
+	}
+	if want := []string{"", "", "echo"}; !slices.Equal(tools, want) {
+		t.Errorf("tools of the events = %q, want %q", tools, want)
 	}
 }
 
@@ -470,5 +482,151 @@ func TestSecretScanLeavesTheArgumentsAlone(t *testing.T) {
 	res := e.call(ToolCallTool, map[string]any{"server": "swarn", "tool": "raw_args", "arguments": map[string]any{"b": 1, "a": "k " + ghToken}})
 	if res.IsError || !strings.Contains(text(res), `"a":"k `+ghToken+`"`) {
 		t.Errorf("raw_args = %q (error %v), want the arguments as sent", text(res), res.IsError)
+	}
+}
+
+// An error text that the upstream sent is a log line of the hub: it must not
+// carry a secret there, whatever the server's setting (the log is not a place
+// for a value any more than the answer is).
+func TestSecretScanKeepsTheUpstreamErrorOutOfTheLog(t *testing.T) {
+	e := newEnv(t, secretServers())
+	upstreamErr := fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32000, Message: "bad key " + ghToken + " and " + awsKeyID})
+	for _, server := range []string{"swarn", "sres", "splain"} {
+		logs := &bytes.Buffer{}
+		h := New(failingBackend{Backend: e.sv, err: upstreamErr}, Options{Version: "test", MaxBodyBytes: 1 << 20,
+			Logger: slog.New(slog.NewTextHandler(syncWriter{logs}, nil))})
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
+			Arguments: json.RawMessage(`{"server":"` + server + `","tool":"echo","arguments":{"text":"x"}}`)}}
+		res, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := logText(logs)
+		noValue(t, server+": the log", log)
+		for _, want := range []string{"meta-tool failed", "upstream_error", "github-token", "aws-access-key-id"} {
+			if !strings.Contains(log, want) {
+				t.Errorf("%s: log %q lacks %q (the code and the kinds are what is logged)", server, log, want)
+			}
+		}
+		if server == "splain" {
+			// Not scanned, so the bot gets the text as before; only the log is kept clean.
+			continue
+		}
+		if p := payloadOf2(t, res); p.Code != CodeSecretDetected && p.Code != CodeUpstreamError {
+			t.Errorf("%s: code %q", server, p.Code)
+		}
+	}
+	// An error without a secret is logged as before.
+	logs := &bytes.Buffer{}
+	h := New(failingBackend{Backend: e.sv, err: fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32000, Message: "plain failure"})},
+		Options{Version: "test", MaxBodyBytes: 1 << 20, Logger: slog.New(slog.NewTextHandler(syncWriter{logs}, nil))})
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
+		Arguments: json.RawMessage(`{"server":"swarn","tool":"echo","arguments":{"text":"x"}}`)}}
+	if _, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req); err != nil {
+		t.Fatal(err)
+	}
+	if log := logText(logs); !strings.Contains(log, "plain failure") {
+		t.Errorf("log %q lacks the error text", log)
+	}
+}
+
+// The tokens that MCPortal makes are found; a tool name such as the ones of
+// this very server's tools is not taken for one.
+func TestSecretScanFindsRealBotTokensAndNotToolNames(t *testing.T) {
+	e, rec, _ := secretEnv(t)
+	e.wake("sblock")
+	for range 50 {
+		tok, _, _ := auth.NewToken()
+		e.fails(ToolCallTool, echoCall("sblock", "my token is "+tok), CodeSecretDetected)
+	}
+	rec.mu.Lock()
+	rec.got = nil
+	rec.mu.Unlock()
+	for _, name := range []string{
+		"mcp__github__get_automations_configuration_for_repository",
+		"mcp__claude_ai_Google_Drive__create_file_in_the_folder",
+	} {
+		if res := e.call(ToolCallTool, echoCall("sblock", "use "+name+" for this")); res.IsError {
+			t.Errorf("a tool name in the arguments was refused: %s", text(res))
+		}
+	}
+	if got := rec.events(); len(got) != 0 {
+		t.Errorf("events = %+v, want none", got)
+	}
+}
+
+// Binary data (images, audio, blobs) is base64 that is not decoded: it does not
+// count against the limit of the scan, and a large screenshot is no "scan-limit".
+// A secret in the text next to it is still found, and what is not binary counts.
+func TestSecretScanSkipsBinaryDataAndCountsPartsSeparately(t *testing.T) {
+	e := newEnv(t, secretServers())
+	big := bytes.Repeat([]byte{0xA5}, 12<<20) // 16 MiB as base64
+	callWith := func(server string, res *mcp.CallToolResult) *mcp.CallToolResult {
+		t.Helper()
+		h := New(resultBackend{Backend: e.sv, res: res}, Options{Version: "test", MaxBodyBytes: 1 << 20})
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
+			Arguments: json.RawMessage(`{"server":"` + server + `","tool":"echo","arguments":{"text":"x"}}`)}}
+		out, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	text5 := strings.Repeat("lorem ipsum ", 400_000) // 4.8 MB
+	for name, res := range map[string]*mcp.CallToolResult{
+		"image":    {Content: []mcp.Content{&mcp.TextContent{Text: "shot"}, &mcp.ImageContent{MIMEType: "image/png", Data: big}}},
+		"audio":    {Content: []mcp.Content{&mcp.AudioContent{MIMEType: "audio/wav", Data: big}}},
+		"blob":     {Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "file:///x", MIMEType: "application/zip", Blob: big}}}},
+		"two twin": {Content: []mcp.Content{&mcp.TextContent{Text: text5}}, StructuredContent: map[string]any{"text": text5}},
+	} {
+		if out := callWith("sres", res); out.IsError {
+			t.Errorf("%s: %s", name, text(out))
+		}
+	}
+	// The secret next to the image is found.
+	out := callWith("sres", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{MIMEType: "image/png", Data: big}, &mcp.TextContent{Text: "key " + ghToken}}})
+	if p := payloadOf2(t, out); p.Code != CodeSecretDetected || !strings.Contains(p.Message, "github-token") {
+		t.Errorf("secret next to an image: code %q, message %q", p.Code, p.Message)
+	}
+	// Text that is over the limit is still a "scan-limit" (nothing is skipped but binary data).
+	huge := strings.Repeat("a", 9<<20)
+	out = callWith("sres", &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: huge}}})
+	if p := payloadOf2(t, out); p.Code != CodeSecretDetected || !strings.Contains(p.Message, "scan-limit") {
+		t.Errorf("9 MiB of text: code %q, message %q, want scan-limit", p.Code, p.Message)
+	}
+	// Many parts together are bounded as well.
+	var parts []mcp.Content
+	for range 6 {
+		parts = append(parts, &mcp.TextContent{Text: strings.Repeat("b", 7<<20)})
+	}
+	out = callWith("sres", &mcp.CallToolResult{Content: parts})
+	if p := payloadOf2(t, out); p.Code != CodeSecretDetected || !strings.Contains(p.Message, "scan-limit") {
+		t.Errorf("42 MiB in six parts: code %q, message %q, want scan-limit", p.Code, p.Message)
+	}
+}
+
+// A pinned server whose tools are not known yet is woken to read them before
+// the call can be decided (the tool may be one the operator did not approve):
+// the scan comes after that, and a refused call is still never sent.
+func TestSecretScanOnAPinnedServerIsAfterTheListAndBeforeTheCall(t *testing.T) {
+	echo := pinTool("echo", "Echo.", false)
+	pe := newPinEnv(t, map[string]any{"mail": map[string]any{"command": "x", "pinTools": true, "secretScan": "block"}},
+		map[string][]*mcp.Tool{"mail": {echo, pinTool("send", "Send.", false)}})
+	pe.approve("mail", echo)
+	rec := &secretRecorder{}
+	pe.hub.opts.OnSecret = rec.on
+	// A tool that is not approved does not exist for the bot: the answer is the
+	// one for an unknown tool, not one about the secret.
+	pe.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "send", "arguments": map[string]any{"text": ghToken}}, CodeUnknownTool)
+	pe.fails(ToolCallTool, map[string]any{"server": "mail", "tool": "echo", "arguments": map[string]any{"text": ghToken}}, CodeSecretDetected)
+	if got := pe.calls.get(); len(got) != 0 {
+		t.Errorf("calls that reached the server = %v, want none", got)
+	}
+	if got := rec.events(); len(got) != 1 || got[0].Tool != "echo" {
+		t.Errorf("events = %+v, want one for echo (the list is known by then)", got)
+	}
+	// A clean call goes through.
+	if res := pe.call(ToolCallTool, map[string]any{"server": "mail", "tool": "echo", "arguments": map[string]any{"text": "hi"}}); res.IsError {
+		t.Errorf("clean call: %s", text(res))
 	}
 }

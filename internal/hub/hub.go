@@ -22,6 +22,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/ratelimit"
+	"github.com/WackEarl/mcportal/internal/secretscan"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -267,8 +268,20 @@ const maxLoggedError = 500
 // gets it cut like the message does.
 func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.CallToolResult, error) {
 	te := mapError(ctx, server, err)
-	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", truncate(err.Error(), maxLoggedError))
+	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", loggedError(err))
 	return errorResult(te), nil
+}
+
+// loggedError is the error text for the log: cut to maxLoggedError characters,
+// or, if it looks like it carries a secret (an upstream error can quote what it
+// was sent), only the kinds that were found. Server or not, scan or not: a
+// secret does not belong in a log line.
+func loggedError(err error) string {
+	text := err.Error()
+	if r := secretscan.ScanText("error", text); !r.Clean() {
+		return "(text withheld, it looks like it contains a secret: " + strings.Join(r.KindList(), ", ") + ")"
+	}
+	return truncate(text, maxLoggedError)
 }
 
 // SetAccess replaces the per-bot access lists (the "bots" part of the

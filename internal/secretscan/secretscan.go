@@ -77,6 +77,16 @@ type Result struct {
 	Findings []Finding
 	// Count is the number of findings, up to MaxCount.
 	Count int
+	// Scanned is how many bytes of text (decoded strings and keys) were read.
+	Scanned int
+}
+
+// Add appends the findings of o (the listed ones up to MaxFindings, the count up
+// to MaxCount) and its scanned bytes: the scan of one document in several parts.
+func (r *Result) Add(o Result) {
+	r.Findings = append(r.Findings, o.Findings[:min(len(o.Findings), MaxFindings-len(r.Findings))]...)
+	r.Count = min(r.Count+o.Count, MaxCount)
+	r.Scanned += o.Scanned
 }
 
 // Clean reports whether nothing was found and nothing was left unscanned.
@@ -94,8 +104,26 @@ func (r Result) KindList() []string {
 	return out
 }
 
-// identifier is a key that a path may name.
-var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+// plainWord is a key that a path may name: letters and underscores, no digits,
+// so the id of a record (a hex or base62 string used as a key) is not named.
+var plainWord = regexp.MustCompile(`^[A-Za-z][A-Za-z_]*$`)
+
+// maxHumps is how many changes from lower to upper case a named key has: camelCase
+// has a few, a random string of letters has many.
+const maxHumps = 4
+
+func isPlainKey(key string) bool {
+	if len(key) > maxKeyLabel || !plainWord.MatchString(key) {
+		return false
+	}
+	humps := 0
+	for i := 1; i < len(key); i++ {
+		if key[i] >= 'A' && key[i] <= 'Z' && key[i-1] >= 'a' && key[i-1] <= 'z' {
+			humps++
+		}
+	}
+	return humps <= maxHumps
+}
 
 type frame struct {
 	object    bool
@@ -134,6 +162,7 @@ func ScanJSON(root string, data []byte) Result {
 		}
 		s.token(tok)
 	}
+	s.res.Scanned = s.scanned
 	return s.res
 }
 
@@ -141,6 +170,7 @@ func ScanJSON(root string, data []byte) Result {
 func ScanText(root, text string) Result {
 	s := &scanner{root: root}
 	s.scanString(text, "")
+	s.res.Scanned = s.scanned
 	return s.res
 }
 
@@ -192,7 +222,7 @@ func (s *scanner) keyLabel(key string) string {
 	// The key is scanned as a value at the path of the object, under "?".
 	before := s.res.Count
 	s.scanString(key, "?")
-	if s.res.Count != before || len(key) > maxKeyLabel || !identifier.MatchString(key) {
+	if s.res.Count != before || !isPlainKey(key) {
 		return "?"
 	}
 	return key
@@ -267,7 +297,9 @@ func (s *scanner) scanString(str, key string) {
 			continue
 		}
 		for _, loc := range r.re.FindAllStringIndex(str, maxMatchesPerRule) {
-			found = append(found, match{r.kind, loc[0], loc[1]})
+			if r.accepts(str, loc[0], loc[1]) {
+				found = append(found, match{r.kind, loc[0], loc[1]})
+			}
 		}
 	}
 	if len(found) == 0 {
