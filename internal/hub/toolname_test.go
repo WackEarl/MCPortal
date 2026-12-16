@@ -221,7 +221,7 @@ func TestNameAtTheLimitReachesTheGate(t *testing.T) {
 // The gate quotes the name cut, whatever it is given.
 func TestGateMessageCutsTheToolName(t *testing.T) {
 	h := New(nil, Options{})
-	_, te := h.gate(context.Background(), args{Server: "mail", Tool: strings.Repeat("x", 1<<20)})
+	_, te := h.gate(context.Background(), args{Server: "mail", Tool: strings.Repeat("x", 1<<20)}, false)
 	if te == nil || te.code != CodeLocked {
 		t.Fatalf("gate = %v, want a locked error", te)
 	}

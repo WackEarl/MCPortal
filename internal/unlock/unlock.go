@@ -285,8 +285,9 @@ const (
 	// ViaWindow means the bot holds a time window for the tool; the window
 	// stays valid for further calls.
 	ViaWindow Admission = iota + 1
-	// ViaSingleCall means the call used up a single-call grant: the operator
-	// approved this one call and nothing else.
+	// ViaSingleCall means the call uses up a single-call grant: the operator
+	// approved this one call and nothing else. Admit has used it up, Check has
+	// only found it.
 	ViaSingleCall
 )
 
@@ -303,6 +304,22 @@ func (s *Service) Gate(ctx context.Context, c Call) error {
 // recent denial or a *LockedError with the pending request, creating a
 // single-call request for this call if none is open.
 func (s *Service) Admit(ctx context.Context, c Call) (Admission, error) {
+	return s.admit(ctx, c, true)
+}
+
+// Check is Admit that does not use up a single-call grant: it says that the
+// call would pass (ViaSingleCall for such a grant) and leaves the grant where
+// it is. It exists for callers that need time between the verdict and the
+// moment the call is sent, such as the start of a sleeping server: they call
+// Admit again right before sending, which is the one step that two parallel
+// calls cannot both win, so a call that never leaves MCPortal costs no
+// approval. Everything else is as in Admit: a time window is written to the
+// audit log as used, and a call without a grant creates or names the request.
+func (s *Service) Check(ctx context.Context, c Call) (Admission, error) {
+	return s.admit(ctx, c, false)
+}
+
+func (s *Service) admit(ctx context.Context, c Call, consume bool) (Admission, error) {
 	_, window, err := s.windowUntil(ctx, c.Bot, c.Server, c.Tool)
 	if err != nil {
 		return 0, err
@@ -315,7 +332,12 @@ func (s *Service) Admit(ctx context.Context, c Call) (Admission, error) {
 	if err != nil {
 		return 0, err
 	}
-	used, err := s.opts.Store.ConsumeOnce(ctx, c.Bot, c.Server, c.Tool, hash)
+	var used bool
+	if consume {
+		used, err = s.opts.Store.ConsumeOnce(ctx, c.Bot, c.Server, c.Tool, hash)
+	} else {
+		used, err = s.opts.Store.HasOnce(ctx, c.Bot, c.Server, c.Tool, hash)
+	}
 	if err != nil {
 		return 0, err
 	}

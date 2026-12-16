@@ -27,10 +27,12 @@ type callCtx struct {
 
 	filter           *toolfilter.Filter // set by the filter stage
 	argMode, resMode config.ScanMode
-	reportWarned     func() // reports a warned secret once the call is sent; nil if none
-	release          func() // gives the counted call back; set by the limit stage, never nil
-	neverRepeat      bool   // an operator approved exactly this call
-	called           bool   // the call was handed to the server (it may have been woken)
+	reportWarned     func()     // reports a warned secret once the call is sent; nil if none
+	release          func()     // gives the counted call back; set by the limit stage, never nil
+	neverRepeat      bool       // an operator approved exactly this call
+	useGrant         bool       // the call was passed on a single-call grant that is not used up yet
+	refused          *toolError // set when the grant was gone by the time the call was to be sent
+	called           bool       // the call was handed to the server (it may have been woken)
 }
 
 // newCallCtx starts a call. release does nothing until the limit stage has
@@ -233,7 +235,7 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if !locked {
 		return nil
 	}
-	via, te := h.gate(ctx, c.a)
+	via, te := h.gate(ctx, c.a, false)
 	if te != nil {
 		c.release()
 		if rule != 0 {
@@ -244,8 +246,10 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		}
 		return errorResult(te)
 	}
-	// The operator approved this one call: it is never sent twice.
+	// The operator approved this one call: it is never sent twice. The grant
+	// is only checked here; stageCall uses it up when the call is sent.
 	c.neverRepeat = via == unlock.ViaSingleCall
+	c.useGrant = c.neverRepeat
 	return nil
 }
 
@@ -254,6 +258,21 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if c.neverRepeat {
 		ctx = supervisor.WithoutRetry(ctx)
+	}
+	if c.useGrant {
+		// The approval is used up only when the call is about to be sent,
+		// after the server has started. If the server does not start or the
+		// bot gives up, nothing was sent and the approval stays. The check at
+		// the gate and the use here are separate steps, so a parallel call may
+		// have used the approval in between; this call is then locked again
+		// and asks anew.
+		ctx = supervisor.WithBeforeSend(ctx, func(ctx context.Context) error {
+			if _, te := h.gate(ctx, c.a, true); te != nil {
+				c.refused = te
+				return te
+			}
+			return nil
+		})
 	}
 	var callArgs any
 	if hasArguments(c.a.Arguments) {
@@ -273,6 +292,10 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	}
 	c.called = true
 	res, err := h.b.Call(ctx, c.a.Server, c.a.Tool, callArgs)
+	if c.refused != nil {
+		c.release()
+		return errorResult(c.refused)
+	}
 	if err != nil {
 		res = h.failResult(ctx, ToolCallTool, c.a.Server, err)
 	}

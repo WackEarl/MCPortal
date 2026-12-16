@@ -46,6 +46,9 @@ type Backend interface {
 // Unlocker is what the hub needs from the unlock service.
 type Unlocker interface {
 	Admit(ctx context.Context, c unlock.Call) (unlock.Admission, error)
+	// Check says whether a call may pass without using up a single-call
+	// grant; Admit uses it up.
+	Check(ctx context.Context, c unlock.Call) (unlock.Admission, error)
 	RequestUnlock(ctx context.Context, a unlock.Ask) (unlock.Status, error)
 	Lock(ctx context.Context, bot, server string) (int, error)
 	Windows(ctx context.Context, bot, server string) ([]store.ToolWindow, error)
@@ -872,13 +875,18 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 }
 
 // gate checks a call to a locked tool. A nil error lets the call pass; via
-// says how.
-func (h *Hub) gate(ctx context.Context, a args) (unlock.Admission, *toolError) {
+// says how. With use it also uses up a single-call grant; without it the
+// grant stays for the caller to use later.
+func (h *Hub) gate(ctx context.Context, a args, use bool) (unlock.Admission, *toolError) {
 	bot, ok := auth.Bot(ctx)
 	if !ok || h.opts.Unlocker == nil {
 		return 0, errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", shorten(a.Tool, maxTypedLen), a.Server)
 	}
-	via, err := h.opts.Unlocker.Admit(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
+	admit := h.opts.Unlocker.Check
+	if use {
+		admit = h.opts.Unlocker.Admit
+	}
+	via, err := admit(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
 	if err != nil {
 		return 0, h.unlockError(ctx, ToolCallTool, a.Server, err)
 	}
