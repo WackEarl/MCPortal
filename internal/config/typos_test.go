@@ -14,10 +14,17 @@ var promisedTypos = map[string][]string{
 	"rateLimit":  {"ratelimit", "rateLimits", "rate_limit", "rate-limit", "RateLimit"},
 	"pinTools":   {"pintools", "pin_tools", "toolPinning", "pinnedtools", "pinTool"},
 	"secretScan": {"secretscan", "secret_scan", "secretScanning", "secretDetection", "scanSecrets", "secretfilter"},
-	"unlock":     {"unlocks", "Unlock", "unlock_tools", "lockedTools", "approvals"},
-	"allowTools": {"allowtools", "allow_tools", "AllowTools", "allowTool", "allowlist"},
-	"denyTools":  {"denytools", "deny_tools", "DenyTools", "denyTool", "blocklist", "blockedTools"},
+	"unlock": {"unlocks", "Unlock", "unlock_tools", "lockedTools", "approvals", "unlockTool", "unlockSettings", "lockTool", "needsApproval",
+		"approvalRequired", "requireUnlock"},
+	"allowTools": {"allowtools", "allow_tools", "AllowTools", "allowTool", "allowlist", "tools", "includeTools", "allow", "allowed", "exposeTools", "toolFilter"},
+	"denyTools": {"denytools", "deny_tools", "DenyTools", "denyTool", "blocklist", "blockedTools", "excludeTools", "hidetools", "deny", "denied", "blocked",
+		"disallowedTools", "excludedTools", "denyTolls"},
 }
+
+// botsPromisedTypos are the misspellings of the top-level "bots" that the SPEC
+// and the CHANGELOG name, written out here and not taken from botsTypos.
+var botsPromisedTypos = []string{"bot", "Bots", "BOTS", "bots_", "bot_access", "botAccess", "botlist", "perBot", "botPermissions", "access", "accessLists", "acl", "ACL",
+	"botAcl", "bots_acl", "botAccessList", "accessControl", "botPerms"}
 
 func TestPromisedMisspellingsAreRefused(t *testing.T) {
 	for key, typos := range promisedTypos {
@@ -67,7 +74,7 @@ func TestTypoOfTheToolFilterIsNotAWarningOnly(t *testing.T) {
 // be ignored: the whole config is refused (at start MCPortal does not run, on
 // reload the old config stays).
 func TestMisspeltBotsRefusesTheConfig(t *testing.T) {
-	for _, key := range []string{"bot", "Bots", "BOTS", "bots_", "bot_access", "botAccess", "access", "perBot", "accessLists"} {
+	for _, key := range botsPromisedTypos {
 		_, err := Parse([]byte(`{"mcpServers": {"a": {"command": "x"}}, "`+key+`": {"alpha": {"servers": ["a"]}}}`), env(nil))
 		if !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("top-level %q: err = %v, want ErrInvalidConfig", key, err)
@@ -83,6 +90,35 @@ func TestMisspeltBotsRefusesTheConfig(t *testing.T) {
 	}
 	if !slices.Contains(cfg.Warnings, `top-level field "hub" is ignored`) {
 		t.Errorf("warnings = %v", cfg.Warnings)
+	}
+}
+
+// "bots" itself does not make a misspelling harmless: a config that has "bots"
+// and, next to it, a misspelt one is refused too (the misspelt one is a list
+// that would be dropped), whether or not a server is wrong as well. A server
+// field that is misspelt while "bots" is right only puts that server out of
+// service, and "bots" applies.
+func TestMisspeltBotsNextToBots(t *testing.T) {
+	const good = `"mcpServers": {"a": {"command": "x"}, "b": {"command": "x", "deny_tools": ["rm"]}}`
+	for name, in := range map[string]string{
+		"bots and Bot":                   `{` + good + `, "bots": {"alpha": {"servers": ["a"]}}, "Bot": {"beta": {"servers": ["a"]}}}`,
+		"bots and acl":                   `{` + good + `, "bots": {"alpha": {"servers": ["a"]}}, "acl": {}}`,
+		"bots, a typo, and a bad server": `{` + good + `, "bots": {}, "bots_": {}}`,
+	} {
+		_, err := Parse([]byte(in), env(nil))
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("%s: err = %v, want ErrInvalidConfig", name, err)
+		}
+	}
+	cfg, err := Parse([]byte(`{`+good+`, "bots": {"alpha": {"servers": ["a"]}}}`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Servers["b"].Error == "" || cfg.Servers["a"].Error != "" {
+		t.Errorf("errors: a %q, b %q; only b is out of service", cfg.Servers["a"].Error, cfg.Servers["b"].Error)
+	}
+	if !cfg.Access.Restricted("alpha") || cfg.Access.Allows("alpha", "b") {
+		t.Error("bots does not apply next to a misspelt server field")
 	}
 }
 

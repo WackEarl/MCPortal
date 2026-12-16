@@ -273,6 +273,14 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, jsonErrorText(err))
 	}
+	// A key that is listed twice has its last value used without a word: a second
+	// "bots" or "denyTools" that is empty would take the restriction away. Outside
+	// the servers this makes the whole config invalid, inside a server only that
+	// server.
+	dups := findDuplicateKeys(data)
+	if dups.outside != "" {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidConfig, dups.outside)
+	}
 	cfg := &Config{Servers: map[string]*Server{}, Access: &Access{}}
 	for _, k := range slices.Sorted(maps.Keys(top)) {
 		// Without "bots" every bot may use every server: a misspelt "bots" must
@@ -294,6 +302,9 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		s, warnings := parseServer(name, servers[name], lookup)
+		if msg := dups.inServer[name]; msg != "" {
+			s.Error = msg
+		}
 		cfg.Servers[name] = s
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
@@ -322,6 +333,7 @@ func Parse(data []byte, lookup LookupFunc) (*Config, error) {
 		cfg.Provision = bots
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
+	dups.applyTo(cfg)
 	slices.Sort(cfg.Warnings)
 	return cfg, nil
 }
@@ -393,7 +405,10 @@ type serverField struct {
 	key   string
 	typos []string
 	hint  string
-	parse func(s *Server, raw json.RawMessage) error
+	// inside are the settings (as fieldKey spells them) that belong inside this
+	// field and not on the server: given there they are an error that says so.
+	inside []string
+	parse  func(s *Server, raw json.RawMessage) error
 }
 
 // serverFields are read after the plain ones. The wake settings have no check
@@ -402,21 +417,27 @@ type serverField struct {
 // enough.
 var serverFields = []serverField{
 	{
-		key:   "allowTools",
-		typos: []string{"allowtools", "allowtool", "allowedtools", "allowlist", "toolallowlist", "whitelist", "toolwhitelist", "includetools", "onlytools", "tools"},
-		hint:  `the tool filter is "allowTools"`,
+		key: "allowTools",
+		typos: []string{"allowtools", "allowtool", "allowedtools", "allowlist", "toolallowlist", "whitelist", "toolwhitelist", "includetools", "onlytools", "tools",
+			"includedtools", "allowedtool", "allow", "allowed", "exposetools", "visibletools", "enabletools", "enabledtools", "toolfilter", "toolsfilter"},
+		hint: `the tool filter is "allowTools"`,
 	},
 	{
 		key: "denyTools",
 		typos: []string{"denytools", "denytool", "deniedtools", "denylist", "tooldenylist", "blocklist", "blacklist", "toolblocklist", "toolblacklist",
-			"blocktools", "blockedtools", "disabletools", "disabledtools", "excludetools", "hidetools", "hiddentools"},
+			"blocktools", "blockedtools", "disabletools", "disabledtools", "excludetools", "hidetools", "hiddentools",
+			"excludedtools", "deny", "denied", "blocked", "disallowtools", "disallowedtools", "denytolls"},
 		hint: `the tool filter is "denyTools"`,
 	},
 	{
 		key: "unlock",
-		typos: []string{"unlock", "unlocks", "unlocked", "unlocking", "unlocktools", "unlockrule", "unlockrules", "unlok", "unlcok", "unlockk",
-			"lock", "locks", "locked", "locking", "locktools", "lockedtools", "toollock", "toollocks", "approval", "approvals", "approve", "requireapproval"},
+		typos: []string{"unlock", "unlocks", "unlocked", "unlocking", "unlocktools", "unlockrule", "unlockrules", "unlocktool", "unlocksetting", "unlocksettings", "requireunlock", "requiresunlock",
+			"lock", "locks", "locked", "locking", "locktool", "locktools", "lockedtool", "lockedtools", "lockrule", "lockrules", "toollock", "toollocks",
+			"approval", "approvals", "approve", "requireapproval", "requiresapproval", "needsapproval", "approvalrequired"},
 		hint: `the unlock settings are in "unlock"`,
+		// The settings of unlock, put on the server by mistake: the server would
+		// run without the lock that the operator meant.
+		inside: []string{"maxminutes", "lockunlessreadonly", "readonly", "rules"},
 		parse: func(s *Server, raw json.RawMessage) (err error) {
 			s.Unlock, err = parseUnlock(raw)
 			return err
@@ -455,23 +476,38 @@ var serverFields = []serverField{
 	}},
 }
 
-var fieldNameNoise = strings.NewReplacer("_", "", "-", "")
-
 // botsTypos are the misspellings of the top-level field "bots" (spelt like the
-// typos of serverField).
+// typos of serverField). Words that other tools use for something else
+// ("clients", "permissions") are not on it: they could one day be a field.
 var botsTypos = []string{"bots", "bot", "botaccess", "botsaccess", "botlist", "botlists", "botservers", "botpermissions", "perbot",
-	"access", "accesslist", "accesslists", "acl"}
+	"access", "accesslist", "accesslists", "acl",
+	"botacl", "botacls", "botsacl", "botaccesslist", "botaccesslists", "botsaccesslist", "accesscontrol", "accesscontrollist",
+	"botperms", "botpermission", "botfilter", "botfilters", "bottools", "perbotaccess"}
 
-// misspeltBots reports whether name is a misspelling of "bots".
+// misspeltBots reports whether name is a misspelling of "bots" (and not "bots").
 func misspeltBots(name string) bool {
-	return name != "bots" && slices.Contains(botsTypos, fieldNameNoise.Replace(strings.ToLower(name)))
+	return name != "bots" && isMisspelling(fieldKey(name), botsTypos, "bots")
 }
 
 // misspelt returns the field of serverFields that name is a misspelling of.
+// name is not a known field (the caller has excluded those): "unlock" is on the
+// list of the field "unlock" so that "Unlock" and "unlock " are found.
 func misspelt(name string) (serverField, bool) {
-	n := fieldNameNoise.Replace(strings.ToLower(name))
+	n := fieldKey(name)
 	for _, f := range serverFields {
-		if name != f.key && slices.Contains(f.typos, n) {
+		if len(f.typos) > 0 && isMisspelling(n, f.typos, f.key) {
+			return f, true
+		}
+	}
+	return serverField{}, false
+}
+
+// misplaced returns the field of serverFields that name is a setting of: a
+// setting of unlock given on the server itself.
+func misplaced(name string) (serverField, bool) {
+	n := fieldKey(name)
+	for _, f := range serverFields {
+		if slices.Contains(f.inside, n) {
 			return f, true
 		}
 	}
@@ -551,6 +587,9 @@ func (p *serverParser) checkUnknownFields() error {
 		}
 		if f, ok := misspelt(k); ok {
 			return fmt.Errorf("field %q is not supported; %s", k, f.hint)
+		}
+		if f, ok := misplaced(k); ok {
+			return fmt.Errorf("field %q is not supported on the server; it belongs inside %q", k, f.key)
 		}
 		p.warnings = append(p.warnings, fmt.Sprintf("server %q: field %q is not supported and ignored", p.name, k))
 	}
