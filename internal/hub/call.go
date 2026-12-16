@@ -147,6 +147,14 @@ func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult
 	if info.ToolsKnown && !hasTool(info.Tools, c.a.Tool) {
 		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
 	}
+	if !info.ToolsKnown && !validToolName(c.a.Tool) {
+		// Nothing says whether the tool exists, but no tool name that the
+		// operator can unlock looks like this (request_unlock refuses it
+		// too). Such a name reaches no limit counter, no secret finding, no
+		// gate and no unlock request; the answer is the one for an unknown
+		// tool, and it wakes nothing.
+		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
+	}
 	return nil
 }
 
@@ -226,7 +234,7 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if te != nil {
 		c.release()
 		if rule != 0 {
-			h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", c.a.Tool, "rule", rule)
+			h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", shorten(c.a.Tool, maxTypedLen), "rule", rule)
 			if te.code == CodeLocked {
 				te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
 			}

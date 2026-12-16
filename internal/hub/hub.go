@@ -876,7 +876,7 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 func (h *Hub) gate(ctx context.Context, a args) (unlock.Admission, *toolError) {
 	bot, ok := auth.Bot(ctx)
 	if !ok || h.opts.Unlocker == nil {
-		return 0, errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", a.Tool, a.Server)
+		return 0, errorf(CodeLocked, "tool %q of server %q is locked and unlocking is not available on this MCPortal; ask the operator", shorten(a.Tool, maxTypedLen), a.Server)
 	}
 	via, err := h.opts.Unlocker.Admit(ctx, unlock.Call{Bot: bot, Server: a.Server, Tool: a.Tool, Args: a.Arguments})
 	if err != nil {
