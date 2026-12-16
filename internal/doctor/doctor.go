@@ -128,7 +128,9 @@ func Run(ctx context.Context, env Env) []Result {
 
 // publicURL warns when MCPORTAL_PUBLIC_URL is not set: the session cookies
 // are then Secure, so a sign-in over plain http:// gets no cookie back, and
-// bots get no link to their unlock request.
+// bots get no link to their unlock request. It also warns about an address
+// that points at this machine and about a plain http:// address of another
+// machine (clear text on the network).
 func publicURL(env *Env) []Result {
 	const check = "public URL"
 	if env.Settings == nil || env.Settings.PublicURL == "" {
@@ -136,6 +138,9 @@ func publicURL(env *Env) []Result {
 	}
 	if u, err := url.Parse(env.Settings.PublicURL); err == nil && thisMachine(u.Hostname()) {
 		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + env.Settings.PublicURL + " points at this machine, so the unlock links bots hand on (and the approval links in approk) only open on the MCPortal host; set it to the address the operator opens"}}
+	}
+	if u, err := url.Parse(env.Settings.PublicURL); err == nil && strings.EqualFold(u.Scheme, "http") {
+		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + env.Settings.PublicURL + " is plain http:// on another machine: the operator cookie is not marked Secure, and the operator password, unlock links and bot tokens cross the network in clear text; put TLS in front of MCPortal and use its https:// address (docs/deployment.md)"}}
 	}
 	return []Result{{OK, check, env.Settings.PublicURL}}
 }

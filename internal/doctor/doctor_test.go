@@ -95,8 +95,10 @@ func TestPublicURL(t *testing.T) {
 		t.Errorf("publicURL(unset) = %+v, want a warning", got)
 	}
 	for u, want := range map[string]Level{
-		"http://192.0.2.10:8080":        OK,
+		"http://192.0.2.10:8080":        Warn, // plain http on another machine
+		"HTTP://192.0.2.10:8080":        Warn,
 		"https://mcportal.example.com":  OK,
+		"http://mcportal.example.com":   Warn,
 		"http://localhost:8080":         Warn,
 		"http://LocalHost.:8080":        Warn,
 		"http://mcportal.localhost":     Warn,
@@ -104,7 +106,7 @@ func TestPublicURL(t *testing.T) {
 		"http://127.1.2.3":              Warn,
 		"http://[::1]:8080":             Warn,
 		"http://0.0.0.0:8080":           Warn,
-		"http://localhost.example.com/": OK,
+		"http://localhost.example.com/": Warn,
 	} {
 		env.Settings = &config.Settings{PublicURL: u}
 		if got := publicURL(&env); len(got) != 1 || got[0].Level != want {

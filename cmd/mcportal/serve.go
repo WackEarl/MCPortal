@@ -107,6 +107,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	if w := config.FilePermissionWarning(settings.ConfigPath, settings.ChildUID, settings.ChildGID); w != "" {
 		log.Warn(w)
 	}
+	if w := publicURLWarning(settings.PublicURL); w != "" {
+		log.Warn(w)
+	}
 
 	db, err := store.Open(ctx, settings.DataDir, clock.Real())
 	if err != nil {

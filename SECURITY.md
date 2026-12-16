@@ -26,12 +26,12 @@ The design is described in [docs/SPEC.md](docs/SPEC.md). In scope are, for examp
 
 - a bot calling a locked server, or a tool of it, without a matching grant, or using a single-call grant for other arguments or more than once,
 - a bot using another bot's token, grants or requests, or approving its own request,
-- a stdio server reading or changing MCPortal's database, keys or environment although it runs under its own UID (`MCPORTAL_CHILD_UID`),
+- a stdio server reading or changing MCPortal's database, keys or environment although it runs under the servers' UID (`MCPORTAL_CHILD_UID`),
 - secrets of the configuration (`${VAR}` values, headers, tokens) reaching logs, error messages or bots,
 - bypassing the password page's authentication, TOTP, CSRF protection or session limits,
 - a forged or replayed approk callback granting anything.
 
-Out of scope: a deployment that ignores [docs/deployment.md](docs/deployment.md) (for example stdio servers as root, or the Docker socket mounted into the container), and what an MCP server does with the access it was given; MCPortal decides whether a call reaches the server, not what the server does.
+Out of scope: a deployment that ignores [docs/deployment.md](docs/deployment.md) (for example stdio servers as root, or the Docker socket mounted into the container), and what an MCP server does with the access it was given; MCPortal decides whether a call reaches the server, not what the server does. This includes one stdio server attacking another: all stdio servers share one UID, `HOME` and file system, so a server can read the environment of another one (see [Users and permissions](docs/deployment.md#users-and-permissions)); `"type": "docker"` servers are separated from the others.
 
 ## Residual risk: approk as a second approval authority
 

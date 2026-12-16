@@ -1,7 +1,9 @@
 package upstream
 
 import (
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/WackEarl/mcportal/internal/config"
@@ -24,7 +26,7 @@ type scrubber struct {
 
 func newScrubber(srv *config.Server) scrubber {
 	if srv.Kind != config.KindHTTP {
-		return scrubber{}
+		return scrubber{r: newReplacer(localSecrets(srv))}
 	}
 	var pairs []string
 	add := func(secret, replacement string) {
@@ -55,10 +57,59 @@ func newScrubber(srv *config.Server) scrubber {
 			add(token, redacted)
 		}
 	}
+	return scrubber{r: newReplacer(pairs)}
+}
+
+func newReplacer(pairs []string) *strings.Replacer {
 	if len(pairs) == 0 {
-		return scrubber{}
+		return nil
 	}
-	return scrubber{r: strings.NewReplacer(pairs...)}
+	return strings.NewReplacer(pairs...)
+}
+
+// localSecrets returns the replacer pairs for a stdio or docker server: the
+// values of its env and of its `--name=value` arguments, which its child may
+// print. Other arguments are not scrubbed: they are mostly paths, package
+// names and flags, and operators put secrets in env. A value that spans
+// lines (a key file) is scrubbed line by line as well, because the log is cut
+// into lines.
+func localSecrets(srv *config.Server) []string {
+	var values []string
+	for _, k := range slices.Sorted(maps.Keys(srv.Env)) {
+		values = append(values, srv.Env[k])
+	}
+	for _, a := range srv.Args {
+		if strings.HasPrefix(a, "-") {
+			if _, v, ok := strings.Cut(a, "="); ok {
+				values = append(values, v)
+			}
+		}
+	}
+	var lines []string
+	for _, v := range values {
+		if strings.Contains(v, "\n") {
+			lines = append(lines, strings.Fields(v)...)
+		}
+	}
+	values = append(values, lines...)
+	// Longest first: the replacer tries its pairs in order.
+	slices.SortStableFunc(values, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, v := range values {
+		// A very short value would garble every text.
+		if len(v) >= minSecretLen {
+			pairs = append(pairs, v, redacted)
+		}
+	}
+	return pairs
+}
+
+// text returns s with the configured values removed.
+func (s scrubber) text(in string) string {
+	if s.r == nil {
+		return in
+	}
+	return s.r.Replace(in)
 }
 
 // scrubbedError has the text of err with the configured values removed and
