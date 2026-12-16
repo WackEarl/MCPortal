@@ -2,9 +2,14 @@ module github.com/WackEarl/mcportal/e2e
 
 go 1.27.5
 
-require github.com/modelcontextprotocol/go-sdk v1.9.1
+require (
+	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/mxschmitt/playwright-go v0.6401.0
+)
 
 require (
+	github.com/deckarep/golang-set/v2 v2.8.0 // indirect
+	github.com/go-stack/stack v1.8.1 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect

@@ -26,6 +26,10 @@ put() {
 	chmod 644 "$f"
 }
 
+# The tests keep the second-factor secret of the admin here once they have set
+# it up; a new stack knows nothing of an old one.
+rm -f "$out/approk_admin_totp"
+
 hex() { openssl rand -hex "$1"; }
 
 put mcportal_secret_key "$(hex 32)"

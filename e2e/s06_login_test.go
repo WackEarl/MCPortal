@@ -3,6 +3,8 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +30,12 @@ func adminTOTP(t testing.TB) string {
 	if totpSecret != "" {
 		return totpSecret
 	}
+	// A second run against the same stack finds the secret of the first.
+	secretFile := filepath.Join(stack.secrets, "approk_admin_totp")
+	if b, err := os.ReadFile(secretFile); err == nil {
+		totpSecret, totpLastUse = strings.TrimSpace(string(b)), time.Now().Unix()/30
+		return totpSecret
+	}
 	c := newAPIClient(t)
 	if r := c.login("admin", secret(t, "approk_bootstrap_password"), ""); r.Status != http.StatusOK {
 		t.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
@@ -38,6 +46,9 @@ func adminTOTP(t testing.TB) string {
 	}
 	now := time.Now()
 	c.must(http.MethodPost, "/api/v1/me/totp/confirm", map[string]any{"code": totpCode(s, now)})
+	if err := os.WriteFile(secretFile, []byte(s+"\n"), 0o600); err != nil {
+		t.Fatalf("keep the TOTP secret: %v", err)
+	}
 	totpSecret, totpLastUse = s, now.Unix()/30
 	return totpSecret
 }

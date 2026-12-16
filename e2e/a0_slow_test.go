@@ -12,12 +12,11 @@ import (
 // the clock has run out. E2E_FAST=1 skips them.
 
 const (
-	requestTTL      = 10 * time.Minute
-	denialCooldown  = 2 * time.Minute
-	clockMargin     = 20 * time.Second
-	cooldownMargin  = 15 * time.Second
-	approvalSettle  = 8 * time.Second // callback or poll, then the read-back
-	slowTestTimeout = requestTTL + 5*time.Minute
+	requestTTL     = 10 * time.Minute
+	denialCooldown = 2 * time.Minute
+	clockMargin    = 20 * time.Second
+	cooldownMargin = 15 * time.Second
+	approvalSettle = 8 * time.Second // callback or poll, then the read-back
 )
 
 // Scenario 3: a request that expires grants nothing. The approval that the
