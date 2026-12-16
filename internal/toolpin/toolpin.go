@@ -109,7 +109,9 @@ type Entry struct {
 	// PinnedHash is the hash of the approved definition; empty for New.
 	PinnedHash string
 	// Live is the definition the server lists (nil for Gone). If the server
-	// lists a name twice, the first entry that differs from the approval.
+	// lists a name twice, the first entry that differs from the approval. It
+	// is what is shown; for the read-only decision Apply counts, which looks
+	// at every entry of the name, not at Live alone.
 	Live *mcp.Tool
 	// Pinned is the approved definition (nil for New or when the stored
 	// definition cannot be read).
