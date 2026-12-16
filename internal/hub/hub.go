@@ -22,6 +22,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/ratelimit"
+	"github.com/WackEarl/mcportal/internal/secretscan"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -66,6 +67,11 @@ type Options struct {
 	OnCall func(CallEvent)
 	// Now is the clock of the call limits (time.Now if nil).
 	Now func() time.Time
+	// OnSecret, if set, is told about every call_tool in which a server with
+	// "secretScan" found a secret (see SecretEvent). It runs on the request's
+	// goroutine and must be fast. It is a notification: refusing a call or
+	// withholding a result does not depend on it.
+	OnSecret func(context.Context, SecretEvent)
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come
@@ -257,13 +263,32 @@ func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *tool
 // the log: an upstream error can carry a whole response body.
 const maxLoggedError = 500
 
+// maxScannedError is how many bytes of an error text are scanned for a secret
+// before the text is logged (cut to maxLoggedError characters).
+const maxScannedError = 64 << 10
+
 // fail logs internal details and returns the mapped tool error. The server
 // name is bot input (an unknown one is not bounded by anything), so the log
 // gets it cut like the message does.
 func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.CallToolResult, error) {
 	te := mapError(ctx, server, err)
-	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", truncate(err.Error(), maxLoggedError))
+	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", loggedError(err))
 	return errorResult(te), nil
+}
+
+// loggedError is the error text for the log: cut to maxLoggedError characters,
+// or, if it looks like it carries a secret (an upstream error can quote what it
+// was sent), only the kinds that were found. Server or not, scan or not: a
+// secret does not belong in a log line.
+func loggedError(err error) string {
+	text := err.Error()
+	// An error can be as long as a response body; the log line is cut to
+	// maxLoggedError characters, so what is looked at is a generous multiple of
+	// that, not all of it.
+	if r := secretscan.ScanText("error", text[:min(len(text), maxScannedError)]); !r.Clean() {
+		return "(text withheld, it looks like it contains a secret: " + strings.Join(r.KindList(), ", ") + ")"
+	}
+	return truncate(text, maxLoggedError)
 }
 
 // SetAccess replaces the per-bot access lists (the "bots" part of the
@@ -716,6 +741,19 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
+	// A secret in the arguments: after the schema check (the arguments are
+	// well-formed and the tool exists for the bot), before the call limit and
+	// the unlock gate, so that a call that is refused for it uses neither a call
+	// of the limit nor an approval, and never lands in an unlock request. A
+	// server that only warns reports it once the call is sent.
+	argMode, resMode := info.Config.ScanModes()
+	var reportWarned func()
+	if argMode != config.ScanOff {
+		var te *toolError
+		if reportWarned, te = h.scanArguments(ctx, info, a, argMode); te != nil {
+			return errorResult(te), nil
+		}
+	}
 	// The call limit comes after the filter and the schema check (a call that
 	// cannot work or a tool the bot may not see uses no call) and before the
 	// unlock gate (a call that is over the limit uses up no approval). The call
@@ -754,9 +792,16 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 			}
 		}
 	}
+	if reportWarned != nil {
+		reportWarned()
+	}
 	res, err := h.b.Call(ctx, a.Server, a.Tool, callArgs)
 	if err != nil {
-		return h.fail(ctx, ToolCallTool, a.Server, err)
+		res, _ = h.fail(ctx, ToolCallTool, a.Server, err)
+	}
+	if resMode != config.ScanOff {
+		// The mapped error too: it carries part of what the server said.
+		res = h.guardResult(ctx, info, a, res, resMode)
 	}
 	return res, nil
 }

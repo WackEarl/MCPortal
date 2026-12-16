@@ -216,10 +216,13 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		UnlockPage: unlockPage(db, settings.PublicURL),
 	}
 	var pm *portalMetrics
+	sw := newSecretWatch(log, db.Audit, pe.d.Emit)
+	hubOpts.OnSecret = sw.onSecret
 	if settings.MetricsEnabled() {
 		pm = newPortalMetrics(version, sv)
 		pe.attach(pm.reg)
 		hubOpts.OnCall = pm.onCall
+		sw.count = pm.onSecret
 	}
 	hb := hub.New(sv, hubOpts)
 	hb.SetUnlockVisible(cfg.HasUnlock())
@@ -548,6 +551,9 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 		}
 		if s.Error == "" && s.PinTools {
 			log.Info("tool pinning on: only approved tools are served; approve them with \"mcportal pin\"", "server", name)
+		}
+		if a, r := s.ScanModes(); s.Error == "" && (a != config.ScanOff || r != config.ScanOff) {
+			log.Info("secret detection on", "server", name, "arguments", a.String(), "results", r.String())
 		}
 		if s.Error == "" && len(s.RateLimits) > 0 {
 			log.Info("call limits", "server", name, "tools", slices.Sorted(maps.Keys(s.RateLimits)))

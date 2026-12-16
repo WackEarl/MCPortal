@@ -25,6 +25,7 @@ type portalMetrics struct {
 	reg      *metrics.Registry
 	calls    *metrics.Counter
 	duration *metrics.Histogram
+	secrets  *metrics.Counter
 }
 
 func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics {
@@ -37,6 +38,9 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 		duration: reg.NewHistogram("mcportal_tool_call_duration_seconds",
 			"Duration of call_tool requests, including waking the server and the unlock check.",
 			callBuckets, "server"),
+		secrets: reg.NewCounter("mcportal_secret_findings_total",
+			"Calls in which a server with secretScan found a secret, by server, direction (arguments, result) and action (warn, block).",
+			"server", "direction", "action"),
 	}
 	reg.NewGaugeFunc("mcportal_build_info", "Version of this MCPortal; the value is always 1.",
 		[]string{"version"}, func() []metrics.Sample { return []metrics.Sample{{Values: []string{version}, Value: 1}} })
@@ -81,4 +85,9 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 func (m *portalMetrics) onCall(ev hub.CallEvent) {
 	m.calls.Inc(ev.Server, ev.Tool, ev.Outcome)
 	m.duration.Observe(ev.Duration.Seconds(), ev.Server)
+}
+
+// onSecret counts one call in which a secret was found (secretWatch.count).
+func (m *portalMetrics) onSecret(server, direction, action string) {
+	m.secrets.Inc(server, direction, action)
 }

@@ -34,6 +34,9 @@ const (
 	// CodeToolsChanged is a call that was not sent because the tool list of a
 	// server with tool pinning changed while the server was woken for it.
 	CodeToolsChanged Code = "tools_changed"
+	// CodeSecretDetected is a call that was not sent, or a result that was
+	// withheld, because it contains what looks like a secret ("secretScan").
+	CodeSecretDetected Code = "secret_detected"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
