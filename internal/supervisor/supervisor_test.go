@@ -780,3 +780,88 @@ func TestReloadPublishesTheConfigBeforeTheActorTakesTheCommand(t *testing.T) {
 		t.Fatalf("Reload() error = %v", err)
 	}
 }
+
+// The function of WithBeforeSend runs after the server is ready and before
+// the call is sent, and only once, also when a read-only call is repeated.
+func TestBeforeSendRunsOnceBetweenStartAndSend(t *testing.T) {
+	h := newHarness(t, stdioCfg)
+	var started, sent, ran atomic.Int32
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		started.Add(1)
+		c := newFakeConn()
+		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+			if ran.Load() != 1 {
+				t.Errorf("sent with the function run %d times, want once before sending", ran.Load())
+			}
+			if sent.Add(1) == 1 {
+				return nil, transportErr()
+			}
+			return &mcp.CallToolResult{}, nil
+		}
+		return c, nil
+	})
+	ctx := WithBeforeSend(t.Context(), func(context.Context) error {
+		if started.Load() != 1 {
+			t.Errorf("function ran with %d starts, want the server started once", started.Load())
+		}
+		ran.Add(1)
+		return nil
+	})
+	if _, err := h.sv.Call(ctx, "s", "read", nil); err != nil {
+		t.Fatalf("Call(read) = %v", err)
+	}
+	if ran.Load() != 1 || sent.Load() != 2 {
+		t.Errorf("function ran %d times, call sent %d times, want 1 and 2", ran.Load(), sent.Load())
+	}
+}
+
+// A call that fails before it is sent never runs the function: that is what
+// keeps a single-call approval for the next try.
+func TestBeforeSendDoesNotRunWhenTheCallCannotBeSent(t *testing.T) {
+	h := newHarness(t, stdioCfg)
+	var ran atomic.Int32
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		return nil, errors.New("does not start")
+	})
+	ctx := WithBeforeSend(t.Context(), func(context.Context) error { ran.Add(1); return nil })
+	if _, err := h.sv.Call(ctx, "s", "echo", nil); err == nil {
+		t.Fatal("Call() on a server that does not start succeeded")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := h.sv.Call(cancelled, "s", "echo", nil); err == nil {
+		t.Fatal("Call() with a cancelled context succeeded")
+	}
+	if ran.Load() != 0 {
+		t.Errorf("function ran %d times for calls that were never sent", ran.Load())
+	}
+}
+
+// If the function fails the call is not sent, its error comes back unchanged
+// and the server stays up and usable.
+func TestBeforeSendFailureStopsTheCall(t *testing.T) {
+	h := newHarness(t, stdioCfg)
+	var sent atomic.Int32
+	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
+		c := newFakeConn()
+		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
+			sent.Add(1)
+			return &mcp.CallToolResult{}, nil
+		}
+		return c, nil
+	})
+	refused := errors.New("refused")
+	ctx := WithBeforeSend(t.Context(), func(context.Context) error { return refused })
+	if _, err := h.sv.Call(ctx, "s", "echo", nil); !errors.Is(err, refused) {
+		t.Fatalf("Call() = %v, want the error of the function", err)
+	}
+	if sent.Load() != 0 {
+		t.Error("the call was sent although the function refused it")
+	}
+	if _, err := h.sv.Call(t.Context(), "s", "echo", nil); err != nil {
+		t.Errorf("Call() after a refused call = %v, want the server to work", err)
+	}
+	if sent.Load() != 1 {
+		t.Errorf("sent = %d, want 1", sent.Load())
+	}
+}

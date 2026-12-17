@@ -15,8 +15,10 @@ import (
 // ticket asks for. While the version still shows the bug, the scenario does
 // not fail the run: it is listed in known-issues.md (job summary and the issue
 // of a red run) so that it cannot be forgotten. When the fix is in, the
-// scenario passes, the report says so, and the marker can go. With
-// E2E_STRICT_KNOWN=1 a known issue fails the run like any other finding.
+// scenario passes, the report says so (in its own paragraph above the table, in
+// the job summary and in the issue of a red run, and as a notice annotation of
+// the run), and the marker can go. With E2E_STRICT_KNOWN=1 a known issue fails
+// the run like any other finding.
 
 type knownResult struct {
 	ticket, what string
@@ -49,8 +51,11 @@ func knownIssue(t *testing.T, ticket, what string, check func() error) {
 	}
 }
 
-// writeKnownReport writes known-issues.md into the artifacts, and the same text
-// to the step summary of GitHub Actions when there is one.
+// writeKnownReport writes known-issues.md into the artifacts. The workflow puts
+// it into the job summary and into the summary that the issue of a red run is
+// made from. When a known issue has been fixed, the file starts with a paragraph
+// of its own for that, and a notice annotation says the same on the run page,
+// because a green run opens no issue.
 func writeKnownReport() {
 	knownMu.Lock()
 	defer knownMu.Unlock()
@@ -58,8 +63,21 @@ func writeKnownReport() {
 		return
 	}
 	sort.Slice(knownResults, func(i, j int) bool { return knownResults[i].ticket < knownResults[j].ticket })
+	var fixed []string
+	for _, k := range knownResults {
+		if !k.reproduced {
+			fixed = append(fixed, k.ticket)
+		}
+	}
 	var b strings.Builder
 	b.WriteString("### Known issues\n\n")
+	if len(fixed) > 0 {
+		msg := "fixed in this version: " + strings.Join(fixed, ", ") + ". Remove the knownIssue(...) marker of each in e2e/."
+		b.WriteString("> **Known issue " + msg + "**\n\n")
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			fmt.Printf("::notice title=E2E: known issue fixed::%s\n", msg)
+		}
+	}
 	b.WriteString("| Ticket | Scenario | State |\n|---|---|---|\n")
 	for _, k := range knownResults {
 		state := "fixed in this version, remove the marker"
@@ -69,12 +87,6 @@ func writeKnownReport() {
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", k.ticket, k.what, state)
 	}
 	_ = os.WriteFile(filepath.Join(stack.artifacts, "known-issues.md"), []byte(b.String()), 0o644) //nolint:gosec // a report, not a secret
-	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
-		if f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644); err == nil { //nolint:gosec // GitHub's own path
-			_, _ = f.WriteString("\n" + b.String())
-			_ = f.Close()
-		}
-	}
 }
 
 func oneLine(s string) string {
