@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A single call could be approved blind. Arguments larger than the approval field (8 KiB, or more once invisible characters are written out) were not sent to approk, but the run was created with only the statement that they were too large, and an approval still granted the call. Now no run is created for such a request (the bot is told that the approval service was not asked and that the operator decides on the password page or with `mcportal unlock`), and an approval that arrives anyway, for example from a run created before this version, grants nothing and ends the request. The service now also refuses `Decide` of a single call whose arguments were not kept in full, so the CLI cannot grant it either; a time window for the tool remains possible, as on the password page.
+- A single-call approval is no longer lost when the call fails before it is sent. It used to be used up at the gate, before the server was started: if the server did not start (`wake_timeout`, `server_down`) or the bot gave up, nothing had reached the server, but the approval was gone and the operator had to approve again. Now the gate only checks the grant, and the grant is used up right before the call is sent, after the server is ready; the use is still atomic, so two parallel calls never use one approval, and the second one is locked again. A call that fails after it was sent still uses the approval. The audit entry `grant_used` is written when the call is sent.
 
 ### Changed
 

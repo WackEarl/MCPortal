@@ -210,6 +210,7 @@ func TestClosedStoreReportsErrors(t *testing.T) {
 		},
 		"WindowUntil":    func(c context.Context) error { _, _, err := s.WindowUntil(c, "a", "m", "send"); return err },
 		"ConsumeOnce":    func(c context.Context) error { _, err := s.ConsumeOnce(c, "a", "m", "t", "h"); return err },
+		"HasOnce":        func(c context.Context) error { _, err := s.HasOnce(c, "a", "m", "t", "h"); return err },
 		"LastDenial":     func(c context.Context) error { _, _, err := s.LastDenial(c, "a", "m"); return err },
 		"RevokeGrants":   func(c context.Context) error { _, err := s.RevokeGrants(c, "a", "m", "x"); return err },
 		"ListGrants":     func(c context.Context) error { _, err := s.ListGrants(c); return err },
