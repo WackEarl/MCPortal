@@ -226,7 +226,9 @@ func totpCode(secret string, at time.Time) string {
 	sum := mac.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
 	n := (binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff) % 1_000_000
-	return fmt.Sprintf("%06d", n)
+	code := fmt.Sprintf("%06d", n)
+	rememberCode(code)
+	return code
 }
 
 func clip(s string, n int) string {
