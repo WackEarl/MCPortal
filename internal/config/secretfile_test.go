@@ -818,3 +818,48 @@ func FuzzSecretPath(f *testing.F) {
 		}
 	})
 }
+
+// The edge rule for server headers is the receiver's (a space or a tab,
+// tested with Trim and not TrimSpace) plus the byte order mark, and it
+// applies only to a header whose text holds "${file:", searched as written.
+func TestServerHeaderEdgeRuleScope(t *testing.T) {
+	dir, _, _ := secretTestDirs(t)
+	header := func(tmpl string) string {
+		return fmt.Sprintf(`{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"Authorization": %q}}}}`, tmpl)
+	}
+	good := putSecret(t, dir, "scope-good", leakValue+"\n")
+	nbsp := putSecret(t, dir, "scope-nbsp", "\u00a0"+leakValue+"\u00a0")
+	bom := putSecret(t, dir, "scope-bom", "\ufeff"+leakValue)
+
+	// A variable keeps working with a space and a tab at its edges, like a
+	// literal.
+	cfg := parseSecrets(t, dir, header("${KEY}"), map[string]string{"KEY": " " + leakValue + "\t"})
+	if msg := cfg.Servers["h"].Error; msg != "" {
+		t.Errorf("edge space from ${VAR}: Error = %q, want it accepted", msg)
+	}
+	// A no-break space is neither a space nor a tab: TrimSpace would refuse
+	// it, the receiver rule does not.
+	if msg := parseSecrets(t, dir, header("${file:"+nbsp+"}"), nil).Servers["h"].Error; msg != "" {
+		t.Errorf("no-break space at the edge: Error = %q, want it accepted", msg)
+	}
+	// The template is searched as written: a space in it that ends up at the
+	// edge of the value is refused, and so is the escape that leaves a
+	// literal "${file:" and a space behind.
+	// The text of the refusal is fixed: no value, and no length of it either.
+	const want = "headers.Authorization: the value starts or ends with a space or contains a byte order mark (a secret file saved by an editor, for example)"
+	for name, tmpl := range map[string]string{
+		"space after the reference":  "${file:" + good + "} ",
+		"space before the reference": " ${file:" + good + "}",
+		"escaped reference":          "$${file:x} ",
+		"bom":                        "${file:" + bom + "}",
+		"bom in the middle":          "a${file:" + bom + "}",
+	} {
+		if msg := parseSecrets(t, dir, header(tmpl), nil).Servers["h"].Error; msg != want {
+			t.Errorf("%s (%q): Error = %q, want %q", name, tmpl, msg, want)
+		}
+	}
+	// The escape without a space at the edge is just a literal text.
+	if msg := parseSecrets(t, dir, header("$${file:x}"), nil).Servers["h"].Error; msg != "" {
+		t.Errorf("escaped reference without a space: Error = %q, want it accepted", msg)
+	}
+}

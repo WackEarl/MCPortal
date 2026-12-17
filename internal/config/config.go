@@ -999,12 +999,16 @@ func (s *Server) substitute(rs *resolver) error {
 		if err == nil && strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
 			err = fmt.Errorf("headers.%s: the value contains a control character (a line break inside a secret file, for example)", k)
 		}
-		// A value from a secret file that starts or ends with a space, or has a
-		// byte order mark (a file saved by a Windows editor), would be sent
-		// and refused by the server without a hint: the same rule as for the
-		// headers of an event receiver. Only for values with a ${file:...}:
-		// a header that is written out in mcp.json worked with edge spaces
-		// before and keeps working.
+		// A value from a secret file that starts or ends with a space or a tab,
+		// or has a byte order mark (a file saved by a Windows editor), would be
+		// sent and refused by the server without a hint. The headers of an
+		// event receiver check only the space and the tab at the edges; here
+		// the byte order mark, anywhere in the value, is refused as well.
+		// Only for headers whose raw template contains "${file:": a header
+		// that is written out in mcp.json worked with edge spaces before and
+		// keeps working. The template is searched as written, so the escape
+		// "$${file:x}" counts as well, and a space in the template that ends up
+		// at the edge of the value is refused.
 		if err == nil && fromFile && (v != strings.Trim(v, " \t") || strings.ContainsRune(v, '\ufeff')) {
 			err = fmt.Errorf("headers.%s: the value starts or ends with a space or contains a byte order mark (a secret file saved by an editor, for example)", k)
 		}
