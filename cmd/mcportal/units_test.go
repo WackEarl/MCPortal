@@ -184,6 +184,26 @@ func TestUnlockPageLinks(t *testing.T) {
 	}
 }
 
+// The link a bot gets does not carry the user info of MCPORTAL_PUBLIC_URL,
+// also not a password with an unencoded / ? # or @.
+func TestUnlockPageLinkHasNoUserInfo(t *testing.T) {
+	db := openTestStore(t)
+	if err := db.SetPassword(t.Context(), "hash", "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, publicURL := range []string{
+		"https://svcacct:s3cret@portal.example",
+		"https://svcacct:s3/cret@portal.example",
+		"https://svcacct:s3?cret@portal.example",
+		"https://svcacct:s3#cret@portal.example",
+		"https://svcacct:1/s3cret@portal.example",
+	} {
+		if got := unlockPage(db, publicURL)(t.Context(), "r1"); got != "https://portal.example/unlock/r/r1" {
+			t.Errorf("link for %q = %q, want the request page without user info", publicURL, got)
+		}
+	}
+}
+
 func TestLineReaderWithoutTerminal(t *testing.T) {
 	lr := newLineReader(strings.NewReader("first\r\nsecond\n"), io.Discard)
 	for _, want := range []string{"first", "second"} {

@@ -292,7 +292,8 @@ Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=S
   - Failures are forgotten after an hour. The log line is `login failure from <ip>`.
 - **TOTP:** `mcportal totp enable` prints the secret and the otpauth URI and asks for a code before it switches TOTP on; the confirmation step cannot be reused for a login.
 - **Cookies:** cookies drop `Secure` only if `MCPORTAL_PUBLIC_URL` starts with `http://`.
-- **Bot link:** bots receive `unlockUrl` only if `MCPORTAL_PUBLIC_URL` is set and a password exists.
+- **Bot link:** bots receive `unlockUrl` only if `MCPORTAL_PUBLIC_URL` is set and a password exists. The link is made without the user info of the address (`user:password@`), so a password in `MCPORTAL_PUBLIC_URL` never reaches a bot.
+- **User info in `MCPORTAL_PUBLIC_URL`:** the start log and `mcportal doctor` print the address as `scheme://***@host`. Everything between `://` and the last `@` of the value counts as user info, also a password with an unencoded `/`, `?` or `#` (which makes the address unparsable); a `@` in the path or query of the address is therefore cut as well. Only user info is redacted, **on purpose** not a secret in the path, the query or the fragment: the address is the base address the operator opens and has nothing secret in it.
 
 ### 9.3 Storage
 SQLite (WAL, `busy_timeout`, foreign keys), embedded migrations. Tables: `clients`, `operator`, `sessions`, `unlock_requests`, `grants`, `approk_deliveries`, `tool_snapshots`, `tool_pins`, `audit`.
