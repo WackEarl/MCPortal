@@ -110,7 +110,7 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 		stderr: newRingBuffer(stderrLimit), stopped: make(chan struct{}),
 	}
 	// Attach before start, so that nothing the container writes is lost.
-	sb.stream, err = client.Attach(ctx, spec.Name, &stderrLog{ring: sb.stderr, log: log})
+	sb.stream, err = client.Attach(ctx, spec.Name, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
 	if err != nil {
 		sb.removeNow(ctx)
 		return nil, nil, err
@@ -195,11 +195,23 @@ func (s *sandbox) shutdown(ctx context.Context) {
 
 func (s *sandbox) stderrText() string { return s.stderr.String() }
 
+// drainStderr implements child: the stream is done when the demultiplexer
+// has passed on everything the container wrote.
+func (s *sandbox) drainStderr(wait time.Duration) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-s.stream.Done():
+	case <-t.C:
+	}
+}
+
 // stderrLog keeps the container's standard error in the ring buffer and logs
 // it line by line at debug level, like the stderr of a child process.
 type stderrLog struct {
 	ring     *ringBuffer
 	log      *slog.Logger
+	scrub    scrubber
 	buf      []byte
 	skipping bool // the rest of a line that was too long
 }
@@ -227,7 +239,7 @@ func (w *stderrLog) Write(p []byte) (int, error) {
 
 func (w *stderrLog) emit(truncated bool) {
 	line := bytes.ToValidUTF8(w.buf, nil)
-	w.log.Debug("child stderr", "line", string(line), "truncated", truncated)
+	w.log.Debug("child stderr", "line", w.scrub.text(string(line)), "truncated", truncated)
 	w.buf = w.buf[:0]
 }
 
