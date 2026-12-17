@@ -23,6 +23,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/doctor"
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/provision"
@@ -435,8 +436,11 @@ func logOperator(ctx context.Context, log *slog.Logger, db *store.Store, key *au
 }
 
 // unlockPage returns the links to requests on the password page for the
-// bots: only with MCPORTAL_PUBLIC_URL and while a password is set.
+// bots: only with MCPORTAL_PUBLIC_URL and while a password is set. The link
+// has no user info: a password in the address (a reverse proxy's basic auth)
+// does not go to the bots.
 func unlockPage(db *store.Store, publicURL string) func(context.Context, string) string {
+	publicURL = doctor.StripUserInfo(publicURL)
 	return func(ctx context.Context, id string) string {
 		if publicURL == "" {
 			return ""
