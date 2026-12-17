@@ -29,7 +29,7 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if *path == "" {
 		*path = settings.ConfigPath
 	}
-	cfg, err := config.Load(ctx, *path, os.LookupEnv)
+	cfg, err := config.Load(ctx, *path, os.LookupEnv, settings.ParseOptions()...)
 	if err != nil {
 		fmt.Fprintln(stderr, "config:", err)
 		return 1

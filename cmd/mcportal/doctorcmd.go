@@ -28,7 +28,7 @@ func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	fmt.Fprintln(stdout, "mcportal", version)
 	// A config that cannot be loaded is a finding of "mcportal validate";
 	// the doctor then has no bots to check.
-	cfg, _ := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
+	cfg, _ := config.Load(ctx, settings.ConfigPath, os.LookupEnv, settings.ParseOptions()...)
 	rs := doctor.Run(ctx, doctor.Env{Settings: settings, Getenv: getenv, Euid: os.Geteuid(), Provision: provisionOptions(settings, cfg)})
 	for _, r := range rs {
 		fmt.Fprintf(stdout, "%-5s %s: %s\n", r.Level, r.Check, r.Detail)
