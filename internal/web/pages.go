@@ -407,7 +407,7 @@ func (p *Pages) view(r store.UnlockRequest) requestView {
 	v := requestView{UnlockRequest: r}
 	v.Max, v.Locked = p.opts.Unlock.MaxMinutes(r.Server)
 	v.Reason = unlock.EscapeInvisible(r.Reason)
-	if r.Minutes == 0 && r.ArgsSize <= store.MaxStoredArguments && r.Arguments != "" {
+	if r.Minutes == 0 && unlock.ShownInFull(r) {
 		v.Arguments, v.Full = prettyArgs(r.Arguments), true
 	}
 	v.TooLarge = r.ArgsSize > store.MaxStoredArguments

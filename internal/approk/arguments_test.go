@@ -3,10 +3,10 @@ package approk_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/unlock"
@@ -95,9 +95,11 @@ func TestRunOfASingleCallEscapesInvisibleCharacters(t *testing.T) {
 	}
 }
 
-// Arguments that are too large to show are not cut: the run says so, and
-// nothing of them is sent.
-func TestRunOfASingleCallSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
+// Arguments that are too large to show are not cut and not hidden behind a
+// statement either: an approver who cannot read the call must not be asked
+// to approve it, so approk gets no run. The request stays open for the
+// password page and the CLI, and the bot is told why.
+func TestSingleCallWithArgumentsTooLargeToShowGetsNoRun(t *testing.T) {
 	tests := []struct{ name, args string }{
 		{"larger than the password page keeps", `{"data":"` + strings.Repeat("x", store.MaxStoredArguments) + `"}`},
 		{"larger once invisible characters are written out", `{"data":"` + strings.Repeat("\u200b", 2000) + `"}`},
@@ -105,21 +107,30 @@ func TestRunOfASingleCallSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
-			r := gateCall(t, e, tt.args)
-			params, reason, raw := lastRequest(t, e)
-			got, _ := params["arguments"].(string)
-			var size int
-			if n, err := fmt.Sscanf(got, "[too large to show: %d bytes]", &size); err != nil || n != 1 || size < 6000 {
-				t.Errorf("arguments = %q, want the statement that they are too large to show", got)
+			le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{
+				Bot: "alpha", Server: "mail", Tool: "send_mail", Args: json.RawMessage(tt.args),
+			}))
+			if !ok || le.Request.RunID != "" || !strings.Contains(le.ApprovalError, "too large to show") {
+				t.Fatalf("Gate() = %+v, want a pending request without a run and the reason", le)
 			}
-			want := fmt.Sprintf("MCPortal unlock request %s: one call of send_mail on mail; the arguments are too large to show (%d bytes)", r.ID[:8], size)
-			if reason != want {
-				t.Errorf("reason = %q, want %q", reason, want)
-			}
-			if strings.Contains(raw, "xxxx") || strings.Contains(raw, "\u200b") {
-				t.Errorf("part of the arguments was sent: %.200s", raw)
+			if n := len(e.fake.Bodies()); n != 0 {
+				t.Errorf("approk got %d run requests, want none", n)
 			}
 		})
+	}
+}
+
+// The client itself refuses such a call, whatever the caller does.
+func TestClientRefusesASingleCallThatCannotBeShown(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.client.Request(t.Context(), unlock.ApprovalRequest{
+		RequestID: "request-1", Server: "mail", Tool: "send_mail", Code: "ABC234", Bot: "alpha", ArgsSize: 20000, TTL: time.Minute,
+	})
+	if !errors.Is(err, unlock.ErrArgumentsNotShown) {
+		t.Errorf("Request() = %v, want ErrArgumentsNotShown", err)
+	}
+	if n := len(e.fake.Bodies()); n != 0 {
+		t.Errorf("approk got %d run requests, want none", n)
 	}
 }
 
@@ -149,14 +160,21 @@ func TestRunOfASingleCallFallsBackToTheReason(t *testing.T) {
 	}
 }
 
-func TestFallbackReasonSaysWhenTheArgumentsAreTooLarge(t *testing.T) {
+// An approval service whose action has no parameter for the arguments gets
+// no run for arguments that are too large either: the approver could not read
+// the call, and the reason must not stand in for it.
+func TestNoRunForTooLargeArgumentsWithoutAnArgumentsParameter(t *testing.T) {
 	e := newEnv(t)
 	e.fake.NoArgumentsParam = true
 	args := `{"data":"` + strings.Repeat("x", store.MaxStoredArguments) + `"}`
-	gateCall(t, e, args)
-	_, reason, raw := lastRequest(t, e)
-	if !strings.Contains(reason, "the arguments are too large to show (") || strings.Contains(raw, "xxxx") {
-		t.Errorf("reason = %q, want the statement and none of the arguments", reason)
+	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(t.Context(), unlock.Call{
+		Bot: "alpha", Server: "mail", Tool: "send_mail", Args: json.RawMessage(args),
+	}))
+	if !ok || le.Request.RunID != "" || !strings.Contains(le.ApprovalError, "too large to show") {
+		t.Fatalf("Gate() = %+v, want a pending request without a run and the reason", le)
+	}
+	if n := len(e.fake.Bodies()); n != 0 {
+		t.Errorf("approk got %d run requests, want none", n)
 	}
 }
 
