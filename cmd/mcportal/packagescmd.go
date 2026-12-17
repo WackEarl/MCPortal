@@ -135,7 +135,7 @@ func loadForPackages(ctx context.Context, path string, stderr io.Writer, getenv 
 	if path == "" {
 		path = settings.ConfigPath
 	}
-	cfg, err := config.Load(ctx, path, os.LookupEnv)
+	cfg, err := config.Load(ctx, path, os.LookupEnv, settings.ParseOptions()...)
 	if err != nil {
 		fmt.Fprintln(stderr, "config:", err)
 		return nil, nil, 1

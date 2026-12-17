@@ -46,7 +46,7 @@ var eventFields = map[string]bool{"url": true, "secret": true, "events": true, "
 // receiver switches that receiver off with a warning, so a typo can never
 // send events to a place the operator did not mean. Warnings never contain
 // URLs, secrets or other resolved values.
-func parseEvents(raw json.RawMessage, lookup LookupFunc, servers map[string]*Server) ([]events.Receiver, []string, error) {
+func parseEvents(raw json.RawMessage, rs *resolver, servers map[string]*Server) ([]events.Receiver, []string, error) {
 	if s := string(bytes.TrimSpace(raw)); s == "null" {
 		return nil, nil, nil
 	}
@@ -61,7 +61,7 @@ func parseEvents(raw json.RawMessage, lookup LookupFunc, servers map[string]*Ser
 			warnings = append(warnings, fmt.Sprintf("events: %q is not a valid receiver name (a-z, 0-9, _ and -, at most 32 characters); it is off", name))
 			continue
 		}
-		r, err := parseReceiver(name, entries[name], lookup)
+		r, err := parseReceiver(name, entries[name], rs)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("events.%s: %v; it is off", name, err))
 			continue
@@ -78,7 +78,7 @@ func parseEvents(raw json.RawMessage, lookup LookupFunc, servers map[string]*Ser
 	return out, warnings, nil
 }
 
-func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.Receiver, error) {
+func parseReceiver(name string, raw json.RawMessage, rs *resolver) (events.Receiver, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return events.Receiver{}, errors.New("the entry must be an object")
@@ -90,14 +90,14 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 	}
 	r := events.Receiver{Name: name, Timeout: DefaultEventTimeout, Retries: DefaultEventRetries}
 
-	rawURL, err := stringField(fields, "url", lookup)
+	rawURL, err := stringField(fields, "url", rs, false)
 	if err != nil {
 		return r, err
 	}
 	if r.URL, err = checkEventURL(rawURL); err != nil {
 		return r, err
 	}
-	if r.Secret, err = stringField(fields, "secret", lookup); err != nil {
+	if r.Secret, err = stringField(fields, "secret", rs, true); err != nil {
 		return r, err
 	}
 	if len(r.Secret) < MinEventSecret {
@@ -130,7 +130,7 @@ func parseReceiver(name string, raw json.RawMessage, lookup LookupFunc) (events.
 		}
 	}
 	if v, ok := fields["headers"]; ok {
-		if r.Headers, err = parseEventHeaders(v, lookup); err != nil {
+		if r.Headers, err = parseEventHeaders(v, rs); err != nil {
 			return r, err
 		}
 	}
@@ -164,11 +164,11 @@ var reservedEventHeaders = map[string]bool{
 const reservedHeaderPrefix = "X-Mcportal-"
 
 // parseEventHeaders reads "headers": a non-empty object of header name to
-// string, the values with ${VAR} expanded. It returns the headers under their
+// string, the values with ${VAR} and ${file:...} expanded. It returns the headers under their
 // canonical names. The errors name the problem and, for a valid name, the
 // header; they never contain a value (usually a secret) and never echo an
 // invalid name.
-func parseEventHeaders(raw json.RawMessage, lookup LookupFunc) (map[string]string, error) {
+func parseEventHeaders(raw json.RawMessage, rs *resolver) (map[string]string, error) {
 	in, err := decodeHeaderObject(raw)
 	switch {
 	case errors.Is(err, errDuplicateKey):
@@ -195,12 +195,9 @@ func parseEventHeaders(raw json.RawMessage, lookup LookupFunc) (map[string]strin
 		if err := json.Unmarshal(in[name], &s); err != nil || s == "" {
 			return nil, fmt.Errorf("header %q must have a non-empty string value", canon)
 		}
-		v, err := Expand(s, lookup)
+		v, err := rs.expand(s, true)
 		if err != nil {
-			if mv, ok := errors.AsType[*MissingVarError](err); ok {
-				return nil, fmt.Errorf("header %q: %w", canon, mv)
-			}
-			return nil, fmt.Errorf("header %q: invalid ${...} expression", canon)
+			return nil, fmt.Errorf("header %q: %w", canon, safeExpandError(err))
 		}
 		switch {
 		case v == "":
@@ -285,9 +282,9 @@ func nameList(raw json.RawMessage, field string, valid func(string) bool) ([]str
 	return names, nil
 }
 
-// stringField reads a required string field and substitutes ${VAR}. The
-// error never contains the value.
-func stringField(fields map[string]json.RawMessage, key string, lookup LookupFunc) (string, error) {
+// stringField reads a required string field and substitutes ${VAR} (and
+// ${file:...} if allowFile). The error never contains the value.
+func stringField(fields map[string]json.RawMessage, key string, rs *resolver, allowFile bool) (string, error) {
 	v, ok := fields[key]
 	if !ok {
 		return "", fmt.Errorf("missing %q", key)
@@ -296,12 +293,9 @@ func stringField(fields map[string]json.RawMessage, key string, lookup LookupFun
 	if err := json.Unmarshal(v, &s); err != nil || s == "" {
 		return "", fmt.Errorf("%q must be a non-empty string", key)
 	}
-	out, err := Expand(s, lookup)
+	out, err := rs.expand(s, allowFile)
 	if err != nil {
-		if mv, ok := errors.AsType[*MissingVarError](err); ok {
-			return "", fmt.Errorf("%q: %w", key, mv)
-		}
-		return "", fmt.Errorf("%q: invalid ${...} expression", key)
+		return "", fmt.Errorf("%q: %w", key, safeExpandError(err))
 	}
 	if out == "" {
 		return "", fmt.Errorf("%q is empty", key)

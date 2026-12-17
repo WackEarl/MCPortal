@@ -42,7 +42,7 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 	limits := func(string) (int, bool) { return 0, false }
 	var toolLocked func(server, tool string) bool
 	if needConfig {
-		cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
+		cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv, settings.ParseOptions()...)
 		if err != nil {
 			return nil, err
 		}
