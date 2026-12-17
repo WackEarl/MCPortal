@@ -647,6 +647,23 @@ func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Dura
 	return len(gone), shortened, nil
 }
 
+// HasOnce reports whether a matching single-call grant exists. It uses
+// nothing up and decides nothing: a caller that acts on the answer must
+// still call ConsumeOnce, which is the only step that two concurrent calls
+// cannot both win.
+func (s *Store) HasOnce(ctx context.Context, bot, server, tool, argHash string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM grants WHERE bot = ? AND server = ? AND kind = 'once' AND tool = ? AND arg_hash = ? AND expires_at > ? LIMIT 1`,
+		bot, server, tool, argHash, ms(s.clock.Now())).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("look up grant: %w", err)
+	}
+	return true, nil
+}
+
 // ConsumeOnce uses up a matching single-call grant. It reports whether one
 // existed; two concurrent calls never consume the same grant.
 func (s *Store) ConsumeOnce(ctx context.Context, bot, server, tool, argHash string) (bool, error) {
