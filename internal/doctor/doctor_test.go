@@ -115,6 +115,40 @@ func TestPublicURL(t *testing.T) {
 	}
 }
 
+func TestRedactURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                    "",
+		"https://mcportal.example.com":        "https://mcportal.example.com",
+		"http://a:b@host":                     "http://***@host",
+		"http://a:b@host:8080/base?x=1#f":     "http://***@host:8080/base?x=1#f",
+		"http://a@b@host/p":                   "http://***@host/p",
+		"http://user:pa ss@host":              "http://***@host",
+		"https://host/path/with@sign":         "https://host/path/with@sign",
+		"https://host/?next=http://u:p@other": "https://host/?next=http://u:p@other",
+		"no scheme a:b@host":                  "no scheme a:b@host",
+	} {
+		if got := RedactURL(in); got != want {
+			t.Errorf("RedactURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Whatever the level, the report does not print a password that is part of
+// MCPORTAL_PUBLIC_URL.
+func TestPublicURLDoesNotPrintTheUserInfo(t *testing.T) {
+	for _, u := range []string{
+		"https://svcacct:s3cret@mcportal.example.com",
+		"http://svcacct:s3cret@mcportal.example.com",
+		"http://svcacct:s3cret@localhost:8080",
+	} {
+		env := Env{Settings: &config.Settings{PublicURL: u}}
+		got := publicURL(&env)
+		if len(got) != 1 || strings.Contains(got[0].Detail, "s3cret") || strings.Contains(got[0].Detail, "svcacct") || !strings.Contains(got[0].Detail, "***@") {
+			t.Errorf("publicURL(%s) = %+v, want the user info replaced by ***@", u, got)
+		}
+	}
+}
+
 func TestHealthyInstallation(t *testing.T) {
 	env := baseEnv(t)
 	if env.Euid == int(*env.Settings.ChildUID) {
