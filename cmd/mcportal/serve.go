@@ -97,7 +97,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	seedConfig(log, settings.ConfigPath, examples.DefaultMCPJSON)
 	// The watcher's baseline is exactly the content loaded here, so no
 	// change between loading and watching is lost.
-	watcher := config.NewWatcher(settings.ConfigPath, os.LookupEnv, clock.Real())
+	watcher := config.NewWatcher(settings.ConfigPath, os.LookupEnv, clock.Real(), settings.ParseOptions()...)
 	cfg, err := watcher.Load(ctx)
 	if err != nil {
 		return err

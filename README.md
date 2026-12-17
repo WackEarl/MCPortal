@@ -236,6 +236,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_SECRET_KEY` | 32 bytes (`openssl rand -hex 32`) that encrypt the TOTP secret |
 | `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data, not from each other (all stdio servers share this one user), and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
 | `MCPORTAL_PACKAGES`, `MCPORTAL_PACKAGES_LOCK` | Directory of the installed [fixed packages](docs/deployment.md#fixed-packages) (default `/packages`) and their lock file (default `lock.json` in it) |
+| `MCPORTAL_SECRETS_DIR` | Directory of the files that `${file:/secrets/name}` in `mcp.json` may read (default `/secrets`; mount it read-only). See [Secrets from files](docs/deployment.md#secrets-from-files) |
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |

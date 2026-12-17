@@ -79,6 +79,41 @@ To use it, mount a directory or a volume at `/config` instead of the single file
 
 Without a mount at `/config` the file is written into the container and is gone when the container is recreated (the next start writes the example again, which discards your edits): always mount `/config`. Mounting a host directory works the same, if root can write to it (owner root, or `chown root:root`; the image drops `DAC_OVERRIDE`). Do not bind-mount a single `./mcp.json` that does not exist yet: Docker creates a directory of that name and MCPortal leaves it alone. Change the file later with `docker compose cp mcportal:/config/mcp.json .`, edit, and `docker compose cp mcp.json mcportal:/config/mcp.json` (then `docker compose exec mcportal chmod 600 /config/mcp.json`; `cp` into a running container keeps the owner of the copy), or by editing it in the volume on the host.
 
+## Secrets from files
+
+`${VAR}` is read from the environment of the container, and that is fixed when the container is created: a new or changed token (the token of a bot for a Vikunja server, the bearer key of an event receiver) means a recreate and a short outage for every bot. With `${file:/secrets/name}` the value comes from a file instead, and a reload (every 2 s) is enough.
+
+```yaml
+services:
+  mcportal:
+    volumes:
+      - ./secrets:/secrets:ro   # root:root, directory 0755, files 0400
+```
+
+```json
+{
+  "mcpServers": {
+    "tasks": {"url": "https://tasks.example.com/mcp", "headers": {"Authorization": "Bearer ${file:/secrets/tasks_token}"}},
+    "github": {"command": "github-mcp-server", "env": {"GITHUB_TOKEN": "${file:/secrets/github_token}"}}
+  },
+  "events": {"ops": {"url": "https://hooks.example.com/mcportal", "secret": "${file:/secrets/events_secret}",
+                    "headers": {"Authorization": "Bearer ${file:/secrets/hook_key}"}}}
+}
+```
+
+```sh
+umask 077
+printf '%s' "$NEW_TOKEN" > secrets/tasks_token.new && mv secrets/tasks_token.new secrets/tasks_token   # atomic
+```
+
+- **Where it works.** `env` and `headers` of a server, `secret` and `headers` of an event receiver. Not in `command`, `args` or `url` (the process list and the logs show them): that is a `config_error` for the server, and the receiver is off. There is no `${file:…:-default}`, and no `${VAR_FILE}` convention: only this explicit form.
+- **Which files.** An absolute, clean path below `MCPORTAL_SECRETS_DIR` (default `/secrets`) made of letters, digits and `. _ - / + @ = , :`. A link may point anywhere inside the directory (a mounted secret volume is made of links) but never out of it. A regular file of at most 64 KiB, not empty, without a NUL byte; only the trailing line break is cut off, so `echo token > file` is fine and a value with spaces keeps them.
+- **Reload.** MCPortal reads the files again at every poll and compares the value, not the size or the time of the file. A changed token restarts only the servers that use it and replaces only the receivers that use it; the others are not touched. Touching a file, or adding a line break, changes nothing. A file that is rewritten in place can be read half-written: write next to it and `mv` it over, as above. A new file that a config already names is picked up when it appears.
+- **A broken file** (missing, unreadable, too large, empty, a link out of the directory) puts only the servers that use it out of service (`config_error`, the message names the path and the problem) and switches off only the receivers that use it, like a missing `${VAR}`. The server comes back by itself at the next reload after the file is fixed. `mcportal validate` shows it.
+- **Permissions.** Like the config file: a secret file that every user, or the servers' UID or GID, can read or write gives a warning (at start, at every reload, in `mcportal validate`). Use mode `0400`, owned by root, in a directory that the servers cannot write; mount it read-only. With a bind mount the mode of the host file counts. Container secrets are `0444` by default, hence a warning rather than a refusal.
+- **No values in output.** Logs, errors, warnings, status, audit log, events, metrics and `mcportal doctor` name the path and the problem, never the content. A path that is not a plain path is not repeated in a message either.
+- **Other directory.** `MCPORTAL_SECRETS_DIR=/run/secrets` serves Docker's file-based secrets. Setting it to `/` is refused.
+
 ## Provisioning from files
 
 MCPortal can create the operator password and the bots' tokens at start from files, so that nobody has to run a command in the container or copy a value out of it. You hand the files over (container secrets, a mounted directory), MCPortal reads them.
@@ -353,11 +388,11 @@ Some webhook endpoints (the trigger of a routine or automation of a bot platform
 }
 ```
 
-- **The value of a header is a secret.** Put the key in the environment (`${HOMEY_WEBHOOK_KEY}`), not into `mcp.json`, and keep `mcp.json` readable only by the user MCPortal runs as. MCPortal never writes a header value to a log line, a warning, a metric, the status page or the audit log. The `secret` is still required (it signs `X-Mcportal-Signature`); a receiver that does not verify the signature just gets a secret nobody checks.
-- At most 8 headers per receiver. A value may use `${VAR}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
+- **The value of a header is a secret.** Put the key in the environment (`${HOMEY_WEBHOOK_KEY}`) or in a file (`${file:/secrets/hook_key}`, see [Secrets from files](#secrets-from-files)), not into `mcp.json`, and keep `mcp.json` readable only by the user MCPortal runs as. MCPortal never writes a header value to a log line, a warning, a metric, the status page or the audit log. The `secret` is still required (it signs `X-Mcportal-Signature`); a receiver that does not verify the signature just gets a secret nobody checks.
+- At most 8 headers per receiver. A value may use `${VAR}` or `${file:…}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
 - The names MCPortal sets itself cannot be overridden: every `X-Mcportal-*`, `Content-Type`, `Content-Length`, `Host`, `User-Agent`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` and `Expect`. Names are not case-sensitive, so `authorization` and `Authorization` are the same header and may not both be listed.
 - A bad entry switches only that receiver off, with a warning that names the problem and the header name, never the value. A reload that changes a header replaces the receiver (what is queued for the old one is dropped and counted).
-- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
+- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, keep the key in a file (`${file:/secrets/hook_key}`) and replace the file, or put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
 
 ## Upgrade and backup
 

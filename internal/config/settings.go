@@ -68,9 +68,19 @@ type Settings struct {
 	// lock file, default lock.json inside PackagesDir.
 	PackagesDir  string
 	PackagesLock string
+	// SecretsDir (MCPORTAL_SECRETS_DIR, default /secrets) is the directory
+	// that the files of ${file:...} references in mcp.json must be in.
+	SecretsDir string
 	// UpdateCheck (MCPORTAL_UPDATE_CHECK) lets the status page ask GitHub,
 	// now and then, for the latest release. On by default.
 	UpdateCheck bool
+}
+
+// ParseOptions are the options of Parse, Load and NewWatcher that come from
+// the settings: the directory of the ${file:...} references and the IDs of
+// the servers (for the permission warning of the secret files).
+func (s *Settings) ParseOptions() []Option {
+	return []Option{WithSecretsDir(s.SecretsDir), WithChildIDs(s.ChildUID, s.ChildGID)}
 }
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
@@ -160,6 +170,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	s.OperatorFile = getenv("MCPORTAL_OPERATOR_PASSWORD_FILE")
 	str(&s.PackagesDir, "MCPORTAL_PACKAGES", "/packages")
 	str(&s.PackagesLock, "MCPORTAL_PACKAGES_LOCK", "")
+	str(&s.SecretsDir, "MCPORTAL_SECRETS_DIR", DefaultSecretsDir)
 	var update string
 	str(&update, "MCPORTAL_UPDATE_CHECK", "true")
 	num(&s.BotRate, "MCPORTAL_BOT_RATE", 50, 0, 100000)
@@ -207,6 +218,10 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	if s.PackagesLock != "" && !filepath.IsAbs(s.PackagesLock) {
 		return nil, errors.New("MCPORTAL_PACKAGES_LOCK must be an absolute path")
 	}
+	if !filepath.IsAbs(s.SecretsDir) || filepath.Clean(s.SecretsDir) == "/" {
+		return nil, errors.New("MCPORTAL_SECRETS_DIR must be an absolute path to a directory, not /")
+	}
+	s.SecretsDir = filepath.Clean(s.SecretsDir)
 	if err := s.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}
