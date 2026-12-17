@@ -18,8 +18,9 @@ import (
 // is here for what only a browser shows: that the approval page names the
 // request and can be used with the keyboard and with a finger, and that the
 // pages of approk and MCPortal pass a first accessibility check on a desktop
-// and on a 390 px phone, in the light and the dark theme. Screenshots and
-// Playwright traces go to the artifacts. E2E_BROWSER=0 skips all of it.
+// and on a 390 px phone, in the light and the dark theme. Screenshots go to the
+// artifacts, and so does the Playwright trace of a test that failed (see
+// newPage). E2E_BROWSER=0 skips all of it.
 
 // profile is a way to look at a page.
 type profile struct {
@@ -97,8 +98,13 @@ func artifactPath(t *testing.T, dir, name string) string {
 
 // newPage opens a fresh browser context (own cookies) in the profile. It has a
 // fake client address, like the API clients, so that the logins of one test do
-// not count against the limits of another. The Playwright trace of the context
-// is written to the artifacts when the test ends.
+// not count against the limits of another.
+//
+// The Playwright trace of the context holds what the page sent and saw: the
+// passwords typed in, a one-time code and the session cookies of this run. It
+// is written to the artifacts only when the test failed (it is what one needs
+// then), and the values of this run's secrets are blanked in it first
+// (redactTrace). The artifact of a run is public in a public repository.
 func newPage(t *testing.T, br playwright.Browser, p profile) (playwright.Page, *pageLog) {
 	t.Helper()
 	opts := playwright.BrowserNewContextOptions{
@@ -122,10 +128,27 @@ func newPage(t *testing.T, br playwright.Browser, p profile) (playwright.Page, *
 		t.Fatalf("start trace: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := bc.Tracing().Stop(artifactPath(t, "traces", t.Name()+"-"+p.name+".zip")); err != nil {
-			t.Logf("write trace: %v", err)
+		defer func() { _ = bc.Close() }()
+		if !t.Failed() {
+			_ = bc.Tracing().Stop() // no path: the trace is dropped
+			return
 		}
-		_ = bc.Close()
+		var cookies []string
+		if cs, err := bc.Cookies(); err == nil {
+			for _, c := range cs {
+				cookies = append(cookies, c.Value)
+			}
+		}
+		file := artifactPath(t, "traces", t.Name()+"-"+p.name+".zip")
+		if err := bc.Tracing().Stop(file); err != nil {
+			t.Logf("write trace: %v", err)
+			return
+		}
+		if err := redactTrace(file, append(secretValues(), cookies...)); err != nil {
+			// An unredacted trace must not stay in the artifacts.
+			_ = os.Remove(file)
+			t.Logf("trace dropped, it could not be redacted: %v", err)
+		}
 	})
 	page, err := bc.NewPage()
 	if err != nil {
@@ -232,7 +255,8 @@ const smallTargets = `(min) => {
     if (cs.visibility === 'hidden' || cs.display === 'none') continue;
     const r = e.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue;
-    if (r.width < min || r.height < min) {
+    // half a pixel of rounding is not a small target (a 43.6 px button is 44)
+    if (r.width + 0.5 < min || r.height + 0.5 < min) {
       // a link inside a sentence is exempt, like in WCAG 2.5.8
       if (e.tagName === 'A' && cs.display === 'inline') continue;
       out.push(e.tagName.toLowerCase() + ' "' + (e.innerText || e.value || e.getAttribute('aria-label') || '').trim().slice(0, 30) + '" ' + Math.round(r.width) + 'x' + Math.round(r.height));

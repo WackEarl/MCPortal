@@ -9,6 +9,23 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: deps
+  # The end-to-end tests are a module of their own (e2e/). Like the others,
+  # Dependabot only opens pull requests; nothing here merges by itself.
+  - package-ecosystem: gomod
+    directory: /e2e
+    schedule:
+      interval: weekly
+    groups:
+      e2e-go-dependencies:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+  - package-ecosystem: npm
+    directory: /e2e/axe
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
   - package-ecosystem: github-actions
     directory: /
     schedule:
