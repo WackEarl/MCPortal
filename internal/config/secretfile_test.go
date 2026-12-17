@@ -574,10 +574,61 @@ func TestServerHeaderWithControlCharacter(t *testing.T) {
 	if msg := cfg.Servers["h"].Error; !strings.HasPrefix(msg, "headers.X-Key: ") || strings.Contains(msg, leakValue) {
 		t.Errorf("Error = %q", msg)
 	}
+	// DEL is a control character as well, from a variable, a literal and a file.
+	del := putSecret(t, dir, "del", "a\x7fb")
+	for name, js := range map[string]string{
+		"variable": `{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"X-Key": "${KEY}"}}}}`,
+		"literal":  `{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"X-Key": "a\u007fb"}}}}`,
+		"file":     fmt.Sprintf(`{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"X-Key": "${file:%s}"}}}}`, del),
+	} {
+		cfg = parseSecrets(t, dir, js, map[string]string{"KEY": "a\x7fb"})
+		if msg := cfg.Servers["h"].Error; !strings.HasPrefix(msg, "headers.X-Key: ") || strings.Contains(msg, "a\x7fb") {
+			t.Errorf("DEL from a %s: Error = %q, want a refusal that names the header", name, msg)
+		}
+	}
 	// A tab is a legal character of a header value.
 	cfg = parseSecrets(t, dir, `{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"X-Key": "a\tb"}}}}`, nil)
 	if cfg.Servers["h"].Error != "" {
 		t.Errorf("Error = %q for a tab", cfg.Servers["h"].Error)
+	}
+}
+
+// A secret file saved by an editor can start with a byte order mark or have
+// spaces at its edges. The header would be sent and refused by the server
+// with a 401 and no hint, so the config says so, as it does for the headers of
+// an event receiver, and never with the value in the text. A header that is
+// written out in mcp.json keeps working with spaces at its edges.
+func TestServerHeaderFromFileWithBOMOrEdgeSpace(t *testing.T) {
+	dir, _, _ := secretTestDirs(t)
+	header := func(tmpl string) string {
+		return fmt.Sprintf(`{"mcpServers": {"h": {"url": "https://h.example/mcp", "headers": {"Authorization": %q}}}}`, tmpl)
+	}
+	for name, content := range map[string]string{
+		"bom":            "\ufeff" + leakValue,
+		"leading space":  " " + leakValue,
+		"trailing tab":   leakValue + "\t",
+		"trailing space": leakValue + " \n",
+	} {
+		p := putSecret(t, dir, strings.ReplaceAll(name, " ", "-"), content)
+		for _, tmpl := range []string{"${file:" + p + "}", "Bearer ${file:" + p + "}"} {
+			msg := parseSecrets(t, dir, header(tmpl), nil).Servers["h"].Error
+			// "Bearer " + a value with a space at its start has a space inside,
+			// not at the edge: only the byte order mark counts there.
+			inside := strings.HasPrefix(tmpl, "Bearer") && name != "bom" && name != "trailing tab" && name != "trailing space"
+			if inside {
+				continue
+			}
+			if !strings.HasPrefix(msg, "headers.Authorization: ") || strings.Contains(msg, leakValue) {
+				t.Errorf("%s in %q: Error = %q, want a refusal that names the header and not the value", name, tmpl, msg)
+			}
+		}
+	}
+	// A clean value, with or without a prefix, and a literal with edge spaces.
+	good := putSecret(t, dir, "good-header", leakValue+"\n")
+	for _, tmpl := range []string{"${file:" + good + "}", "Bearer ${file:" + good + "}", " padded literal "} {
+		if msg := parseSecrets(t, dir, header(tmpl), nil).Servers["h"].Error; msg != "" {
+			t.Errorf("%q: Error = %q, want it accepted", tmpl, msg)
+		}
 	}
 }
 
