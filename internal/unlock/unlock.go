@@ -696,9 +696,12 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 		return r, err
 	}
 	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
-	if grant && r.Minutes == 0 && (minutes == nil || *minutes <= 0) && !ShownInFull(r) {
+	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) && r.Minutes == 0 && (minutes == nil || *minutes <= 0) && !ShownInFull(r) {
 		// A single call is bound to its arguments; nobody may grant it
-		// without having been able to read them.
+		// without having been able to read them. Only a pending request is
+		// checked: a decided or expired one has lost its arguments (or, if the
+		// sweep has not ended it yet, is past its end) and must answer
+		// "not pending", which the store does.
 		return r, ErrArgumentsNotShown
 	}
 	if grant {

@@ -138,3 +138,31 @@ func TestDecideRefusesASingleCallWithoutKeptArguments(t *testing.T) {
 		}
 	})
 }
+
+// A request that is decided has lost its arguments (a trigger clears them).
+// Granting it must answer that it is not pending, as before, and not that the
+// arguments are too large to show.
+func TestDecideOfADecidedRequestIsNotPending(t *testing.T) {
+	for _, name := range []string{"too large to keep", "one byte over the limit"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, false)
+			ctx := t.Context()
+			r := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", notShown[name]))).Request
+			if _, err := e.svc.Decide(ctx, r.ID, false, nil, "cli", "operator"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.svc.Decide(ctx, r.ID, true, nil, "cli", "operator"); !errors.Is(err, store.ErrNotPending) {
+				t.Errorf("Decide(grant, decided) = %v, want ErrNotPending", err)
+			}
+		})
+	}
+	t.Run("expired", func(t *testing.T) {
+		e := newEnv(t, false)
+		ctx := t.Context()
+		r := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", notShown["too large to keep"]))).Request
+		e.clk.Advance(11 * time.Minute)
+		if _, err := e.svc.Decide(ctx, r.ID, true, nil, "cli", "operator"); !errors.Is(err, store.ErrNotPending) {
+			t.Errorf("Decide(grant, expired) = %v, want ErrNotPending", err)
+		}
+	})
+}

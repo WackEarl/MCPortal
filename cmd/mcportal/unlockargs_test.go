@@ -22,6 +22,13 @@ type argsCLI struct {
 // newArgsCLI asks as bot alpha for one call of send_mail per entry of calls.
 func newArgsCLI(t *testing.T, calls map[string]string) *argsCLI {
 	t.Helper()
+	return newArgsCLITool(t, "send_mail", calls)
+}
+
+// newArgsCLITool is newArgsCLI for a call to the given tool, whose name the
+// bot chooses.
+func newArgsCLITool(t *testing.T, tool string, calls map[string]string) *argsCLI {
+	t.Helper()
 	cfg := writeConfig(t, `{"mcpServers": {"mail": {"command": "x", "unlock": {"maxMinutes": 30}}}}`)
 	data := filepath.Join(t.TempDir(), "data")
 	getenv := func(k string) string {
@@ -35,7 +42,7 @@ func newArgsCLI(t *testing.T, calls map[string]string) *argsCLI {
 	c := &argsCLI{t: t, reqs: map[string]string{}}
 	// One open request per bot and server: one bot for each call.
 	for name, args := range calls {
-		le, ok := errors.AsType[*unlock.LockedError](svc.Gate(t.Context(), unlock.Call{Bot: name, Server: "mail", Tool: "send_mail", Args: json.RawMessage(args)}))
+		le, ok := errors.AsType[*unlock.LockedError](svc.Gate(t.Context(), unlock.Call{Bot: name, Server: "mail", Tool: tool, Args: json.RawMessage(args)}))
 		if !ok {
 			t.Fatalf("Gate(%s) did not create a request", name)
 		}
@@ -161,5 +168,64 @@ func TestUnlockGrantRefusesASingleCallThatCannotBeShown(t *testing.T) {
 	}
 	if code, _, errOut := c.run("unlock", "grant", c.reqs["win"], "--minutes", "5"); code != 0 {
 		t.Errorf("unlock grant --minutes = %d, %q, want a window", code, errOut)
+	}
+}
+
+// The tool name is chosen by the bot, up to 128 bytes of any character while
+// the tool list of the server is not known. Like the arguments it must not
+// reach the terminal as it is: list, show and the confirmation of grant are
+// what the operator decides by.
+func TestUnlockOutputWritesTheToolNameSafely(t *testing.T) {
+	tool := "e\x1b[31mRED\x1b]0;PWN\x07\u202eZ\nkind:    forged"
+	c := newArgsCLITool(t, tool, map[string]string{"evil": `{"to":"x"}`})
+	check := func(what, out string) {
+		t.Helper()
+		for _, bad := range []string{"\x1b", "\x07", "\u202e"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("%s printed %q raw: %q", what, bad, out)
+			}
+		}
+		if !strings.Contains(out, `\u001b[31mRED`) || !strings.Contains(out, `\u202e`) {
+			t.Errorf("%s does not write the tool name out: %q", what, out)
+		}
+		if strings.Contains(out, "\nkind:    forged") {
+			t.Errorf("%s lets the tool name start a line of its own: %q", what, out)
+		}
+	}
+	_, out, _ := c.run("unlock", "list")
+	check("unlock list", out)
+	_, out, _ = c.run("unlock", "show", c.reqs["evil"])
+	check("unlock show", out)
+	_, out, _ = c.run("unlock", "grant", c.reqs["evil"])
+	check("unlock grant (confirmation)", out)
+	code, out, _ := c.run("unlock", "grant", c.reqs["evil"], "--yes")
+	if code != 0 {
+		t.Fatalf("unlock grant --yes = %d", code)
+	}
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\u202e") {
+		t.Errorf("unlock grant --yes printed the tool name raw: %q", out)
+	}
+	_, out, _ = c.run("unlock", "list")
+	check("unlock list (grants)", out)
+}
+
+// A request that is decided or has expired has lost its arguments; grant
+// --yes on it says that it is not pending any more, not that the arguments
+// are too large to show.
+func TestUnlockGrantOfADecidedRequestSaysItIsNotPending(t *testing.T) {
+	c := newArgsCLI(t, map[string]string{"gone": `{"to":"x"}`, "big": `{"data":"` + strings.Repeat("x", store.MaxStoredArguments) + `"}`})
+	if code, _, errOut := c.run("unlock", "deny", c.reqs["gone"]); code != 0 {
+		t.Fatalf("deny = %d %q", code, errOut)
+	}
+	if code, _, errOut := c.run("unlock", "deny", c.reqs["big"]); code != 0 {
+		t.Fatalf("deny = %d %q", code, errOut)
+	}
+	for _, name := range []string{"gone", "big"} {
+		for _, extra := range [][]string{{"--yes"}, nil} {
+			code, _, errOut := c.run(append([]string{"unlock", "grant", c.reqs[name]}, extra...)...)
+			if code != 1 || !strings.Contains(errOut, "not pending") || strings.Contains(errOut, "too large") {
+				t.Errorf("grant of the denied request %q %v = %d, %q, want 'not pending'", name, extra, code, errOut)
+			}
+		}
 	}
 }

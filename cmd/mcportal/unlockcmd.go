@@ -153,7 +153,7 @@ func reportDecision(r store.UnlockRequest, err error) func(stdout, stderr io.Wri
 			fmt.Fprintln(stderr, "decide:", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s: %s on %s (request %s)\n", r.State, r.Bot, r.Server, r.ID)
+		fmt.Fprintf(stdout, "%s: %s on %s (request %s)\n", oneLine(string(r.State)), oneLine(r.Bot), oneLine(r.Server), oneLine(r.ID))
 		return 0
 	}
 }
@@ -172,11 +172,11 @@ func listUnlocks(ctx context.Context, env *cliEnv, stdout, stderr io.Writer) int
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "PENDING REQUEST\tCODE\tBOT\tSERVER\tTOOL\tMINUTES\tEXPIRES\tARGUMENTS")
 	for _, r := range reqs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", r.ID, r.Code, r.Bot, r.Server, r.Tool, r.Minutes, r.ExpiresAt.Format(time.RFC3339), argsSummary(r))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", oneLine(r.ID), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.Tool), r.Minutes, r.ExpiresAt.Format(time.RFC3339), argsSummary(r))
 	}
 	fmt.Fprintln(tw, "\nGRANT\tKIND\tBOT\tSERVER\tTOOL\tVIA\tEXPIRES")
 	for _, g := range grants {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Kind, g.Bot, g.Server, g.Tool, g.Via, g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", oneLine(g.ID), oneLine(string(g.Kind)), oneLine(g.Bot), oneLine(g.Server), oneLine(g.Tool), oneLine(g.Via), g.ExpiresAt.Format(time.RFC3339))
 	}
 	if err := tw.Flush(); err != nil {
 		return 1
@@ -187,6 +187,16 @@ func listUnlocks(ctx context.Context, env *cliEnv, stdout, stderr io.Writer) int
 // listedArguments is how many characters of a single call's arguments the
 // list shows; "unlock show" has all of them.
 const listedArguments = 60
+
+// oneLine writes text that comes from a bot (a tool name, arguments) for one
+// line of the terminal: invisible and control characters (an escape sequence,
+// a right-to-left mark) as \uXXXX like on the password page, a line break as
+// \n. Printed as it is, it could change colors, move the cursor, set the
+// window title or hide the line that follows, in the output the operator
+// decides by.
+func oneLine(s string) string {
+	return strings.ReplaceAll(unlock.EscapeInvisible(s), "\n", `\n`)
+}
 
 // argsSummary is the size and the beginning of the arguments of a single-call
 // request for one line of the list. The text is written like on the password
@@ -199,7 +209,7 @@ func argsSummary(r store.UnlockRequest) string {
 	case !unlock.ShownInFull(r):
 		return fmt.Sprintf("%d bytes, too large to show", r.ArgsSize)
 	}
-	text := strings.ReplaceAll(unlock.EscapeInvisible(r.Arguments), "\n", `\n`)
+	text := oneLine(r.Arguments)
 	if utf8.RuneCountInString(text) > listedArguments {
 		text = string([]rune(text)[:listedArguments]) + "…"
 	}
@@ -213,7 +223,7 @@ func printRequest(w io.Writer, r store.UnlockRequest) {
 		kind = fmt.Sprintf("time window of %d minutes", r.Minutes)
 	}
 	fmt.Fprintf(w, "request: %s\nstate:   %s\ncode:    %s\nbot:     %s\nserver:  %s\ntool:    %s\nkind:    %s\nexpires: %s\n",
-		r.ID, r.State, r.Code, r.Bot, r.Server, r.Tool, kind, r.ExpiresAt.Format(time.RFC3339))
+		oneLine(r.ID), oneLine(string(r.State)), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.Tool), kind, r.ExpiresAt.Format(time.RFC3339))
 	switch {
 	case r.Minutes != 0:
 	case unlock.ShownInFull(r):
