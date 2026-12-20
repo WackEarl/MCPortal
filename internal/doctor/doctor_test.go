@@ -95,8 +95,10 @@ func TestPublicURL(t *testing.T) {
 		t.Errorf("publicURL(unset) = %+v, want a warning", got)
 	}
 	for u, want := range map[string]Level{
-		"http://192.0.2.10:8080":        OK,
+		"http://192.0.2.10:8080":        Warn, // plain http on another machine
+		"HTTP://192.0.2.10:8080":        Warn,
 		"https://mcportal.example.com":  OK,
+		"http://mcportal.example.com":   Warn,
 		"http://localhost:8080":         Warn,
 		"http://LocalHost.:8080":        Warn,
 		"http://mcportal.localhost":     Warn,
@@ -104,11 +106,78 @@ func TestPublicURL(t *testing.T) {
 		"http://127.1.2.3":              Warn,
 		"http://[::1]:8080":             Warn,
 		"http://0.0.0.0:8080":           Warn,
-		"http://localhost.example.com/": OK,
+		"http://localhost.example.com/": Warn,
 	} {
 		env.Settings = &config.Settings{PublicURL: u}
 		if got := publicURL(&env); len(got) != 1 || got[0].Level != want {
 			t.Errorf("publicURL(%s) = %+v, want level %v", u, got, want)
+		}
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                    "",
+		"https://mcportal.example.com":        "https://mcportal.example.com",
+		"https://mcportal.example.com/base":   "https://mcportal.example.com/base",
+		"http://a:b@host":                     "http://***@host",
+		"http://a:b@host:8080/base?x=1#f":     "http://***@host:8080/base?x=1#f",
+		"http://a@b@host/p":                   "http://***@host/p",
+		"http://user:pa ss@host":              "http://***@host",
+		"no scheme a:b@host":                  "no scheme a:b@host",
+		"https://host/?token=abc":             "https://host/?token=abc",   // R2: only user info is redacted, on purpose
+		"http://u:pa/ss@host":                 "http://***@host",           // / in the password: url.Parse fails
+		"http://u:pa?ss@host":                 "http://***@host",           // ? in the password
+		"http://u:pa#ss@host":                 "http://***@host",           // # in the password
+		"http://u:1/ss@host:8080/base":        "http://***@host:8080/base", // url.Parse succeeds: user u, port 1, path /ss@host
+		"http://u:p@ss/word@host":             "http://***@host",           // @ and / in the password
+		"https://host/path/with@sign":         "https://***@sign",          // errs on the side of hiding
+		"https://host/?next=http://u:p@other": "https://***@other",
+	} {
+		if got := RedactURL(in); got != want {
+			t.Errorf("RedactURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestStripUserInfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                "",
+		"https://portal.example":          "https://portal.example",
+		"https://u:p@portal.example/base": "https://portal.example/base",
+		"http://u:pa/ss@host":             "http://host",
+		"http://u:pa?ss@host":             "http://host",
+		"http://u:pa#ss@host":             "http://host",
+		"http://u:1/ss@host:8080":         "http://host:8080",
+	} {
+		if got := StripUserInfo(in); got != want {
+			t.Errorf("StripUserInfo(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Whatever the level, the report does not print a password that is part of
+// MCPORTAL_PUBLIC_URL.
+func TestPublicURLDoesNotPrintTheUserInfo(t *testing.T) {
+	for _, u := range []string{
+		"https://svcacct:s3cret@mcportal.example.com",
+		"http://svcacct:s3cret@mcportal.example.com",
+		"http://svcacct:s3cret@localhost:8080",
+		// A password with an unencoded / ? # or @: the authority then ends
+		// before the @, url.Parse fails (or sees a port), and the report must
+		// still not print the password or the user name.
+		"http://svcacct:s3/cret@mcportal.example.com",
+		"http://svcacct:s3?cret@mcportal.example.com",
+		"http://svcacct:s3#cret@mcportal.example.com",
+		"http://svcacct:1/s3cret@mcportal.example.com",
+		"http://svcacct:p@ss/s3cret@mcportal.example.com",
+		"https://svcacct:s3/cret@mcportal.example.com",
+		"http://svcacct:s3/cret@localhost:8080",
+	} {
+		env := Env{Settings: &config.Settings{PublicURL: u}}
+		got := publicURL(&env)
+		if len(got) != 1 || strings.Contains(got[0].Detail, "cret") || strings.Contains(got[0].Detail, "svcacct") || !strings.Contains(got[0].Detail, "***@") {
+			t.Errorf("publicURL(%s) = %+v, want the user info replaced by ***@", u, got)
 		}
 	}
 }

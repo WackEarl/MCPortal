@@ -18,10 +18,10 @@ services:
     image: ghcr.io/wackearl/mcportal:<VERSION>   # a release tag from the releases page or a digest, see docs/releasing.md
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"   # plain HTTP: only the reverse proxy in front (TLS) should reach it
     environment:
       MCPORTAL_PUBLIC_URL: https://mcportal.example.com
-      MCPORTAL_TRUSTED_PROXIES: 172.16.0.0/12   # your reverse proxy
+      MCPORTAL_TRUSTED_PROXIES: 172.18.0.5/32   # the address of your reverse proxy only, see below
       MCPORTAL_SECRET_KEY_FILE: /run/secrets/mcportal_secret_key
     secrets:
       - mcportal_secret_key
@@ -79,6 +79,43 @@ To use it, mount a directory or a volume at `/config` instead of the single file
 
 Without a mount at `/config` the file is written into the container and is gone when the container is recreated (the next start writes the example again, which discards your edits): always mount `/config`. Mounting a host directory works the same, if root can write to it (owner root, or `chown root:root`; the image drops `DAC_OVERRIDE`). Do not bind-mount a single `./mcp.json` that does not exist yet: Docker creates a directory of that name and MCPortal leaves it alone. Change the file later with `docker compose cp mcportal:/config/mcp.json .`, edit, and `docker compose cp mcp.json mcportal:/config/mcp.json` (then `docker compose exec mcportal chmod 600 /config/mcp.json`; `cp` into a running container keeps the owner of the copy), or by editing it in the volume on the host.
 
+## Secrets from files
+
+`${VAR}` is read from the environment of the container, and that is fixed when the container is created: a new or changed token (the token of a bot for a Vikunja server, the bearer key of an event receiver) means a recreate and a short outage for every bot. With `${file:/secrets/name}` the value comes from a file instead, and a reload (every 2 s) is enough.
+
+```yaml
+services:
+  mcportal:
+    volumes:
+      - ./secrets:/secrets:ro   # root:root, directory 0755, files 0400
+```
+
+```json
+{
+  "mcpServers": {
+    "tasks": {"url": "https://tasks.example.com/mcp", "headers": {"Authorization": "Bearer ${file:/secrets/tasks_token}"}},
+    "github": {"command": "github-mcp-server", "env": {"GITHUB_TOKEN": "${file:/secrets/github_token}"}}
+  },
+  "events": {"ops": {"url": "https://hooks.example.com/mcportal", "secret": "${file:/secrets/events_secret}",
+                    "headers": {"Authorization": "Bearer ${file:/secrets/hook_key}"}}}
+}
+```
+
+```sh
+umask 077
+printf '%s' "$NEW_TOKEN" > secrets/tasks_token.new && mv secrets/tasks_token.new secrets/tasks_token   # atomic
+```
+
+- **Where it works.** `env` and `headers` of a server, `secret` and `headers` of an event receiver. Not in `command`, `args` or `url` (the process list and the logs show them): that is a `config_error` for the server, and the receiver is off. There is no `${file:…:-default}`, and no `${VAR_FILE}` convention: only this explicit form.
+- **Which files.** An absolute, clean path below `MCPORTAL_SECRETS_DIR` (default `/secrets`) made of letters, digits and `. _ - / + @ = , :`. A link may point anywhere inside the directory (a mounted secret volume is made of links) but never out of it. A regular file of at most 64 KiB, not empty, without a NUL byte; only the trailing line break is cut off, so `echo token > file` is fine and a value with spaces keeps them.
+- **Reload.** MCPortal reads the files again at every poll and compares the value, not the size or the time of the file. A changed token restarts only the servers that use it and replaces only the receivers that use it; the others are not touched. Touching a file, or adding a line break, changes nothing. A file that is rewritten in place can be read half-written: write next to it and `mv` it over, as above. A new file that a config already names is picked up when it appears.
+- **A broken file** (missing, unreadable, too large, empty, a link out of the directory) puts only the servers that use it out of service (`config_error`, the message names the path and the problem) and switches off only the receivers that use it, like a missing `${VAR}`. The server comes back by itself at the next reload after the file is fixed. `mcportal validate` shows it.
+- **Permissions.** Like the config file: a secret file that every user, or the servers' UID or GID, can read or write gives a warning (at start, at every reload, in `mcportal validate`). Use mode `0400`, owned by root, in a directory that the servers cannot write; mount it read-only. With a bind mount the mode of the host file counts. Container secrets are `0444` by default, hence a warning rather than a refusal.
+- **No values in output.** Logs, errors, warnings, status, audit log, events, metrics and `mcportal doctor` name the path and the problem, never the content. A path that is not a plain path is not repeated in a message either.
+- **Server headers.** The value of a server header that comes from a file is refused (a `config_error` that names the header, never the value) if it starts or ends with a space or a tab, or holds a byte order mark anywhere, which an editor can add to a file (other white space, such as a no-break space, is not checked). Only a header whose text in `mcp.json` contains `${file:` is checked, and the text is searched as written: the escape `$${file:` counts too, and a space in the text that ends up at the edge of the value is refused (`"${file:/secrets/k} "`). A header written out in `mcp.json` or filled from `${VAR}` is not checked for that. Receiver headers refuse a space or a tab at the edges, too, but not a byte order mark.
+- **Containers.** With `type: docker` the resolved value is in the environment of the container (`docker inspect` shows it), like a value from `${VAR}`. Mount only a secrets directory of its own into MCPortal: a hard link to a file outside it cannot be detected.
+- **Other directory.** `MCPORTAL_SECRETS_DIR=/run/secrets` serves Docker's file-based secrets. Setting it to `/` is refused.
+
 ## Provisioning from files
 
 MCPortal can create the operator password and the bots' tokens at start from files, so that nobody has to run a command in the container or copy a value out of it. You hand the files over (container secrets, a mounted directory), MCPortal reads them.
@@ -131,6 +168,16 @@ Check the files before the first start with `mcportal validate` and `mcportal do
 
 MCPortal itself runs as root inside the container, but only with `SETUID`, `SETGID` and `KILL`: it needs them to start the stdio servers as the unprivileged user `mcportal-run` (UID/GID 10001, set by `MCPORTAL_CHILD_UID`/`MCPORTAL_CHILD_GID` in the image) and to stop them again. If you run the image with other settings and leave the two variables out, `serve` logs a warning at start (`MCPORTAL_CHILD_UID/GID are not set: stdio servers run as ...`) and `mcportal doctor` reports it as a failed check when MCPortal runs as root, because the servers could then read and change MCPortal's data and grants. The servers are third-party code; under their own UID they cannot read the database in `/data` (mode 0700), MCPortal's environment (`/proc/<pid>/environ`) or its keys. Without that separation a server could grant itself unlocks.
 
+**The stdio servers are not separated from each other.** They all run under that one UID and GID, and they share `HOME` (`/cache/home`), the caches (`/cache/npm`, `/cache/uv`, `/cache/xdg`) and the file system of the container, `/tmp` included. So a stdio server that is third-party code (server A) can:
+
+- read `/proc/<pid>/environ` of the process of another stdio server (server B), and with it the values behind B's `${VAR}` in `env`. MCPortal only makes itself non-dumpable; the servers are not, and the kernel does not separate processes of the same UID. It can also send signals to B's processes;
+- read and write what the others keep in the shared `HOME`, the caches and the files the servers write (the data of a file-system server, for example), and change the caches that the others use;
+- change the installed code of the packages of the [fixed packages](#fixed-packages): the installer runs under the same UID, so the files it wrote belong to it (`/packages` and the top directory of an install are root's, so nothing can be added or removed there, but what lies below belongs to that UID), and that includes packages that only server B runs. The lock's hashes are checked at install, not at every start, so a change stays until the package is installed again.
+
+What the servers cannot do, whatever they share, is reach MCPortal's data, keys and environment (see above). HTTP servers run elsewhere and do not take part in any of this.
+
+**A `"type": "docker"` server is separated** from the other servers and from MCPortal: it has its own container with its own file system, process table and environment (only its `env`), no mounts and, by default, no network (see [Docker sandbox](#docker-sandbox)). Run a server as `docker` when it is less trusted than the others, or when it or another server holds a secret that must not be read by the rest. Running the less trusted server as `docker` protects the others from it; two stdio servers of different trust protect nothing from each other. Servers that do not run as `docker` should be of the same trust, and an `env` secret of one of them is a secret of all of them.
+
 | Path | Owner | Purpose |
 | --- | --- | --- |
 | `/config/mcp.json` | read-only mount, or root 0600 when [created at the first start](#default-mcpjson) | the configuration (hot reload) |
@@ -168,7 +215,7 @@ A server that needs another Python version than 3.12 or 3.13 cannot download it 
 - `bin` is needed only when the package has several executables and none is named like the package: the name from `bin` in its `package.json` (npm) or its console scripts (PyPI). The executable can be a script or a native binary. `python` (`3.12`, `3.13`) is the interpreter of a `pypi:` package; the default is `3.12`.
 - Servers with the same package share one install. A change of `package`, `bin` or `python` restarts the server on reload.
 
-**What happens.** At start, and after each reload, MCPortal installs the packages of all servers one after the other in the background (`installing package` and `package installed` in the log), so that the first call does not wait. A server that starts before its package is there waits for the install within the start budget of 120 s; if it takes longer, the call fails with `server_down`, the install carries on, and the next call finds it done. A failed install is logged with the installer's last output and tried again at the next start of the server. Installs run as the servers' UID (install scripts of a package are third-party code, as they are with `npx`), with the restricted environment of the servers plus `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` and the registry settings (`NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_EXTRA_INDEX_URL`); your servers' `env` and MCPortal's secrets are not in it. MCPortal in the image has no `CAP_CHOWN` and no `CAP_DAC_OVERRIDE`, so what the installer writes belongs to the servers' UID (like `/cache`): a server could change its own installed code, the lock's hashes are checked at install, not at every start. The `/packages` volume itself is root-owned and not writable for the servers: they cannot add packages or change the lock file. After an install a start needs no network, no `npm` and no `uv`.
+**What happens.** At start, and after each reload, MCPortal installs the packages of all servers one after the other in the background (`installing package` and `package installed` in the log), so that the first call does not wait. A server that starts before its package is there waits for the install within the start budget of 120 s; if it takes longer, the call fails with `server_down`, the install carries on, and the next call finds it done. A failed install is logged with the installer's last output and tried again at the next start of the server. Installs run as the servers' UID (install scripts of a package are third-party code, as they are with `npx`), with the restricted environment of the servers plus `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` and the registry settings (`NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_EXTRA_INDEX_URL`); your servers' `env` and MCPortal's secrets are not in it. MCPortal in the image has no `CAP_CHOWN` and no `CAP_DAC_OVERRIDE`, so what the installer writes belongs to the servers' UID (like `/cache`): a stdio server could change installed code, also that of a package which only another server runs (all stdio servers share the UID, see [Users and permissions](#users-and-permissions)); the lock's hashes are checked at install, not at every start. The `/packages` volume itself is root-owned and not writable for the servers: they cannot add packages or change the lock file. After an install a start needs no network, no `npm` and no `uv`.
 
 **The lock file** (`lock.json` in `/packages`, or `MCPORTAL_PACKAGES_LOCK`) records, per package, the complete dependency tree as the installer resolved it: for npm the `package-lock.json` (every dependency with its integrity hash), for PyPI the requirements with the hashes of all files, resolved for all platforms, so the same entry works on amd64 and arm64. The first install of a package records it; every later install, on this or another host (a new volume, a rebuilt container), installs exactly that tree and checks every hash, and fails instead of installing something else when the registry serves different content for the same version. A lock file that was edited by hand or damaged is refused with the name of the entry. The first install is trust on first use: you trust what the registry serves at that moment, and from then on only that. Keep the lock file with your `mcp.json` (version control or backup); the install directories can be rebuilt from it at any time.
 
@@ -343,11 +390,11 @@ Some webhook endpoints (the trigger of a routine or automation of a bot platform
 }
 ```
 
-- **The value of a header is a secret.** Put the key in the environment (`${HOMEY_WEBHOOK_KEY}`), not into `mcp.json`, and keep `mcp.json` readable only by the user MCPortal runs as. MCPortal never writes a header value to a log line, a warning, a metric, the status page or the audit log. The `secret` is still required (it signs `X-Mcportal-Signature`); a receiver that does not verify the signature just gets a secret nobody checks.
-- At most 8 headers per receiver. A value may use `${VAR}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
+- **The value of a header is a secret.** Put the key in the environment (`${HOMEY_WEBHOOK_KEY}`) or in a file (`${file:/secrets/hook_key}`, see [Secrets from files](#secrets-from-files)), not into `mcp.json`, and keep `mcp.json` readable only by the user MCPortal runs as. MCPortal never writes a header value to a log line, a warning, a metric, the status page or the audit log. The `secret` is still required (it signs `X-Mcportal-Signature`); a receiver that does not verify the signature just gets a secret nobody checks.
+- At most 8 headers per receiver. A value may use `${VAR}` or `${file:…}`; it must not be empty, longer than 4096 bytes, hold a control character (a line break from a secret file, for example: strip it with `tr -d '\r\n'`) or start or end with a space.
 - The names MCPortal sets itself cannot be overridden: every `X-Mcportal-*`, `Content-Type`, `Content-Length`, `Host`, `User-Agent`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` and `Expect`. Names are not case-sensitive, so `authorization` and `Authorization` are the same header and may not both be listed.
 - A bad entry switches only that receiver off, with a warning that names the problem and the header name, never the value. A reload that changes a header replaces the receiver (what is queued for the old one is dropped and counted).
-- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
+- The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, keep the key in a file (`${file:/secrets/hook_key}`) and replace the file, or put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
 
 ## Upgrade and backup
 
@@ -367,6 +414,7 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 - `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the secret files of the [provisioning](#provisioning-from-files) (a missing or unusable file fails, a file that every user can read is a warning), the servers' directories (writable for the child UID), the packages directory (readable, not writable for the servers), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
 - `mcportal healthcheck` asks the running server for `/livez`; the image uses it as its `HEALTHCHECK`. For orchestrators, `/readyz` (`200 {"status":"ok"}`, or `503 {"status":"not ready"}` while the servers are not created or the database does not answer), `/version` and the deprecated alias `/healthz` need no sign-in either.
+- A server that does not start says why in the log, at the default level: `connect failed` has the cause (a wrong token shows as `Unauthorized`, a wrong address as the DNS or connection error, a child that crashed as its exit status), and for a stdio or docker server the last 10 lines of its stderr follow as `child stderr before the failed start`. The servers page shows the same cause as "Last error". Values from the server's `env`, its `--name=value` arguments, its `headers` and the query string of its `url` are replaced by `[redacted]` in all of it, also in the `debug` stderr lines; other texts a server prints are not changed. The bot is never told the cause: it only gets `server_down` or `wake_timeout`.
 - `docker stop` takes a few seconds at most: MCPortal drains running requests for up to 5 s, stops the servers and exits with code 0 well within Docker's 10 s.
 
 ## Status page
@@ -385,4 +433,4 @@ The binaries of a release and the image carry the commit and its date. A build w
 
 ## Behind a reverse proxy
 
-Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the proxy's address range, otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the address of the proxy (a single address or the smallest range that contains it, not a whole Docker range such as `172.16.0.0/12`: any container in a trusted range can set `X-Forwarded-For` and thereby get around the login throttle), otherwise all clients share the proxy's address for the login throttle and the audit log. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.

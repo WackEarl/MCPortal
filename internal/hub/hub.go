@@ -839,6 +839,8 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	info2 := h.newUnlockInfo(ctx, st.Request, st.ApprovalError)
 	var msg string
 	switch {
+	case blindSingleCall(st.Request):
+		msg = blindCallMessage(st.Request)
 	case st.Request.Minutes == 0:
 		msg = fmt.Sprintf("an unlock request for a single call of %q is already pending (code %s); wait until it is decided or expires at %s",
 			st.Request.Tool, st.Request.Code, st.Request.ExpiresAt.UTC().Format(time.RFC3339))
@@ -905,6 +907,8 @@ func (h *Hub) unlockError(ctx context.Context, tool, server string, err error) *
 		case le.Other:
 			msg = fmt.Sprintf("server %q is locked; your unlock request for a single call of %q is pending (code %s), so this call cannot be requested before it is decided or expires at %s",
 				server, r.Tool, r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
+		case blindSingleCall(r):
+			msg = blindCallMessage(r)
 		default:
 			msg = fmt.Sprintf("this call is locked; an unlock request for exactly this call is pending: tell the operator the code %s, wait for the approval and repeat the same call (same arguments); it expires at %s",
 				r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
@@ -927,6 +931,21 @@ func (h *Hub) unlockError(ctx context.Context, tool, server string, err error) *
 	}
 	h.log.Error("unlock check failed", "tool", tool, "server", server, "error", err.Error())
 	return errorf(CodeLocked, "the unlock state of server %q could not be checked, so the call stays locked; try again", server)
+}
+
+// blindSingleCall reports whether r is a single-call request whose arguments
+// cannot be shown to whoever approves (too large): nobody is asked to approve
+// it, and it is not submitted later, so waiting for it is pointless.
+func blindSingleCall(r store.UnlockRequest) bool {
+	return r.Minutes == 0 && !unlock.ShownToApprover(r)
+}
+
+// blindCallMessage tells the bot what to do instead of waiting: this call can
+// only be unlocked as a time window.
+func blindCallMessage(r store.UnlockRequest) string {
+	return fmt.Sprintf("this call is locked and its arguments (%d bytes) cannot be shown to the operator in full, so it cannot be approved as a single call and nobody is asked to approve it: do not wait for an approval. It can only be unlocked as a time window for the tool %q: tell the operator the code %s and ask for a time window; "+
+		"you can also call request_unlock with minutes once this request is decided or has expired at %s, or call again with smaller arguments then",
+		r.ArgsSize, r.Tool, r.Code, r.ExpiresAt.UTC().Format(time.RFC3339))
 }
 
 // unlockInfo is the structured detail of a pending unlock request.
