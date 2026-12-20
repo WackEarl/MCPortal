@@ -62,8 +62,13 @@ type process struct {
 	cmd    *exec.Cmd
 	grace  time.Duration
 	exited chan struct{}
-	stderr *ringBuffer
-	kill   func(pid int, sig syscall.Signal) error // syscall.Kill; replaced in tests
+	// exitErr is how the child exited; valid once exited is closed.
+	exitErr error
+	// stderrDone is closed when the stderr reader has seen the end of the
+	// pipe.
+	stderrDone chan struct{}
+	stderr     *ringBuffer
+	kill       func(pid int, sig syscall.Signal) error // syscall.Kill; replaced in tests
 
 	// mu guards pgid. It is held from before Start until pgid is set,
 	// because exec runs the cancel hook concurrently with Start.
@@ -106,7 +111,7 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 	if opts.ChildUID != nil && opts.ChildGID != nil {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: *opts.ChildUID, Gid: *opts.ChildGID, Groups: []uint32{}}
 	}
-	p := &process{cmd: cmd, grace: opts.Grace, exited: make(chan struct{}), stderr: newRingBuffer(stderrLimit), kill: syscall.Kill}
+	p := &process{cmd: cmd, grace: opts.Grace, exited: make(chan struct{}), stderrDone: make(chan struct{}), stderr: newRingBuffer(stderrLimit), kill: syscall.Kill}
 	cmd.Cancel = func() error { return p.signal(syscall.SIGTERM) }
 	cmd.WaitDelay = opts.Grace
 	p.mu.Lock()
@@ -129,12 +134,15 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 		if err != nil {
 			log.Debug("child exited", "error", err.Error())
 		}
+		p.exitErr = err
 		close(p.exited)
 	}()
 	// Stderr reader: ends at EOF, i.e. when the last process of the group
 	// that holds the pipe has exited. It always drains the pipe: a child
 	// blocks on a full pipe and dies on SIGPIPE when the read end closes.
+	scrub := newScrubber(srv)
 	go func() {
+		defer close(p.stderrDone)
 		defer stderrR.Close()
 		lines := bufio.NewReaderSize(io.TeeReader(stderrR, p.stderr), stderrLineLimit)
 		for {
@@ -142,7 +150,7 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 			if err != nil {
 				return
 			}
-			log.Debug("child stderr", "line", string(line), "truncated", long)
+			log.Debug("child stderr", "line", scrub.text(string(line)), "truncated", long)
 			for long && err == nil { // skip the rest of a long line
 				_, long, err = lines.ReadLine()
 			}
@@ -208,6 +216,31 @@ func (p *process) stop(ctx context.Context, grace time.Duration) {
 func (p *process) shutdown(ctx context.Context) { p.stop(ctx, p.grace) }
 
 func (p *process) stderrText() string { return p.stderr.String() }
+
+// drainStderr implements child.
+func (p *process) drainStderr(wait time.Duration) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-p.stderrDone:
+	case <-t.C:
+	}
+}
+
+// exitedWithin implements exitReporter.
+func (p *process) exitedWithin(wait time.Duration) string {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-p.exited:
+	case <-t.C:
+		return ""
+	}
+	if p.exitErr == nil {
+		return "the child exited with status 0"
+	}
+	return "the child exited: " + p.exitErr.Error()
+}
 
 // ringBuffer keeps the last limit bytes written to it.
 type ringBuffer struct {

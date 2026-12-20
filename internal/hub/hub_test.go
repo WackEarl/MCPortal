@@ -442,6 +442,7 @@ func TestMapError(t *testing.T) {
 		{upstream.ErrCallTimeout, false, CodeTimeout},
 		{fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32602, Message: "bad params"}), false, CodeUpstreamError},
 		{fmt.Errorf("%w: dial tcp 10.0.0.1:443", upstream.ErrTransport), false, CodeServerDown},
+		{fmt.Errorf("%w: handshake failed: sending \"initialize\": Unauthorized (the child exited: exit status 7)", upstream.ErrTransport), false, CodeServerDown},
 		{context.Canceled, true, CodeTimeout},
 		{errors.New("internal detail /secret/path"), false, CodeUpstreamError},
 	}
@@ -454,7 +455,7 @@ func TestMapError(t *testing.T) {
 		if got.code != tt.want {
 			t.Errorf("mapError(%v) = %s, want %s", tt.err, got.code, tt.want)
 		}
-		for _, leak := range []string{"10.0.0.1", "/secret/path"} {
+		for _, leak := range []string{"10.0.0.1", "/secret/path", "Unauthorized", "exit status", "handshake"} {
 			if strings.Contains(got.msg, leak) {
 				t.Errorf("mapError(%v) message %q leaks %q", tt.err, got.msg, leak)
 			}
@@ -531,6 +532,29 @@ func TestSingleCallUnlock(t *testing.T) {
 		t.Fatalf("granted call = %q", text(res))
 	}
 	e.fails(ToolCallTool, callArgs, CodeLocked) // used up
+}
+
+// A single call whose arguments cannot be shown to an approver is never
+// submitted for approval, so the bot must not be told to wait for one: the
+// text says that only a time window helps. A call that fits keeps the old
+// text.
+func TestBlindSingleCallTellsTheBotNotToWait(t *testing.T) {
+	e := newEnv(t, nil)
+	big := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"data": strings.Repeat("y", 9000)}}
+	msg := e.fails(ToolCallTool, big, CodeLocked)
+	for _, want := range []string{"cannot be shown to the operator in full", "do not wait for an approval", "time window"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "wait for the approval and repeat") {
+		t.Errorf("message %q still tells the bot to wait for the approval", msg)
+	}
+	e2 := newEnv(t, nil)
+	small := map[string]any{"server": "mail", "tool": "send_mail", "arguments": map[string]any{"to": "ops"}}
+	if msg := e2.fails(ToolCallTool, small, CodeLocked); !strings.Contains(msg, "wait for the approval and repeat") {
+		t.Errorf("message %q lost the instruction for a call that can be approved", msg)
+	}
 }
 
 // The call that an operator approved once must never be sent twice. A call

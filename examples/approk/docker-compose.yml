@@ -31,8 +31,8 @@ services:
       - mcportal-cache:/cache
       - mcportal-packages:/packages
     networks: [backend]
-    # MCPortal starts as root so that it can run the stdio servers under their
-    # own UID; it needs only these capabilities.
+    # MCPortal starts as root so that it can run the stdio servers under an
+    # unprivileged UID; it needs only these capabilities.
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL]
     security_opt:

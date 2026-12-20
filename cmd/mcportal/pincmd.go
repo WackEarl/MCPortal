@@ -92,7 +92,7 @@ func openPinEnv(ctx context.Context, getenv func(string) string) (*pinEnv, error
 	if err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
-	cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv)
+	cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv, settings.ParseOptions()...)
 	if err != nil {
 		return nil, err
 	}

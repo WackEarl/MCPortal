@@ -68,7 +68,7 @@ closed until a person unlocks them, for a time window or for a single call.
 - **One endpoint** (`/hub`) with a few meta-tools instead of dozens of connectors per bot: `list_servers`, `list_tools`, `get_tool_schema`, `call_tool`, `wake_server`, `sleep_server`, `request_unlock` and `lock_server`.
 - **On-demand servers:** stdio servers start on the first call and sleep when idle; HTTP servers can have their containers started and stopped as well.
 - **Locked servers** with grants bound to the bot, the server and, for a single call, the tool and its exact arguments.
-- **Third-party code stays contained:** stdio servers run under their own unprivileged UID and cannot read MCPortal's database, keys or environment.
+- **Third-party code stays contained:** stdio servers run under an unprivileged UID and cannot read MCPortal's database, keys or environment. They share that one UID, one `HOME` and the caches with each other, so they are not isolated from each other; give servers of different trust or with secrets of their own `"type": "docker"` (a sandbox container each). See [Users and permissions](docs/deployment.md#users-and-permissions).
 - **Works with [approk](https://github.com/WackEarl/approk)**, an action service with human approval, which can decide the unlocks. MCPortal works just as well on its own, with its password page and command line.
 
 ## 🔁 How an unlock works
@@ -234,8 +234,9 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_PUBLIC_URL` | Public address; bots get a link to their unlock request. Cookies are `Secure` unless it starts with `http://`. Use the address the operator opens: on `localhost`, `127.0.0.1` or `::1` the links only open on the MCPortal host, and `mcportal doctor` warns when it is unset or points there |
 | `MCPORTAL_TRUSTED_PROXIES` | Comma-separated CIDRs of your reverse proxy, so that clients are told apart behind it |
 | `MCPORTAL_SECRET_KEY` | 32 bytes (`openssl rand -hex 32`) that encrypt the TOTP secret |
-| `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
+| `MCPORTAL_CHILD_UID`, `MCPORTAL_CHILD_GID` | User and group the stdio servers run as (set together; `10001` in the image). They separate third-party servers from MCPortal's data, not from each other (all stdio servers share this one user), and need root with the `SETUID`, `SETGID` and `KILL` capabilities. Without them the servers run as MCPortal's own user and can read and change its data and grants: `serve` warns at start and `mcportal doctor` reports it |
 | `MCPORTAL_PACKAGES`, `MCPORTAL_PACKAGES_LOCK` | Directory of the installed [fixed packages](docs/deployment.md#fixed-packages) (default `/packages`) and their lock file (default `lock.json` in it) |
+| `MCPORTAL_SECRETS_DIR` | Directory of the files that `${file:/secrets/name}` in `mcp.json` may read (default `/secrets`; mount it read-only). See [Secrets from files](docs/deployment.md#secrets-from-files) |
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
@@ -324,7 +325,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 <td valign="top">
 
 **🛡️ Containment**
-- stdio servers under their own UID and GID, without access to the database, keys or environment
+- stdio servers under an unprivileged UID and GID, without access to the database, keys or environment (one UID for all of them: `docker` servers are the isolated kind)
 - Secrets in `${VAR}` and `MCPORTAL_*` are never passed to the servers
 - `mcportal doctor` checks the separation, permissions, runtimes and kernel hardening
 

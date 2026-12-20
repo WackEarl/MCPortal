@@ -120,10 +120,24 @@ exit codes:
   2  usage error
 `,
 	"unlock": unlockUsage + `
+"show" prints a request with the arguments of a single call (canonical JSON,
+invisible and control characters written as \uXXXX). "grant REQUEST-ID" of a
+single call prints the call and grants nothing until you repeat the command
+with --yes, so that a script cannot grant what nobody read; a time window
+(--minutes N) needs no --yes. A single call whose arguments are too large to
+show cannot be granted as a single call, only as a time window.
+
 flags (grant, revoke):
   --minutes N     duration in minutes (capped to the server's maxMinutes)
   --bot BOT       bot name
   --server SERVER server name
+  --tool TOOL     tool the time window is for (grant without a request)
+  --yes           grant a single call whose arguments you have read (grant)
+
+exit codes:
+  0  done
+  1  error (no such request, not pending, arguments too large to show, ...)
+  2  usage error, or "grant REQUEST-ID" of a single call without --yes
 `,
 	"pin": pinUsage + `
 Tool pinning ("pinTools": true on a server): only tool definitions that the
