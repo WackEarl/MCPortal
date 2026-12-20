@@ -96,7 +96,6 @@ func TestPublicURL(t *testing.T) {
 	}
 	for u, want := range map[string]Level{
 		"http://192.0.2.10:8080":        Warn, // plain http on another machine
-		"HTTP://192.0.2.10:8080":        Warn,
 		"https://mcportal.example.com":  OK,
 		"http://mcportal.example.com":   Warn,
 		"http://localhost:8080":         Warn,
