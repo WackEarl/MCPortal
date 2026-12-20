@@ -14,6 +14,7 @@ services:
       - ./mcp.json:/config/mcp.json:ro   # must be readable for others (0644); see "Default mcp.json" in docs/deployment.md to start without one
       - mcportal-data:/data              # database, private to MCPortal
       - mcportal-cache:/cache            # home and package caches of the stdio servers
+      # - ./secrets:/secrets:ro          # files for ${file:/secrets/name} in mcp.json (root:root, 0400): a new token needs a file, not a new container; see "Secrets from files" in docs/deployment.md
     # MCPortal starts as root so that it can run the stdio servers under their
     # own UID; it needs only these capabilities.
     cap_drop: [ALL]

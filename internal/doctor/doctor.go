@@ -128,21 +128,76 @@ func Run(ctx context.Context, env Env) []Result {
 
 // publicURL warns when MCPORTAL_PUBLIC_URL is not set: the session cookies
 // are then Secure, so a sign-in over plain http:// gets no cookie back, and
-// bots get no link to their unlock request.
+// bots get no link to their unlock request. It also warns about an address
+// that points at this machine and about a plain http:// address of another
+// machine (clear text on the network).
 func publicURL(env *Env) []Result {
 	const check = "public URL"
 	if env.Settings == nil || env.Settings.PublicURL == "" {
 		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL is not set: the sign-in cookie is Secure, so signing in over plain http:// fails, and bots get no link to their unlock request; set it to the address the operator opens (an http:// address keeps the cookies usable without TLS)"}}
 	}
-	if u, err := url.Parse(env.Settings.PublicURL); err == nil && thisMachine(u.Hostname()) {
-		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + env.Settings.PublicURL + " points at this machine, so the unlock links bots hand on (and the approval links in approk) only open on the MCPortal host; set it to the address the operator opens"}}
+	if u, err := url.Parse(env.Settings.PublicURL); err == nil && ThisMachine(u.Hostname()) {
+		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + RedactURL(env.Settings.PublicURL) + " points at this machine, so the unlock links bots hand on (and the approval links in approk) only open on the MCPortal host; set it to the address the operator opens"}}
 	}
-	return []Result{{OK, check, env.Settings.PublicURL}}
+	if u, err := url.Parse(env.Settings.PublicURL); err == nil && strings.EqualFold(u.Scheme, "http") {
+		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + RedactURL(env.Settings.PublicURL) + " is plain http:// on another machine: the operator cookie is not marked Secure, and the operator password, unlock links and bot tokens cross the network in clear text; put TLS in front of MCPortal and use its https:// address (docs/deployment.md)"}}
+	}
+	return []Result{{OK, check, RedactURL(env.Settings.PublicURL)}}
 }
 
-// thisMachine reports whether host names the local machine: localhost, a
-// name under .localhost, a loopback or an unspecified address.
-func thisMachine(host string) bool {
+// RedactURL returns raw without the user info (user:password@) of its
+// authority, which is replaced by ***@. An address that somebody typed with a
+// password in it must not be written to the log or to the terminal. It works
+// on the text, not on a parsed URL, and it errs on the side of hiding: a
+// password may hold a / ? # or @ that was not percent-encoded, which ends the
+// authority for a parser (and makes url.Parse fail, or leaves a harmless-
+// looking host:port), so everything between "://" and the last @ of the
+// value counts as user info. A value that does not parse is redacted as
+// well. The price is a base address with a @ in its path or query: it is
+// shortened to what follows the last @, which a public address does not have.
+//
+// Not redacted on purpose: a secret in the path, the query or the fragment
+// (https://host/?token=...). MCPORTAL_PUBLIC_URL is the address the operator
+// opens, a base address with nothing secret in it; user info is the only
+// part of it that somebody could mistake for a place for a password.
+func RedactURL(raw string) string {
+	head, tail, ok := cutUserInfo(raw)
+	if !ok {
+		return raw
+	}
+	return head + "***@" + tail
+}
+
+// StripUserInfo returns raw without the user info, cut like RedactURL does
+// it, and without the ***@ that RedactURL leaves in its place. The links that
+// bots get are made from it: they must not carry the password of the address.
+func StripUserInfo(raw string) string {
+	head, tail, ok := cutUserInfo(raw)
+	if !ok {
+		return raw
+	}
+	return head + tail
+}
+
+// cutUserInfo splits raw into what stands up to and including "://" and what
+// follows the last @ after it; ok is false when raw has no scheme or no @.
+func cutUserInfo(raw string) (head, tail string, ok bool) {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return "", "", false
+	}
+	_, tail, found := strings.CutLast(raw[i+3:], "@")
+	if !found {
+		return "", "", false
+	}
+	return raw[:i+3], tail, true
+}
+
+// ThisMachine reports whether host names the local machine: localhost, a
+// name under .localhost, a loopback or an unspecified address. A trailing dot
+// (localhost.) and the case do not matter. The start of the server and
+// "mcportal doctor" both use it for MCPORTAL_PUBLIC_URL.
+func ThisMachine(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(host, "."))
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true

@@ -5,7 +5,29 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/WackEarl/mcportal/internal/store"
 )
+
+// MaxShownArguments is how many characters of a single call's arguments an
+// approval service can show: the max_len of the parameter "arguments" of the
+// unlock action (docs/approk.md).
+const MaxShownArguments = 8192
+
+// ShownInFull reports whether the operator can read the arguments of the
+// single-call request r in full on the password page or with the CLI: they
+// are kept (up to store.MaxStoredArguments, only while the request is
+// pending).
+func ShownInFull(r store.UnlockRequest) bool {
+	return r.Arguments != "" && r.ArgsSize <= store.MaxStoredArguments
+}
+
+// ShownToApprover reports whether an approval service can show the arguments
+// of the single-call request r in full: they are shown in full to the
+// operator and, with invisible characters written out, fit the parameter.
+func ShownToApprover(r store.UnlockRequest) bool {
+	return ShownInFull(r) && utf8.RuneCountInString(EscapeInvisible(r.Arguments)) <= MaxShownArguments
+}
 
 // EscapeInvisible makes invisible and direction-changing characters of s
 // visible as \uXXXX (\UXXXXXXXX beyond U+FFFF), so that text written by a model cannot hide anything

@@ -37,7 +37,7 @@ commands:
   update [--install] [server...]  show newer versions of the servers' packages
   healthcheck               ask the running server for /livez (the image's health check)
   parity --previous URL --next URL  compare the previous hub with MCPortal (migration)
-  unlock list|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
+  unlock list|show|grant|deny|revoke  decide unlock requests (see "mcportal unlock")
   pin list|show|approve|revoke  approve the tools of servers with pinTools (see "mcportal pin")
   token create|list|rotate|revoke  manage the bots' tokens (see "mcportal token")
   audit [--limit N] [--bot BOT]  print the newest audit entries

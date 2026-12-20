@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/clock"
@@ -15,7 +16,7 @@ import (
 const PollInterval = 2 * time.Second
 
 // Load reads and parses the file at path.
-func Load(ctx context.Context, path string, lookup LookupFunc) (*Config, error) {
+func Load(ctx context.Context, path string, lookup LookupFunc, opts ...Option) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -23,25 +24,34 @@ func Load(ctx context.Context, path string, lookup LookupFunc) (*Config, error) 
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	return Parse(data, lookup)
+	return Parse(data, lookup, opts...)
 }
 
-// Watcher polls a config file on size, mtime and content hash. It does not
-// use fsnotify, which is unreliable for bind-mounted single files.
+// Watcher polls a config file on size, mtime and content hash, and the secret
+// files that its ${file:...} references name on the hash of their value. It
+// does not use fsnotify, which is unreliable for bind-mounted single files
+// (and for the symbolic links that container secrets are made of).
 type Watcher struct {
-	path   string
-	lookup LookupFunc
-	clock  clock.Clock
+	path    string
+	lookup  LookupFunc
+	clock   clock.Clock
+	opts    []Option
+	secrets *secretOptions
 
 	size  int64
 	mtime time.Time
 	sum   [sha256.Size]byte
+	// files is the state of the secret files of the config that is active;
+	// last is the state at the last time they were parsed, successfully or
+	// not (what is not parsed again, so that a broken config is not reported
+	// at every poll).
+	files, last []SecretFile
 }
 
 // NewWatcher returns a watcher for path. Its baseline is set by Load, which
-// must be called once before Run.
-func NewWatcher(path string, lookup LookupFunc, clk clock.Clock) *Watcher {
-	return &Watcher{path: path, lookup: lookup, clock: clk}
+// must be called once before Run. The options are those of Parse.
+func NewWatcher(path string, lookup LookupFunc, clk clock.Clock, opts ...Option) *Watcher {
+	return &Watcher{path: path, lookup: lookup, clock: clk, opts: opts, secrets: newSecretOptions(opts)}
 }
 
 // Load reads and parses the file and makes exactly the content it parsed
@@ -61,16 +71,18 @@ func (w *Watcher) Load(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	cfg, err := Parse(data, w.lookup)
+	cfg, err := Parse(data, w.lookup, w.opts...)
 	if err != nil {
 		return nil, err
 	}
 	w.size, w.mtime, w.sum = fi.Size(), fi.ModTime(), sha256.Sum256(data)
+	w.files, w.last = cfg.SecretFiles, cfg.SecretFiles
 	return cfg, nil
 }
 
 // Run polls until ctx is done. onChange receives every changed, valid
-// config; onError receives load errors (the old config stays active).
+// config (a config file that changed, or a secret file that one of its
+// ${file:...} references names: the new config has the new values); onError receives load errors (the old config stays active).
 // Run returns ctx.Err().
 func (w *Watcher) Run(ctx context.Context, onChange func(context.Context, *Config), onError func(context.Context, error)) error {
 	t := w.clock.NewTimer(PollInterval)
@@ -100,7 +112,15 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("stat config: %w", err)
 	}
-	if fi.Size() == w.size && fi.ModTime().Equal(w.mtime) {
+	// The secret files are read at every poll, not only when their size or
+	// time changed: a token is rotated by a file of the same length, and a
+	// copy that keeps the time (cp -p, rsync -t) changes neither. They are
+	// at most 64 KiB each.
+	// pending: a file differs from what the active config was made with;
+	// fresh: and it was not tried yet.
+	now, pending := probeSecrets(w.secrets, w.files)
+	fresh := pending && !slices.EqualFunc(now, w.last, SecretFile.equal)
+	if fi.Size() == w.size && fi.ModTime().Equal(w.mtime) && !fresh {
 		return nil, false, nil
 	}
 	data, err := os.ReadFile(w.path)
@@ -109,14 +129,17 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 	}
 	sum := sha256.Sum256(data)
 	w.size, w.mtime = fi.Size(), fi.ModTime()
-	if bytes.Equal(sum[:], w.sum[:]) {
+	if bytes.Equal(sum[:], w.sum[:]) && !pending {
 		return nil, false, nil
 	}
-	cfg, err := Parse(data, w.lookup)
+	cfg, err := Parse(data, w.lookup, w.opts...)
 	if err != nil {
-		// Keep the old hash so that the next valid write is detected.
+		// Keep the old hash so that the next valid write is detected, and
+		// the old files: they are what the active config was made with.
+		w.last = now
 		return nil, false, err
 	}
 	w.sum = sum
+	w.files, w.last = cfg.SecretFiles, cfg.SecretFiles
 	return cfg, true, nil
 }
