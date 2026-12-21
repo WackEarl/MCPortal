@@ -88,8 +88,8 @@ func newEnvWith(t *testing.T, withPassword bool, mod func(*Options)) *env {
 		}
 	}
 	svc := unlock.New(unlock.Options{Store: st, Clock: clk, Limits: func(server string) (int, bool) {
-		return 120, server == "mail"
-	}, ToolLocked: func(server, tool string) bool { return server == "mail" && tool != "read" }})
+		return 120, server == "mail" || server == evilServer
+	}, ToolLocked: func(server, tool string) bool { return (server == "mail" || server == evilServer) && tool != "read" }})
 	key, _ := auth.ParseSecretKey(strings.Repeat("ab", 32))
 	e := &env{t: t, clk: clk, st: st, svc: svc, key: key, logs: &syncBuffer{}, ip: "192.0.2.10"}
 	opts := Options{

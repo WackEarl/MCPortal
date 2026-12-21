@@ -27,10 +27,11 @@ type callCtx struct {
 
 	filter           *toolfilter.Filter // set by the filter stage
 	argMode, resMode config.ScanMode
-	reportWarned     func()     // reports a warned secret once the call is sent; nil if none
+	reportWarned     func()     // reports a warned secret when the call is about to be sent; nil if none
 	release          func()     // gives the counted call back; set by the limit stage, never nil
 	neverRepeat      bool       // an operator approved exactly this call
 	useGrant         bool       // the call was passed on a single-call grant that is not used up yet
+	granted          bool       // the single-call grant was used up: the call is being sent
 	refused          *toolError // set when the grant was gone by the time the call was to be sent
 	called           bool       // the call was handed to the server (it may have been woken)
 }
@@ -197,7 +198,9 @@ func (h *Hub) stageSchema(_ context.Context, c *callCtx) *mcp.CallToolResult {
 // (the arguments are well-formed and the tool exists for the bot), before the
 // call limit and the unlock gate, so that a call that is refused for it uses
 // neither a call of the limit nor an approval, and never lands in an unlock
-// request. A server that only warns reports it once the call is sent.
+// request. A server that only warns reports it when the call is about to be
+// sent (stageCall), after the grant is used up: a call that is not sent is not
+// reported.
 func (h *Hub) stageSecretScan(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	c.argMode, c.resMode = c.info.Config.ScanModes()
 	if c.argMode == config.ScanOff {
@@ -259,17 +262,25 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if c.neverRepeat {
 		ctx = supervisor.WithoutRetry(ctx)
 	}
-	if c.useGrant {
-		// The approval is used up only when the call is about to be sent,
-		// after the server has started. If the server does not start or the
-		// bot gives up, nothing was sent and the approval stays. The check at
-		// the gate and the use here are separate steps, so a parallel call may
-		// have used the approval in between; this call is then locked again
-		// and asks anew.
+	if c.useGrant || c.reportWarned != nil {
+		// What the call costs is paid only when it is about to be sent, after
+		// the server has started. If the server does not start or the bot
+		// gives up, nothing was sent: the approval stays and no secret is
+		// reported. The check at the gate and the use here are separate steps,
+		// so a parallel call may have used the approval in between, or it ran
+		// out or was revoked; this call is then locked again and asks anew,
+		// and so is any answer that is not a clear yes (a failing database, a
+		// bot that gave up): a call is sent only on an approval that was used up.
 		ctx = supervisor.WithBeforeSend(ctx, func(ctx context.Context) error {
-			if _, te := h.gate(ctx, c.a, true); te != nil {
-				c.refused = te
-				return te
+			if c.useGrant {
+				if _, te := h.gate(ctx, c.a, true); te != nil {
+					c.refused = te
+					return te
+				}
+				c.granted = true
+			}
+			if c.reportWarned != nil {
+				c.reportWarned()
 			}
 			return nil
 		})
@@ -287,9 +298,6 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 			ctx = supervisor.WithServedTool(ctx, t)
 		}
 	}
-	if c.reportWarned != nil {
-		c.reportWarned()
-	}
 	c.called = true
 	res, err := h.b.Call(ctx, c.a.Server, c.a.Tool, callArgs)
 	if c.refused != nil {
@@ -297,9 +305,23 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		return errorResult(c.refused)
 	}
 	if err != nil {
-		res = h.failResult(ctx, ToolCallTool, c.a.Server, err)
+		te := h.failError(ctx, ToolCallTool, c.a.Server, err)
+		if c.useGrant && !c.granted {
+			te = h.approvalKept(c, te)
+		}
+		res = errorResult(te)
 	}
 	return res
+}
+
+// approvalKept says in the answer and in the log that a call that failed before
+// it was sent has not used up its approval: the bot repeats the call, and the
+// operator reading the log knows that the approval was not wasted.
+func (h *Hub) approvalKept(c *callCtx, te *toolError) *toolError {
+	h.log.Info("single-call approval kept", "server", shorten(c.a.Server, maxTypedLen), "tool", shorten(c.a.Tool, maxTypedLen), "code", string(te.code))
+	kept := *te
+	kept.msg += "; the operator's approval for this call was not used up and stays valid until it expires, so repeat the same call (same arguments) instead of asking again"
+	return &kept
 }
 
 // stageResultScan scans what came back, the mapped error too: it carries part of

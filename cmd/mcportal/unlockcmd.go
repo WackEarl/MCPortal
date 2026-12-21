@@ -286,7 +286,9 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "TIME\tEVENT\tACTOR\tBOT\tSERVER\tTOOL\tREQUEST\tDETAIL")
 	for _, e := range entries {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.At.Format(time.RFC3339), e.Event, e.Actor, e.Bot, e.Server, e.Tool, e.RequestID, e.Detail)
+		// Every text of an entry can come from a bot (the tool, the detail), so
+		// none is printed as it is.
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.At.Format(time.RFC3339), oneLine(e.Event), oneLine(e.Actor), oneLine(e.Bot), oneLine(e.Server), oneLine(e.Tool), oneLine(e.RequestID), oneLine(e.Detail))
 	}
 	if err := tw.Flush(); err != nil {
 		return 1
