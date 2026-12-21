@@ -10,46 +10,43 @@ import (
 // Scenario 4: what happens to an approval when the call cannot run, and when
 // the arguments are too large for the approver to read.
 
-// M1 (Vikunja #390): a single-call grant is used up only when the call is sent.
-// A call that cannot reach a dead server must not eat the approval.
+// M1 (Vikunja #390, fixed): a single-call grant is used up only when the call
+// is sent. A call that cannot reach a dead server must not eat the approval.
 func TestS04SingleCallGrantSurvivesAConnectFailure(t *testing.T) {
 	b := newBot(t, 13)
 	ap := loginApprover(t)
 	t.Cleanup(func() { setDummyDown(t, false) })
 
-	knownIssue(t, "#390 (M1)", "a single-call approval survives a failed connect", func() error {
-		u := mustLocked(t, b.echo("s04 m1"))
-		ap.mustApprove(u.ApprovalURL)
+	u := mustLocked(t, b.echo("s04 m1"))
+	ap.mustApprove(u.ApprovalURL)
 
-		// The server goes away. MCPortal notices at the first call that fails;
-		// ping is open, so this one needs no approval.
-		setDummyDown(t, true)
-		if r := b.call("ping", nil); !r.IsError {
-			t.Fatalf("a call to the dead server worked: %s", clip(r.Text, 200))
-		}
+	// The server goes away. MCPortal notices at the first call that fails;
+	// ping is open, so this one needs no approval.
+	setDummyDown(t, true)
+	if r := b.call("ping", nil); !r.IsError {
+		t.Fatalf("a call to the dead server worked: %s", clip(r.Text, 200))
+	}
 
-		// The approved call, now. Until MCPortal has applied the approval the
-		// answer is "locked"; then the gate lets the call through and the
-		// connection fails.
-		var failed toolResult
-		waitFor(t, "the approval to reach MCPortal", 30*time.Second, func() bool {
-			failed = b.echo("s04 m1")
-			return failed.Code() != "locked"
-		})
-		if !failed.IsError {
-			t.Fatalf("the call worked although the server is down: %s", clip(failed.Text, 200))
-		}
-		t.Logf("the approved call with the server down: %s", failed.Code())
-
-		// The server is back. The bot repeats the same call: the approval was
-		// never used, so it must still be good.
-		setDummyDown(t, false)
-		waitFor(t, "MCPortal to reach the server again", 60*time.Second, func() bool { return b.call("ping", nil).isOK("pong") })
-		if r := b.echo("s04 m1"); r.IsError {
-			return fmt.Errorf("after %s the approved call is %s again, the single-call approval was used up without the call being sent", failed.Code(), r.Code())
-		}
-		return nil
+	// The approved call, now. Until MCPortal has applied the approval the
+	// answer is "locked"; then the gate lets the call through and the
+	// connection fails.
+	var failed toolResult
+	waitFor(t, "the approval to reach MCPortal", 30*time.Second, func() bool {
+		failed = b.echo("s04 m1")
+		return failed.Code() != "locked"
 	})
+	if !failed.IsError {
+		t.Fatalf("the call worked although the server is down: %s", clip(failed.Text, 200))
+	}
+	t.Logf("the approved call with the server down: %s", failed.Code())
+
+	// The server is back. The bot repeats the same call: the approval was
+	// never used, so it must still be good.
+	setDummyDown(t, false)
+	waitFor(t, "MCPortal to reach the server again", 60*time.Second, func() bool { return b.call("ping", nil).isOK("pong") })
+	if r := b.echo("s04 m1"); r.IsError {
+		t.Fatalf("after %s the approved call is %s again, the single-call approval was used up without the call being sent", failed.Code(), r.Code())
+	}
 }
 
 // The approver sees the arguments of a single call in approk, up to 8 KiB.
