@@ -69,8 +69,8 @@ jobs:
     env:
       # Update both pins together with the arm64 job below; the checksums are
       # the release's SHA256SUMS (github.com/WackEarl/approk/releases).
-      APPROK_VERSION: v1.0.5
-      APPROK_SHA256: 1b5528b53b27b78c43006172a39e58cf5c0d9dc69f11b91ff299e1e4176426ef
+      APPROK_VERSION: v1.1.0
+      APPROK_SHA256: 58573bd11e5f0f100ecb0e16b6cd22afdd01700d333180d01ae0037070dabfa1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -91,8 +91,8 @@ jobs:
   test-arm64:
     runs-on: ubuntu-24.04-arm
     env:
-      APPROK_VERSION: v1.0.5
-      APPROK_SHA256: a3bd4aa43439421b81e577e25a49faa529a4ffe3f1e5569521a66a473cad88cf
+      APPROK_VERSION: v1.1.0
+      APPROK_SHA256: 6902baa11180275af7907e78f609bec43b0a4f7feb141af597688d01f35e766a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
