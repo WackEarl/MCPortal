@@ -102,16 +102,18 @@ func TestAuditPageWritesBotTextSafely(t *testing.T) {
 // are stored; writing a name out for the eye must not change what it sends.
 func TestLockNowSendsTheNamesAsStored(t *testing.T) {
 	e := newEnv(t, true)
-	if _, err := e.svc.GrantInAdvance(t.Context(), evilBot, "mail", "send", 15, "cli", "cli"); err != nil {
+	if _, err := e.svc.GrantInAdvance(t.Context(), evilBot, evilServer, "send", 15, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	e.mustLogin()
 	_, body := e.get("/unlock")
-	m := regexp.MustCompile(`name="bot" value="([^"]*)"`).FindStringSubmatch(body)
-	if m == nil || html.UnescapeString(m[1]) != evilBot {
-		t.Fatalf("the lock button sends %q, want the stored name %q", m, evilBot)
+	for field, want := range map[string]string{"bot": evilBot, "server": evilServer} {
+		m := regexp.MustCompile(`name="` + field + `" value="([^"]*)"`).FindStringSubmatch(body)
+		if m == nil || html.UnescapeString(m[1]) != want {
+			t.Fatalf("the lock button sends %s %q, want the stored name %q", field, m, want)
+		}
 	}
-	if resp, _ := e.post("/unlock/lock", url.Values{"csrf": {csrfOf(t, body)}, "bot": {evilBot}, "server": {"mail"}}); resp.StatusCode != http.StatusSeeOther {
+	if resp, _ := e.post("/unlock/lock", url.Values{"csrf": {csrfOf(t, body)}, "bot": {evilBot}, "server": {evilServer}}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("lock = %d", resp.StatusCode)
 	}
 	if g, err := e.st.ListGrants(t.Context()); err != nil || len(g) != 0 {

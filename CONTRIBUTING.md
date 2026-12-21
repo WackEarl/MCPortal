@@ -25,7 +25,7 @@ Some checks need more than the Go toolchain; CI runs them and you can too:
 - `contrib/container-test.sh <image>` tests a built image: runtimes, the separation of the servers' user, `mcportal doctor` and the health check (needs Docker).
 - `contrib/check-platforms.sh <image>` checks that a multi-arch image has `linux/amd64` and `linux/arm64` (needs `jq`; `go test ./contrib/` covers it).
 - `shellcheck contrib/*.sh` checks the shell scripts.
-- `TestContractWithRealApprok` in `internal/approk` runs the approval binding against a real [approk](https://github.com/WackEarl/approk) binary; set `MCPORTAL_APPROK_BIN` to its path (it skips without it).
+- `TestContractWithRealApprok` in `internal/approk` runs the approval binding against a real [approk](https://github.com/WackEarl/approk) binary; set `MCPORTAL_APPROK_BIN` to its path (it skips without it). To move the pin, take the SHA256SUMS of the approk release and replace `APPROK_VERSION` and `APPROK_SHA256` in both jobs of `.github/workflows/ci.yml` (Dependabot cannot do that).
 - The child UID tests (`TestChildUIDAndGID`) need root.
 
 ## Style
