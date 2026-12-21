@@ -20,12 +20,20 @@ import (
 const (
 	evilTool = "send\x1b[31m\u202egnorw"
 	evilBot  = "bot\u202ed\x1b[2J"
+	// A bot names the server of its call too.
+	evilServer = "mail\u202eevil"
 )
+
+// hiddenField is a hidden field of a form. The button that locks an unlock again
+// sends the bot and the server as they are stored, so its fields are not written
+// out (TestLockNowSendsTheNamesAsStored checks them).
+var hiddenField = regexp.MustCompile(`<input type="hidden"[^>]*>`)
 
 // assertWrittenOut checks that body has no raw escape or right-to-left
 // character and has each of want, which is the same text written as \uXXXX.
 func assertWrittenOut(t *testing.T, page, body string, want ...string) {
 	t.Helper()
+	body = hiddenField.ReplaceAllString(body, "")
 	for _, bad := range []string{"\x1b", "\u202e"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("%s has %q raw", page, bad)
@@ -38,9 +46,9 @@ func assertWrittenOut(t *testing.T, page, body string, want ...string) {
 	}
 }
 
-func (e *env) requestOf(bot, tool string) store.UnlockRequest {
+func (e *env) requestOf(bot, server, tool string) store.UnlockRequest {
 	e.t.Helper()
-	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(e.t.Context(), unlock.Call{Bot: bot, Server: "mail", Tool: tool, Args: []byte("{}")}))
+	le, ok := errors.AsType[*unlock.LockedError](e.svc.Gate(e.t.Context(), unlock.Call{Bot: bot, Server: server, Tool: tool, Args: []byte("{}")}))
 	if !ok {
 		e.t.Fatal("Gate() did not create a request")
 	}
@@ -49,16 +57,18 @@ func (e *env) requestOf(bot, tool string) store.UnlockRequest {
 
 func TestRequestPageWritesBotTextSafely(t *testing.T) {
 	e := newEnv(t, true)
-	r := e.requestOf(evilBot, evilTool)
+	r := e.requestOf(evilBot, evilServer, evilTool)
 	e.mustLogin()
 	_, body := e.get("/unlock/r/" + r.ID)
-	assertWrittenOut(t, "the request page", body, `send\u001b[31m\u202egnorw`, `bot\u202ed\u001b[2J`)
+	assertWrittenOut(t, "the request page", body, `send\u001b[31m\u202egnorw`, `bot\u202ed\u001b[2J`, `mail\u202eevil`)
 }
 
 func TestOverviewWritesBotTextSafely(t *testing.T) {
 	e := newEnv(t, true)
-	e.requestOf(evilBot, evilTool)
-	if _, err := e.svc.GrantInAdvance(t.Context(), "alpha", "mail", evilTool, 15, "cli", "cli"); err != nil {
+	e.requestOf(evilBot, evilServer, evilTool)
+	// The active unlock is for the bad bot and server too: both are written in
+	// its line and again in the text for a screen reader.
+	if _, err := e.svc.GrantInAdvance(t.Context(), evilBot, evilServer, evilTool, 15, "cli", "cli"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.Audit(t.Context(), store.AuditEntry{Actor: evilBot, Event: "test"}); err != nil {
@@ -67,7 +77,7 @@ func TestOverviewWritesBotTextSafely(t *testing.T) {
 	e.mustLogin()
 	_, body := e.get("/unlock")
 	const tool = `<code>send\u001b[31m\u202egnorw</code>`
-	assertWrittenOut(t, "the overview", body, tool, `bot\u202ed\u001b[2J`)
+	assertWrittenOut(t, "the overview", body, tool, `bot\u202ed\u001b[2J`, `mail\u202eevil`)
 	// The open request and the active unlock both name the tool.
 	if n := strings.Count(body, tool); n != 2 {
 		t.Errorf("the overview writes the tool out %d times, want 2 (request, unlock)", n)
