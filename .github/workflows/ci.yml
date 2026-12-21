@@ -82,7 +82,7 @@ jobs:
           echo "$APPROK_SHA256  $RUNNER_TEMP/approk" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/approk"
       - name: Contract test
-        run: MCPORTAL_APPROK_BIN="$RUNNER_TEMP/approk" go test -race -count=1 -v -run TestContractWithRealApprok ./internal/approk
+        run: MCPORTAL_APPROK_BIN="$RUNNER_TEMP/approk" go test -race -count=1 -v -run TestContract ./internal/approk
 
   # The same tests on arm64 hardware: the images are published for arm64 as
   # well, and the platform specific parts (process hardening, UID separation,
