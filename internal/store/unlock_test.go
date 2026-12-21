@@ -152,6 +152,30 @@ func TestHasOnceUsesNothingUp(t *testing.T) {
 	}
 }
 
+// A grant that ran out is not found by HasOnce nor by ConsumeOnce, to the
+// millisecond.
+func TestOnceGrantEndsAtItsExpiry(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	if _, _, err := s.CreateRequest(ctx, newReq("r1", "alpha", "mail", 0, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 10 * time.Minute, Via: "cli"}); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(10*time.Minute - time.Millisecond)
+	if ok, err := s.HasOnce(ctx, "alpha", "mail", "send", "h"); err != nil || !ok {
+		t.Fatalf("HasOnce() just before the expiry = %v, %v, want true", ok, err)
+	}
+	clk.Advance(time.Millisecond)
+	if ok, err := s.HasOnce(ctx, "alpha", "mail", "send", "h"); err != nil || ok {
+		t.Errorf("HasOnce() at the expiry = %v, %v, want false", ok, err)
+	}
+	if ok, err := s.ConsumeOnce(ctx, "alpha", "mail", "send", "h"); err != nil || ok {
+		t.Errorf("ConsumeOnce() at the expiry = %v, %v, want false", ok, err)
+	}
+}
+
 func TestConsumeOnceExactlyOnce(t *testing.T) {
 	s, clk := openFake(t)
 	ctx := t.Context()

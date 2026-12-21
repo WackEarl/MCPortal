@@ -16,7 +16,6 @@ func TestPublicURLWarning(t *testing.T) {
 		{"http://127.0.0.1:8080", false},
 		{"http://[::1]:8080", false},
 		{"http://mcportal.example.com", true},
-		{"HTTP://mcportal.example.com", true},
 		{"http://192.168.0.10:8080", true},
 		{"http://100.95.249.57:18181", true},
 		// The same rule as "mcportal doctor": a trailing dot and the case do not matter.

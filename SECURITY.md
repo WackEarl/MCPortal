@@ -18,7 +18,7 @@ You will get an answer within a few days. A confirmed problem is fixed in a new 
 
 ## Supported versions
 
-Security fixes go into the latest release. Before 1.0 there are no backports; upgrade to the latest version (see [docs/releasing.md](docs/releasing.md) for how to verify a release).
+Security fixes go into the latest release. There are no backports to older releases; upgrade to the latest version (see [docs/releasing.md](docs/releasing.md) for how to verify a release).
 
 ## What counts as a vulnerability
 

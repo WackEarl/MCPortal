@@ -397,6 +397,9 @@ type requestView struct {
 	store.UnlockRequest
 	Arguments string // pretty, with invisible characters made visible
 	Reason    string // the bot's reason, with invisible characters made visible
+	Bot       string // the name of the bot, with invisible characters made visible
+	Server    string // the server the bot named, with invisible characters made visible
+	Tool      string // the tool the bot named, with invisible characters made visible
 	Full      bool   // the arguments are shown in full
 	TooLarge  bool   // the arguments were too large to keep
 	Max       int
@@ -407,11 +410,44 @@ func (p *Pages) view(r store.UnlockRequest) requestView {
 	v := requestView{UnlockRequest: r}
 	v.Max, v.Locked = p.opts.Unlock.MaxMinutes(r.Server)
 	v.Reason = unlock.EscapeInvisible(r.Reason)
+	v.Bot, v.Server, v.Tool = unlock.EscapeInvisible(r.Bot), unlock.EscapeInvisible(r.Server), unlock.EscapeInvisible(r.Tool)
 	if r.Minutes == 0 && unlock.ShownInFull(r) {
 		v.Arguments, v.Full = prettyArgs(r.Arguments), true
 	}
 	v.TooLarge = r.ArgsSize > store.MaxStoredArguments
 	return v
+}
+
+// grantView is an unlock as shown on the overview. The texts for the eye have
+// invisible characters made visible; Bot and Server stay as stored, because the
+// button that locks the unlock again sends them.
+type grantView struct {
+	store.Grant
+	BotText, ServerText, ToolText string
+}
+
+func grantViews(grants []store.Grant) []grantView {
+	out := make([]grantView, len(grants))
+	for i, g := range grants {
+		out[i] = grantView{
+			Grant: g, BotText: unlock.EscapeInvisible(g.Bot),
+			ServerText: unlock.EscapeInvisible(g.Server), ToolText: unlock.EscapeInvisible(g.Tool),
+		}
+	}
+	return out
+}
+
+// auditViews prepares audit entries for the pages: what a bot wrote is shown
+// with invisible and direction-changing characters made visible. The template
+// still escapes HTML.
+func auditViews(entries []store.AuditEntry) []store.AuditEntry {
+	out := make([]store.AuditEntry, len(entries))
+	for i, e := range entries {
+		e.Actor, e.Bot, e.Server = unlock.EscapeInvisible(e.Actor), unlock.EscapeInvisible(e.Bot), unlock.EscapeInvisible(e.Server)
+		e.Tool, e.Detail = unlock.EscapeInvisible(e.Tool), unlock.EscapeInvisible(e.Detail)
+		out[i] = e
+	}
+	return out
 }
 
 // minutesFor lists the durations offered for a request: common steps up
@@ -468,7 +504,7 @@ func (p *Pages) overviewData(ctx context.Context, s store.Session) (map[string]a
 	servers := slices.Clone(p.opts.LockedServers())
 	slices.Sort(servers)
 	return map[string]any{
-		"Title": "Unlock", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grants, "Audit": entries, "Servers": servers,
+		"Title": "Unlock", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "Requests": views, "Grants": grantViews(grants), "Audit": auditViews(entries), "Servers": servers,
 	}, nil
 }
 
@@ -620,7 +656,7 @@ func (p *Pages) auditLog(w http.ResponseWriter, r *http.Request, _ store.Operato
 		return
 	}
 	p.render(w, http.StatusOK, "audit.html", map[string]any{
-		"Title": "Audit log", "Nav": "unlock", "CSRF": s.CSRF, "Audit": entries, "Page": page,
+		"Title": "Audit log", "Nav": "unlock", "CSRF": s.CSRF, "Audit": auditViews(entries), "Page": page,
 		"Newer": page - 1, "Older": page + 1, "HasOlder": more,
 	})
 }

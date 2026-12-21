@@ -139,7 +139,7 @@ func publicURL(env *Env) []Result {
 	if u, err := url.Parse(env.Settings.PublicURL); err == nil && ThisMachine(u.Hostname()) {
 		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + RedactURL(env.Settings.PublicURL) + " points at this machine, so the unlock links bots hand on (and the approval links in approk) only open on the MCPortal host; set it to the address the operator opens"}}
 	}
-	if u, err := url.Parse(env.Settings.PublicURL); err == nil && strings.EqualFold(u.Scheme, "http") {
+	if u, err := url.Parse(env.Settings.PublicURL); err == nil && u.Scheme == "http" {
 		return []Result{{Warn, check, "MCPORTAL_PUBLIC_URL " + RedactURL(env.Settings.PublicURL) + " is plain http:// on another machine: the operator cookie is not marked Secure, and the operator password, unlock links and bot tokens cross the network in clear text; put TLS in front of MCPortal and use its https:// address (docs/deployment.md)"}}
 	}
 	return []Result{{OK, check, RedactURL(env.Settings.PublicURL)}}

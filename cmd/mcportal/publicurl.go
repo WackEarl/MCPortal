@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/url"
-	"strings"
 
 	"github.com/WackEarl/mcportal/internal/doctor"
 )
@@ -15,7 +14,7 @@ import (
 // that reach MCPortal through that address cross the network in clear text.
 func publicURLWarning(publicURL string) string {
 	u, err := url.Parse(publicURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "http") || doctor.ThisMachine(u.Hostname()) {
+	if err != nil || u.Scheme != "http" || doctor.ThisMachine(u.Hostname()) {
 		return ""
 	}
 	return fmt.Sprintf("MCPORTAL_PUBLIC_URL %s is plain http://: the operator cookie is not marked Secure and passwords, unlock links and bot tokens cross the network in clear text; put TLS in front of MCPortal and use its https:// address (docs/deployment.md)", doctor.RedactURL(publicURL))

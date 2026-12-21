@@ -281,9 +281,15 @@ func (h *Hub) fail(ctx context.Context, tool, server string, err error) (*mcp.Ca
 // failResult is fail for the callers that have no error to return (the stages
 // of call_tool): the logged, mapped tool error.
 func (h *Hub) failResult(ctx context.Context, tool, server string, err error) *mcp.CallToolResult {
+	return errorResult(h.failError(ctx, tool, server, err))
+}
+
+// failError maps err like failResult and logs it, for a caller that adds to the
+// answer.
+func (h *Hub) failError(ctx context.Context, tool, server string, err error) *toolError {
 	te := mapError(ctx, server, err)
 	h.log.Info("meta-tool failed", "tool", tool, "server", shorten(server, maxTypedLen), "code", string(te.code), "error", loggedError(err))
-	return errorResult(te)
+	return te
 }
 
 // loggedError is the error text for the log: cut to maxLoggedError characters,
