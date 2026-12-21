@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/auth"
+	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
@@ -117,6 +118,13 @@ func newEnv(t *testing.T, extra map[string]any) *env {
 // for tests that need a server whose start fails.
 func newEnvWith(t *testing.T, extra map[string]any, wrap func(supervisor.Connector) supervisor.Connector) *env {
 	t.Helper()
+	return newEnvClock(t, extra, wrap, nil)
+}
+
+// newEnvClock is newEnvWith with the clock of the store and the unlock service
+// (nil: the real one), for tests that let an approval expire.
+func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connector) supervisor.Connector, clk clock.Clock) *env {
+	t.Helper()
 	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fakemcp.NewServer() }, nil))
 	t.Cleanup(up.Close)
 	cmd, args := fakemcp.StdioCommand()
@@ -145,12 +153,12 @@ func newEnvWith(t *testing.T, extra map[string]any, wrap func(supervisor.Connect
 	if err := sv.WaitReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(t.Context(), t.TempDir(), nil)
+	st, err := store.Open(t.Context(), t.TempDir(), clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	us := unlock.New(unlock.Options{Store: st, Limits: func(server string) (int, bool) {
+	us := unlock.New(unlock.Options{Store: st, Clock: clk, Limits: func(server string) (int, bool) {
 		info, err := sv.Info(server)
 		if err != nil || info.Config.Unlock == nil {
 			return 0, false
