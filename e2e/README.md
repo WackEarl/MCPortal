@@ -48,8 +48,8 @@ stack, which is gone when the job ends; still they should not be lying around.
   secrets directory, the one-time codes the tests computed, the cookie values
   of the browser) are replaced by `[redacted]` in it (`redact_test.go`). A
   trace that cannot be redacted is dropped. What is not blanked: anything the
-  apps themselves put on a page or in a response, such as the one-time CSRF
-  tokens of forms; they are worthless after the run, like the stack.
+  apps themselves put on a page or in a response, such as the CSRF tokens of forms (MCPortal issues one
+  per session, not a one-time token); they are worthless after the run, like the stack.
 
 ## Scenarios
 
