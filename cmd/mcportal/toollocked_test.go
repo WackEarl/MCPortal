@@ -13,7 +13,7 @@ import (
 
 type fakeInfos map[string]supervisor.Info
 
-func (f fakeInfos) Info(name string) (supervisor.Info, error) {
+func (f fakeInfos) Lookup(name string) (supervisor.Info, error) {
 	info, ok := f[name]
 	if !ok {
 		return supervisor.Info{}, supervisor.ErrUnknownServer
@@ -65,7 +65,7 @@ func TestToolLockedOfFollowsTheGate(t *testing.T) {
 			t.Errorf("toolLockedOf(%s, %s) = %v, want %v", tc.server, tc.tool, got, tc.want)
 		}
 	}
-	if _, err := src.Info("nope"); !errors.Is(err, supervisor.ErrUnknownServer) {
+	if _, err := src.Lookup("nope"); !errors.Is(err, supervisor.ErrUnknownServer) {
 		t.Fatalf("fake error = %v", err)
 	}
 }

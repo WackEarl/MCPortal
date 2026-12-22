@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -410,6 +411,9 @@ func TestReload(t *testing.T) {
 	}
 	if len(h.sv.List()) != 1 {
 		t.Errorf("List() = %d servers, want 1", len(h.sv.List()))
+	}
+	if got := h.sv.Names(); !slices.Equal(got, []string{"e"}) {
+		t.Errorf("Names() = %v, want [e]", got)
 	}
 }
 
