@@ -64,6 +64,8 @@ func foldLetter(r rune) rune {
 	default:
 		if to, ok := lookalikes[r]; ok {
 			r = to
+		} else if to, ok := plainLetter[r]; ok {
+			r = to
 		}
 	}
 	return unicode.ToLower(r)
@@ -112,7 +114,77 @@ func slips(word string) []string {
 }
 
 // isMisspelling reports whether key (as fieldKey makes it) is one of the
-// listed misspellings or a slip of the name of the field.
+// listed misspellings or a slip of the name of the field, also when a digit or
+// a capital I stands for a letter (confusable on both sides).
 func isMisspelling(key string, typos []string, field string) bool {
-	return slices.Contains(typos, key) || slices.Contains(slips(fieldKey(field)), key)
+	conf := confusable(key)
+	for _, t := range typos {
+		if confusable(t) == conf {
+			return true
+		}
+	}
+	for _, slip := range slips(confusable(fieldKey(field))) {
+		if slip == conf {
+			return true
+		}
+	}
+	return false
+}
+
+// plainLetter is plainLetters the other way round: the letter that a rune of
+// plainLetters stands for.
+var plainLetter = func() map[rune]rune {
+	m := make(map[rune]rune)
+	for plain, runes := range plainLetters {
+		for _, r := range runes {
+			m[r] = plain
+		}
+	}
+	return m
+}()
+
+// confusable is the form in which two names are compared when a digit or a
+// capital I may have been put for a letter ("unl0ck", "unIock", "b0ts"): 0
+// is o and 1 and i are l. It is applied to both sides of a comparison and to
+// nothing else (fieldKey keeps the digits), so a name that matters has the
+// same confusable form as every spelling of it that a reader takes for it.
+func confusable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '0':
+			return 'o'
+		case '1', 'i':
+			return 'l'
+		}
+		return r
+	}, s)
+}
+
+// plainLetters are the lower case letters, per plain letter, that are written like it with something added: accents, a stroke, or the small raised or lowered form of a modifier or sub-/superscript letter. It is what NFKD gives for them, without a new dependency (the marks of a decomposed letter are dropped by invisible).
+var plainLetters = map[rune]string{
+	'a': "ªàáâãäåāăąǎǟǡǻȁȃȧᴬᵃḁạảấầẩẫậắằẳẵặₐ",
+	'b': "ᴮᵇḃḅḇ",
+	'c': "çćĉċčᶜḉ",
+	'd': "ďđᴰᵈḋḍḏḑḓⅆ",
+	'e': "èéêëēĕėęěȅȇȩᴱᵉḕḗḙḛḝẹẻẽếềểễệₑℯⅇ",
+	'f': "ᶠḟ",
+	'g': "ĝğġģǧǵᴳᵍḡℊ",
+	'h': "ĥħȟʰᴴḣḥḧḩḫẖₕℎ",
+	'i': "ìíîïĩīĭįǐȉȋᴵᵢḭḯỉịⁱℹⅈ",
+	'j': "ĵǰʲᴶⅉ",
+	'k': "ķǩᴷᵏḱḳḵₖ",
+	'l': "ĺļľłˡᴸḷḹḻḽₗℓ",
+	'm': "ᴹᵐḿṁṃₘ",
+	'n': "ñńņňǹᴺṅṇṉṋⁿₙ",
+	'o': "ºòóôõöøōŏőơǒǫǭȍȏȫȭȯȱᴼᵒṍṏṑṓọỏốồổỗộớờởỡợₒℴ",
+	'p': "ᴾᵖṕṗₚ",
+	'r': "ŕŗřȑȓʳᴿᵣṙṛṝṟ",
+	's': "śŝşšſșˢṡṣṥṧṩẛₛ",
+	't': "ţťŧțᵀᵗṫṭṯṱẗₜ",
+	'u': "ùúûüũūŭůűųưǔǖǘǚǜȕȗᵁᵘᵤṳṵṷṹṻụủứừửữự",
+	'v': "ᵛᵥṽṿ",
+	'w': "ŵʷᵂẁẃẅẇẉẘ",
+	'x': "ˣẋẍₓ",
+	'y': "ýÿŷȳʸẏẙỳỵỷỹ",
+	'z': "źżžᶻẑẓẕ",
 }
