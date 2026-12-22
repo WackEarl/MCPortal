@@ -310,7 +310,9 @@ func Parse(data []byte, lookup LookupFunc, opts ...Option) (*Config, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		s, warnings := parseServer(name, servers[name], rs)
-		if msg := dups.inServer[name]; msg != "" {
+		// The first mistake stays: a duplicate does not replace the message
+		// of an error that the server already has.
+		if msg := dups.inServer[name]; msg != "" && s.Error == "" {
 			s.Error = msg
 		}
 		cfg.Servers[name] = s
