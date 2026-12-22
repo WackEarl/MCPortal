@@ -453,11 +453,15 @@ func unlockPage(db *store.Store, publicURL string) func(context.Context, string)
 }
 
 // lockedServers lists the servers with unlock settings.
-func lockedServers(sv *supervisor.Supervisor) func() []string {
+//
+// It reads the configuration only (Lookup), not the status: the unlock page
+// asks it at every view, and a status request scans /proc and takes a CPU
+// sample of every running server.
+func lockedServers(sv configSource) func() []string {
 	return func() []string {
 		var out []string
-		for _, info := range sv.List() {
-			if info.Config.Error == "" && info.Config.Unlock != nil {
+		for _, name := range sv.Names() {
+			if info, err := sv.Lookup(name); err == nil && info.Config.Error == "" && info.Config.Unlock != nil {
 				out = append(out, info.Name)
 			}
 		}
@@ -467,9 +471,9 @@ func lockedServers(sv *supervisor.Supervisor) func() []string {
 
 // limitsOf returns the current unlock settings of a server from the
 // supervisor, so that reloads take effect at once.
-func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
+func limitsOf(sv lookupSource) unlock.Limits {
 	return func(server string) (int, bool) {
-		info, err := sv.Info(server)
+		info, err := sv.Lookup(server)
 		if err != nil || info.Config.Error != "" || info.Config.Unlock == nil {
 			return 0, false
 		}
@@ -477,18 +481,26 @@ func limitsOf(sv *supervisor.Supervisor) unlock.Limits {
 	}
 }
 
-// infoSource is what toolLockedOf needs from the supervisor.
-type infoSource interface {
-	Info(name string) (supervisor.Info, error)
+// lookupSource is what the questions about the configuration need from the
+// supervisor: Lookup, which is no status request (no /proc scan, no CPU
+// sample), and not Info.
+type lookupSource interface {
+	Lookup(name string) (supervisor.Info, error)
+}
+
+// configSource adds the names of the servers, also without a status request.
+type configSource interface {
+	lookupSource
+	Names() []string
 }
 
 // toolLockedOf says from the supervisor's current config and tool list
 // whether a tool of a server can be locked: it is locked for every call, or an
 // unlock rule locks some calls of it (request_unlock and the unlock in advance
 // ask this, so it must agree with the gate).
-func toolLockedOf(sv infoSource) func(server, tool string) bool {
+func toolLockedOf(sv lookupSource) func(server, tool string) bool {
 	return func(server, tool string) bool {
-		info, err := sv.Info(server)
+		info, err := sv.Lookup(server)
 		return err == nil && info.Config.Error == "" && info.Lockable(tool)
 	}
 }
