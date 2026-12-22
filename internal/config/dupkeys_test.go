@@ -105,7 +105,7 @@ func TestDuplicateKeyInAServerPutsOnlyThatServerOutOfService(t *testing.T) {
 	for name, tc := range map[string]struct{ server, want string }{
 		"denyTools emptied": {`{"command": "x", "denyTools": ["rm"], "denyTools": []}`, `field "denyTools" is listed twice`},
 		"unlock twice":      {`{"command": "x", "unlock": true, "unlock": false}`, `field "unlock" is listed twice`},
-		"inside unlock":     {`{"command": "x", "unlock": {"tools": ["rm"], "tools": []}}`, `key "tools" is listed twice in "unlock"`},
+		"inside unlock":     {`{"command": "x", "unlock": {"tools": ["rm"], "tools": ["mv"]}}`, `key "tools" is listed twice in "unlock"`},
 		"env":               {`{"command": "x", "env": {"A": "1", "A": "2"}}`, `key "A" is listed twice in "env"`},
 		"command":           {`{"command": "x", "command": "y"}`, `field "command" is listed twice`},
 	} {
