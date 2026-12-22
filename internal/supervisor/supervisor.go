@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -427,6 +428,15 @@ type Info struct {
 	// LastError is why the last start failed or the connection was lost;
 	// empty after a successful start.
 	LastError string
+}
+
+// Names returns the names of all servers, sorted. Like [Supervisor.Lookup]
+// it is no status request: use it with Lookup to ask about the configuration
+// of every server without a /proc scan or a CPU sample.
+func (sv *Supervisor) Names() []string {
+	sv.mu.RLock()
+	defer sv.mu.RUnlock()
+	return slices.Sorted(maps.Keys(sv.servers))
 }
 
 // List returns all servers sorted by name.

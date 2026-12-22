@@ -339,6 +339,9 @@ func TestSafeNext(t *testing.T) {
 	for in, want := range map[string]string{
 		"/unlock": "/unlock", "/unlock/r/abc": "/unlock/r/abc", "": "/unlock", "https://evil.example": "/unlock",
 		"//evil.example": "/unlock", "/unlock/r/abc/../../x": "/unlock", "/unlock/r/a?x": "/unlock", "/unlock/r/\\evil": "/unlock",
+		// The login link of the servers page returns there (M18); the live
+		// data of that page and anything below it are no page to land on.
+		"/servers": "/servers", "/servers/live": "/unlock", "/servers/": "/unlock", "/servers?x=1": "/unlock", "/Servers": "/unlock",
 	} {
 		if got := safeNext(in); got != want {
 			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)

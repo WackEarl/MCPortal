@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call that failed before it was sent (the server did not start, `wake_timeout`) now says in its answer and in the log (`single-call approval kept`) that the operator's single-call approval was not used up and stays valid until it expires, so the bot repeats the same call instead of asking again.
 - The warning `secret_warned` about a secret in the arguments of a call to a server with `secretScan` set to warn is reported when the call is about to be sent, after a single-call approval was used up, not before: a call that is not sent is no longer reported.
 
+### Fixed
+
+- Signing in from the servers page returns to `/servers` again; before, the login link of that page ended on `/unlock` (https://vikunja.wack-earl.com/tasks/398, M18).
+- The unlock limits of a server, the question whether a tool can be locked (`request_unlock`, the unlock in advance) and the list of locked servers on the unlock page read the configuration only. Before, they asked for the status of the server, which scans `/proc` and takes a CPU sample of every running server, at every unlock request and every view of the unlock page, and shortened the interval of the next `cpuPercent` measurement (M7). No change to what they answer.
+
 ## [1.1.0] - 2026-12-17
 
 Feature release after 1.0.3. It is the code of `v1.1.0-rc2`, unchanged; the sections of 1.1.0-rc2 and 1.1.0-rc1 below keep the full detail of every entry. New: rules on the arguments of a call (`unlock.rules`), secret detection (`secretScan`), tool pinning (`pinTools`), a call limit per tool (`rateLimit`), a tool filter per bot, `unlock.lockUnlessReadOnly`, a reason for an unlock request, secrets from files (`${file:/secrets/name}`), a check of the arguments against the tool's schema, name suggestions for unknown tools, fixed headers for event receivers, a default `mcp.json`, a clearer approk light on the status page, a cause for a server that fails to start, and end-to-end tests of approk and MCPortal in CI. Two gaps around the approval of a single call are closed, and misspelt configuration fields no longer fail open.
