@@ -181,7 +181,7 @@ Auth → bot's server list → filter (unknown?) → schema check → secret sca
 
 ### 7.1 Flow
 1. A bot calls a locked tool or `request_unlock{server, tool, minutes?}`. MCPortal first checks for an existing valid grant.
-2. Otherwise it creates a **request**: ID (128 bit, `crypto/rand`), **code** (6 characters, unambiguous alphabet, `crypto/rand`), bot, server, tool, argument hash, duration, time, validity **10 min**, state `pending`. Only **one** open request per bot+server (dedup; avoids spam in approk).
+2. Otherwise it creates a **request**: ID (128 bit, `crypto/rand`), **code** (6 characters, unambiguous alphabet, `crypto/rand`), bot, server, tool, argument hash, duration, time, validity **10 min**, state `pending`. Only **one** open request per bot+server (dedup; avoids spam in approk). One case replaces instead of deduplicating: a time window (`minutes > 0`) for the **same tool** of an open single-call request (`minutes = 0`) of the same bot and server replaces that request, in one transaction with the creation of the new one. The old request is replaced by the time window (superseded): it ends as `expired` with `decided_via = superseded` (no new state), the audit entry `unlock_superseded` carries the code of the new request, and its approk run is not cancelled (`approk_cancel_done` is set). Nothing can be granted on it afterwards, whoever decides or calls back, because only a `pending` request is granted. The answer to the bot is the new request with its own code and run. Every other pair (window, window; single call, single call; window, single call; another tool) is answered with the open request as before.
 3. Answer to the bot: `status: pending`, `code`, `expiresAt`, a link to the password page and, if configured, the approk approval link. The bot tells the operator the code in the chat; the operator compares it with the code in approk or on the page.
 4. Decision via **approk** (duration = requested by the bot, yes/no) **or** via the **password page** (the operator picks the duration up to `maxMinutes`) or via the **CLI**. The first decision wins; state changes `pending → granted|denied|expired` are atomic (`UPDATE … WHERE state='pending'`, exactly one row).
 5. The bot repeats the call; the gate lets it through.
@@ -200,7 +200,7 @@ Auth → bot's server list → filter (unknown?) → schema check → secret sca
 - **Gate** acts before every forward to a locked server (with `tools: ["*"]` for all tools; `list_tools`/`get_tool_schema` stay allowed so the bot knows what exists).
 
 ### 7.3 Audit
-Table `audit`: time, actor, event (`request_created`, `granted_via_approk|password|cli`, `denied`, `expired`, `grant_used`, `grant_revoked`, `login_ok|fail`, `token_*`, `secret_warned`, `secret_blocked` (12.11)), bot, server, tool, request ID. **No arguments**, only the hash. Visible in `/unlock` and via `mcportal audit`.
+Table `audit`: time, actor, event (`request_created`, `granted_via_approk|password|cli`, `denied`, `expired`, `unlock_superseded`, `grant_used`, `grant_revoked`, `login_ok|fail`, `token_*`, `secret_warned`, `secret_blocked` (12.11)), bot, server, tool, request ID. **No arguments**, only the hash. Visible in `/unlock` and via `mcportal audit`.
 
 ### 7.4 Lock by annotation (`lockUnlessReadOnly`)
 `unlock: {"lockUnlessReadOnly": true}` also locks every tool of the server that the server does **not** report with `readOnlyHint: true`, so a new or unknown writing tool is closed without anyone editing the config. It is **off by default**: a server without the option locks exactly what `tools` names, as before.

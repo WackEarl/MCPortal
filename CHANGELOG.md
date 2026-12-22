@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A bot that has an open request for a single call and then asks with `request_unlock` for a time window for the **same tool** now gets the window request: the single-call request is replaced by the time window (superseded) instead of being answered with "already pending". The old request ends as `expired` with `decided_via` `superseded` (no new state and no migration), the audit log has the new entry `unlock_superseded` with the code of the new request, the request page says "replaced by a time window (superseded)", and MCPortal does not cancel its approval run; an approval or a decision that arrives for it later grants nothing. Both happen in one transaction, so there is still at most one open request per bot and server. A window for another tool, a second window, or a single call while a window is open is answered with the open request as before.
 - A call that failed before it was sent (the server did not start, `wake_timeout`) now says in its answer and in the log (`single-call approval kept`) that the operator's single-call approval was not used up and stays valid until it expires, so the bot repeats the same call instead of asking again.
 - The warning `secret_warned` about a secret in the arguments of a call to a server with `secretScan` set to warn is reported when the call is about to be sent, after a single-call approval was used up, not before: a call that is not sent is no longer reported.
 
