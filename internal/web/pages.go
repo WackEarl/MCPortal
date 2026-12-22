@@ -284,7 +284,7 @@ func notice(done string) string {
 
 // safeNext keeps redirects after the login on the unlock pages.
 func safeNext(next string) string {
-	if next == "/unlock" || next == "/unlock/audit" || next == "/status" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
+	if next == "/unlock" || next == "/unlock/audit" || next == "/status" || next == "/servers" || (strings.HasPrefix(next, "/unlock/r/") && !strings.ContainsAny(next[len("/unlock/r/"):], "/\\?#")) {
 		return next
 	}
 	return "/unlock"
