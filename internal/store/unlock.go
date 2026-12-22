@@ -239,7 +239,9 @@ func (s *Store) expireDue(ctx context.Context, tx *sql.Tx, bot, server string) e
 }
 
 // CreateRequest stores r as a pending request unless bot+server already has
-// one; then that one is returned and created is false. Due requests are
+// one; then that one is returned and created is false. The exception is a
+// time window for the tool of an open single-call request: it replaces that
+// request (see supersede), in the same transaction. Due requests are
 // expired first. CreatedAt is the store's current time; r.ExpiresAt must be
 // set by the caller.
 func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockRequest, created bool, _ error) {
@@ -254,6 +256,10 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 	existing, err := scanRequest(tx.QueryRowContext(ctx, `SELECT `+requestCols+` FROM unlock_requests
 		WHERE bot = ? AND server = ? AND state = 'pending'`, r.Bot, r.Server))
 	switch {
+	case err == nil && supersedes(existing, r):
+		if err := s.supersede(ctx, tx, existing, r); err != nil {
+			return r, false, err
+		}
 	case err == nil:
 		return existing, false, tx.Commit()
 	case !errors.Is(err, ErrNotFound):
@@ -276,6 +282,31 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 		return r, false, fmt.Errorf("create request: %w", err)
 	}
 	return r, true, nil
+}
+
+// supersedes reports whether the new request replaces the open one: a time
+// window (minutes > 0) for the tool of an open single-call request (minutes
+// 0) of the same bot and server. Anything else leaves the open request as it
+// is.
+func supersedes(open, next UnlockRequest) bool {
+	return open.Minutes == 0 && next.Minutes > 0 && open.Tool == next.Tool && open.Bot == next.Bot && open.Server == next.Server
+}
+
+// supersede ends the open single-call request that next replaces, in the
+// transaction that stores next. It is expired (decided_via superseded, no
+// new state), audited with the code of next, and marked as cancelled so that
+// MCPortal does not cancel its approval run: an approval that arrives for it
+// later grants nothing, because only a pending request can be granted.
+func (s *Store) supersede(ctx context.Context, tx *sql.Tx, old, next UnlockRequest) error {
+	res, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ?, decided_via = 'superseded', approk_cancel_done = 1
+		WHERE id = ? AND state = 'pending'`, ms(s.clock.Now()), old.ID)
+	if err != nil {
+		return fmt.Errorf("supersede request: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("supersede request: the open request changed: %w", ErrNotPending)
+	}
+	return s.audit(ctx, tx, AuditEntry{Actor: next.Bot, Event: "unlock_superseded", Bot: old.Bot, Server: old.Server, Tool: old.Tool, RequestID: old.ID, Detail: next.Code})
 }
 
 // SetRun records the approk run of a request. A run that is already
