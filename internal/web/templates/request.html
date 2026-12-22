@@ -8,7 +8,7 @@
 <tr><th scope="row">Tool</th><td><code>{{.Tool}}</code></td></tr>
 <tr><th scope="row">Requested</th><td>{{if eq .Minutes 0}}only this call{{else}}{{.Minutes}} minutes{{end}}</td></tr>
 {{if .Reason}}<tr><th scope="row">Reason <span class="model">(written by the bot)</span></th><td class="reason">{{.Reason}}</td></tr>
-{{end}}<tr><th scope="row">State</th><td>{{.State}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}}{{end}}</td></tr>
+{{end}}<tr><th scope="row">State</th><td>{{if eq .DecidedVia "superseded"}}replaced by a time window (superseded){{else}}{{.State}}{{end}}{{if eq .State "pending"}}, {{left $.Now .ExpiresAt}}{{end}}</td></tr>
 </table></div>
 {{if eq .Minutes 0}}
 <h2>Arguments <span class="model">(written by the model)</span></h2>
