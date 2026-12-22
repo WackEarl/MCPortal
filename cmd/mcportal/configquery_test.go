@@ -65,9 +65,9 @@ func TestConfigQueriesAreNoStatusRequests(t *testing.T) {
 	if got := lockedServers(src)(); !slices.Equal(got, []string{"mail"}) {
 		t.Errorf("lockedServers = %v, want [mail]", got)
 	}
-	max, ok := limitsOf(src)("mail")
-	if max != 30 || !ok {
-		t.Errorf("limitsOf(mail) = %d, %v, want 30, true", max, ok)
+	limit, ok := limitsOf(src)("mail")
+	if limit != 30 || !ok {
+		t.Errorf("limitsOf(mail) = %d, %v, want 30, true", limit, ok)
 	}
 	if _, ok := limitsOf(src)("open"); ok {
 		t.Error("limitsOf(open): an unlocked server has limits")
