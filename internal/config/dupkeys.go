@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/WackEarl/mcportal/internal/events"
 )
@@ -37,6 +38,7 @@ func findDuplicateKeys(data []byte) duplicateKeys {
 		wantKey bool                // an object: the next string is a key
 		key     string              // an object: the key whose value is read
 		index   int                 // an array: the position of the next element
+		fold    bool                // an object that Go decodes into a struct: keys that differ in case only are one key
 	}
 	var stack []scope
 	// path is the way to the innermost scope: one entry (a key or "[n]") for
@@ -69,6 +71,7 @@ func findDuplicateKeys(data []byte) duplicateKeys {
 				s := scope{}
 				if d == '{' {
 					s.keys, s.wantKey = map[string]struct{}{}, true
+					s.fold = decodedIntoStruct(path)
 				}
 				stack = append(stack, s)
 				continue
@@ -83,15 +86,47 @@ func findDuplicateKeys(data []byte) duplicateKeys {
 		if n := len(stack); n > 0 && stack[n-1].keys != nil && stack[n-1].wantKey {
 			top := &stack[n-1]
 			key, _ := tok.(string)
-			if _, dup := top.keys[key]; dup {
+			id := key
+			if top.fold {
+				id = foldKey(key)
+			}
+			if _, dup := top.keys[id]; dup {
 				found.record(path, key)
 			}
-			top.keys[key] = struct{}{}
+			top.keys[id] = struct{}{}
 			top.key, top.wantKey = key, false
 			continue
 		}
 		valueRead()
 	}
+}
+
+// decodedIntoStruct reports whether the object at path is read into a Go
+// struct, which encoding/json fills without regard to the case of the keys:
+// the settings of "unlock" and of "wake" of a server. Every other object is
+// read as a map (the top level, the names under "mcpServers", "bots" and
+// "events", the fields of a server, "env", "headers", the tool names of
+// "rateLimit", the objects of "unlock.rules", "secretScan", "bots" and
+// "events" entries and "provision"), where keys that differ in case are
+// different keys, and a config that has such keys works.
+func decodedIntoStruct(path []string) bool {
+	return len(path) == 3 && path[0] == "mcpServers" && (path[2] == "unlock" || path[2] == "wake")
+}
+
+// foldKey is the form in which encoding/json compares the key of a struct
+// field with a name: the smallest rune of the unicode.SimpleFold orbit of each
+// rune, so that "maxMinutes", "MAXMINUTES", the Kelvin sign for "k" and the long
+// s for "s" are the same key.
+func foldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, s)
 }
 
 // record keeps the first duplicate of each place that it matters for: key is
