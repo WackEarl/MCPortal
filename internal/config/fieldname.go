@@ -123,12 +123,7 @@ func isMisspelling(key string, typos []string, field string) bool {
 			return true
 		}
 	}
-	for _, slip := range slips(confusable(fieldKey(field))) {
-		if slip == conf {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slips(confusable(fieldKey(field))), conf)
 }
 
 // plainLetter is plainLetters the other way round: the letter that a rune of

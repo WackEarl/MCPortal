@@ -38,7 +38,7 @@ func TestTicketSpellingsOfProtectingFieldsAreRefused(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"b0ts", "accesss", "B0TS"} {
+	for _, name := range []string{"b0ts", "acces" + "ss", "B0TS"} {
 		key, err := json.Marshal(name)
 		if err != nil {
 			t.Fatal(err)

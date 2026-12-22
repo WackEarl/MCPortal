@@ -494,7 +494,8 @@ var serverFields = []serverField{
 var botsTypos = []string{"bots", "bot", "botaccess", "botsaccess", "botlist", "botlists", "botservers", "botpermissions", "perbot",
 	"access", "accesslist", "accesslists", "acl",
 	"botacl", "botacls", "botsacl", "botaccesslist", "botaccesslists", "botsaccesslist", "accesscontrol", "accesscontrollist",
-	"botperms", "botpermission", "botfilter", "botfilters", "bottools", "perbotaccess", "accesss"}
+	"botperms", "botpermission", "botfilter", "botfilters", "bottools", "perbotaccess",
+	"accesss"} //nolint:misspell // listed on purpose: a slip of "access"
 
 // misspeltBots reports whether name is a misspelling of "bots" (and not "bots").
 func misspeltBots(name string) bool {
