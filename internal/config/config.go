@@ -310,7 +310,9 @@ func Parse(data []byte, lookup LookupFunc, opts ...Option) (*Config, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		s, warnings := parseServer(name, servers[name], rs)
-		if msg := dups.inServer[name]; msg != "" {
+		// The first mistake stays: a duplicate does not replace the message
+		// of an error that the server already has.
+		if msg := dups.inServer[name]; msg != "" && s.Error == "" {
 			s.Error = msg
 		}
 		cfg.Servers[name] = s
@@ -429,7 +431,7 @@ var serverFields = []serverField{
 	{
 		key: "allowTools",
 		typos: []string{"allowtools", "allowtool", "allowedtools", "allowlist", "toolallowlist", "whitelist", "toolwhitelist", "includetools", "onlytools", "tools",
-			"includedtools", "allowedtool", "allow", "allowed", "exposetools", "visibletools", "enabletools", "enabledtools", "toolfilter", "toolsfilter"},
+			"includedtools", "allowedtool", "allow", "allowed", "exposetools", "visibletools", "enabletools", "enabledtools", "toolfilter", "toolsfilter", "allowtolls"},
 		hint: `the tool filter is "allowTools"`,
 	},
 	{
@@ -463,7 +465,7 @@ var serverFields = []serverField{
 	},
 	{
 		key:   "pinTools",
-		typos: []string{"pintools", "pintool", "toolpin", "toolpins", "toolpinning", "pinning", "pin", "pins", "pinnedtools"},
+		typos: []string{"pintools", "pintool", "toolpin", "toolpins", "toolpinning", "pinning", "pin", "pins", "pinnedtools", "pintolls"},
 		hint:  `tool pinning is "pinTools"`,
 		parse: func(s *Server, raw json.RawMessage) (err error) {
 			s.PinTools, err = parsePinTools(raw)
@@ -492,7 +494,8 @@ var serverFields = []serverField{
 var botsTypos = []string{"bots", "bot", "botaccess", "botsaccess", "botlist", "botlists", "botservers", "botpermissions", "perbot",
 	"access", "accesslist", "accesslists", "acl",
 	"botacl", "botacls", "botsacl", "botaccesslist", "botaccesslists", "botsaccesslist", "accesscontrol", "accesscontrollist",
-	"botperms", "botpermission", "botfilter", "botfilters", "bottools", "perbotaccess"}
+	"botperms", "botpermission", "botfilter", "botfilters", "bottools", "perbotaccess",
+	"accesss"} //nolint:misspell // listed on purpose: a slip of "access"
 
 // misspeltBots reports whether name is a misspelling of "bots" (and not "bots").
 func misspeltBots(name string) bool {

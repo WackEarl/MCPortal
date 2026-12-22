@@ -82,10 +82,15 @@ func TestFieldKey(t *testing.T) {
 		{"Greek omicron", "unl" + cp(0x3BF) + "ck", "unlock"},
 		{"dotless i", "p" + cp(0x131) + "nTools", "pintools"},
 		{"Kelvin sign", "unloc" + cp(0x212A), "unlock"},
+		{"modifier letters", cp(0x1D58, 0x207F, 0x02E1, 0x1D52, 0x1D9C, 0x1D4F), "unlock"},
+		{"subscript letters", cp(0x2099, 0x2092), "no"},
+		{"accented u and n", cp(0xFC, 0x144, 0x13E, 0xF6, 0x107, 0x137), "unlock"},
+		{"stroked letters", cp(0xF8, 0x111, 0x142, 0x127, 0x167), "odlht"},
+		{"digit stays a digit", "unl0ck", "unl0ck"},
 		// What is no lookalike and no invisible character stays as it is.
 		{"camel case", "idleMinutes", "idleminutes"},
 		{"other script", cp(0x8BF4, 0x660E), cp(0x8BF4, 0x660E)},
-		{"accented letter", cp(0xE9) + "cole", cp(0xE9) + "cole"},
+		{"accented letter", cp(0xE9) + "cole", "ecole"},
 	} {
 		if got := fieldKey(tc.in); got != tc.want {
 			t.Errorf("%s: fieldKey(%+q) = %+q, want %+q", tc.name, tc.in, got, tc.want)
