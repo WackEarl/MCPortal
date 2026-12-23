@@ -146,7 +146,7 @@ func TestRolesDefaultRoleAtTheHub(t *testing.T) {
 	}
 
 	// A defaultRole without a usable role: nothing, not everything.
-	e.hub.SetAccess(rolesAccessOf(t, `"defaultRole": "base", "roles": {"base": {"servers": {"allow": ["remote"]}, "labels": {}}}`))
+	e.hub.SetAccess(rolesAccessOf(t, `"defaultRole": "base", "roles": {"base": {"servers": {"allow": ["remote"]}, "unlock": {}}}`))
 	for _, bot := range []*env{e, beta} {
 		if got := serverNames(t, bot); len(got) != 0 {
 			t.Errorf("with a broken defaultRole a bot sees %v, want none", got)

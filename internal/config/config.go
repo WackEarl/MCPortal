@@ -179,11 +179,18 @@ type Server struct {
 	// results ("secretScan"); nil without.
 	SecretScan *SecretScan
 
+	// PerBot is set for a template: a server whose url or header values hold
+	// ${bot.…} references. URL and Headers then hold them as written, and
+	// ForBot resolves the server for one bot.
+	PerBot bool
+
 	// Error is set when the server cannot be served (status config_error).
 	// It never contains resolved values.
 	Error string
 
 	startHash string
+	// tmpl is how a template is resolved (PerBot only).
+	tmpl *botTemplate
 }
 
 // StartHash identifies the start parameters (command, args, env, url,
@@ -699,6 +706,9 @@ func (p *serverParser) readPlainFields() error {
 // kind needs and what it must not have.
 func (p *serverParser) checkKind(rs *resolver) error {
 	s := p.s
+	if err := p.rejectBotRefs(); err != nil {
+		return err
+	}
 	if err := p.setKind(); err != nil {
 		return err
 	}
@@ -728,6 +738,60 @@ func (p *serverParser) checkKind(rs *resolver) error {
 			if _, ok := p.fields[k]; ok {
 				return fmt.Errorf("field %q needs type \"docker\"", k)
 			}
+		}
+	}
+	return nil
+}
+
+// rejectBotRefs refuses a ${bot.…} reference in every field but url and the
+// values of headers: what is started, which image or package, the names of
+// the headers and the containers must not depend on a bot. The first one in
+// the order below is reported.
+func (p *serverParser) rejectBotRefs() error {
+	s := p.s
+	checks := []struct{ field, v string }{
+		{"command", s.Command}, {"image", p.sbImage}, {"network", p.sbNetwork}, {"memory", p.sbMemory},
+		{"user", p.sbUser}, {"package", p.pkgSpec}, {"bin", p.pkgBin}, {"python", p.pkgPython},
+		{"description", s.Description},
+	}
+	for _, a := range s.Args {
+		checks = append(checks, struct{ field, v string }{"args", a})
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+		checks = append(checks, struct{ field, v string }{"env", k}, struct{ field, v string }{"env." + k, s.Env[k]})
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
+		checks = append(checks, struct{ field, v string }{"headers (the name)", k})
+	}
+	if s.Wake != nil {
+		for _, c := range s.Wake.Containers {
+			checks = append(checks, struct{ field, v string }{"wake.containers", c})
+		}
+	}
+	// The tool lists and the names of the call limits are no template either:
+	// a reference would stay a literal that matches no tool.
+	for _, t := range s.AllowTools {
+		checks = append(checks, struct{ field, v string }{"allowTools", t})
+	}
+	for _, t := range s.DenyTools {
+		checks = append(checks, struct{ field, v string }{"denyTools", t})
+	}
+	if s.Unlock != nil {
+		for _, t := range s.Unlock.Tools {
+			checks = append(checks, struct{ field, v string }{"unlock.tools", t})
+		}
+		for _, r := range s.Unlock.Rules {
+			for _, t := range r.Tools {
+				checks = append(checks, struct{ field, v string }{"unlock.rules", t})
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.RateLimits)) {
+		checks = append(checks, struct{ field, v string }{"rateLimit (the tool name)", k})
+	}
+	for _, c := range checks {
+		if err := rejectBotRef(c.field, c.v); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1010,7 +1074,9 @@ func validContainerName(name string) bool {
 // substitute expands ${VAR} everywhere and ${file:...} in env and headers,
 // the two fields for secrets: command, args and url show in the process
 // list and in logs. The first error wins and names the field, never a
-// value.
+// value. A server whose url or header values hold ${bot.…} references is a
+// template: it keeps them as written (see ForBot), and is only checked here
+// with a stand-in value for each reference.
 func (s *Server) substitute(rs *resolver) error {
 	var err error
 	one := func(field string, v *string, allowFile bool) {
@@ -1032,6 +1098,68 @@ func (s *Server) substitute(rs *resolver) error {
 		v := s.Env[k]
 		one("env."+k, &v, true)
 		s.Env[k] = v
+	}
+	if err != nil {
+		return err
+	}
+	if !s.hasBotRefs() {
+		return s.substituteTarget(rs)
+	}
+	return s.checkTemplate(rs)
+}
+
+// hasBotRefs reports whether url or a header value has a ${bot.…} reference.
+func (s *Server) hasBotRefs() bool {
+	if hasBotRef(s.URL) {
+		return true
+	}
+	for _, v := range s.Headers {
+		if hasBotRef(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkTemplate makes the server a template, if it may be one: an http server
+// without wake, whose url has no reference before the path. Everything but the
+// bot values and the files is checked with stand-ins for them: the syntax of
+// the references, ${VAR}, the form of the file paths, the headers.
+func (s *Server) checkTemplate(rs *resolver) error {
+	switch {
+	case s.Kind != KindHTTP:
+		return errors.New("${bot.…} references are only allowed in the url and header values of an http server")
+	case s.Wake != nil:
+		return errors.New("a server with ${bot.…} references cannot have wake: the containers are shared by all bots")
+	}
+	if err := checkTemplateURL(s.URL); err != nil {
+		return err
+	}
+	dry := &resolver{lookup: rs.lookup, bot: dummyBot, dryDir: rs.files.o.dir}
+	check := *s
+	check.Headers = maps.Clone(s.Headers)
+	if err := check.substituteTarget(dry); err != nil {
+		return err
+	}
+	s.PerBot = true
+	s.tmpl = &botTemplate{lookup: rs.lookup, opts: rs.files.o}
+	return nil
+}
+
+// substituteTarget expands ${VAR} in the url and ${VAR} and ${file:...} in the
+// header values, after the ${bot.…} references (see resolver).
+func (s *Server) substituteTarget(rs *resolver) error {
+	var err error
+	one := func(field string, v *string, allowFile bool) {
+		if err != nil {
+			return
+		}
+		var out string
+		if out, err = rs.expand(*v, allowFile); err != nil {
+			err = fmt.Errorf("%s: %w", field, err)
+			return
+		}
+		*v = out
 	}
 	one("url", &s.URL, false)
 	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {

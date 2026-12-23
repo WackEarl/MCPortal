@@ -36,6 +36,8 @@ type BotAccess struct {
 	// deny are the server patterns of "servers.deny" of an entry in the role
 	// format: they narrow the role and nothing else.
 	deny []string
+	// labels are the labels of the entry alone; they override those of the role.
+	labels map[string]string
 }
 
 // Access tells which servers a bot may use. A bot with an entry in the legacy
@@ -124,7 +126,7 @@ func (a *Access) Entry(bot string) (BotAccess, bool) {
 }
 
 // botFields are the fields of an entry in "bots".
-var botFields = map[string]bool{"servers": true, "tools": true, "role": true}
+var botFields = map[string]bool{"servers": true, "tools": true, "role": true, "labels": true}
 
 // parseAccess reads "roles", "defaultRole" and "bots" of the top level (any
 // of them may be missing). The three objects themselves, the role and bot
@@ -202,6 +204,9 @@ func (a *Access) parseBotAccess(raw json.RawMessage, servers map[string]*Server)
 	rawServers, hasServers := fields["servers"]
 	rawRole, hasRole := fields["role"]
 	if hasServers && !bytes.HasPrefix(bytes.TrimSpace(rawServers), []byte("{")) {
+		if _, ok := fields["labels"]; ok {
+			return &BotAccess{Error: "\"labels\" is not allowed in an entry in the legacy format (a list in \"servers\"); use a role"}
+		}
 		if hasRole {
 			return &BotAccess{Error: "\"role\" cannot be combined with a list in \"servers\" (the legacy format)"}
 		}
@@ -234,10 +239,24 @@ func (a *Access) parseBotAccess(raw json.RawMessage, servers map[string]*Server)
 		}
 		e.Tools = tools
 	}
-	if r, ok := a.roles[roleName]; !ok {
+	if rawLabels, ok := fields["labels"]; ok {
+		labels, err := parseLabels(rawLabels)
+		if err != nil {
+			return &BotAccess{Error: err.Error()}
+		}
+		e.labels = labels
+	}
+	r, ok := a.roles[roleName]
+	switch {
+	case !ok:
 		return &BotAccess{Error: fmt.Sprintf("role %q does not exist", roleName)}
-	} else if !r.usable() {
+	case !r.usable():
 		return &BotAccess{Error: fmt.Sprintf("role %q is not usable: %s", roleName, r.problem())}
+	}
+	merged := maps.Clone(r.chainLabels)
+	maps.Copy(merged, e.labels)
+	if len(merged) > maxLabels {
+		return &BotAccess{Error: fmt.Sprintf("\"labels\" has more than %d labels together with the role", maxLabels)}
 	}
 	return e
 }

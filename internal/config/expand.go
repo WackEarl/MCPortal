@@ -103,6 +103,11 @@ func expandFile(path string, file fileFunc) (string, error) {
 type resolver struct {
 	lookup LookupFunc
 	files  *secretReader
+	// bot, if set, replaces the ${bot.…} references before anything else.
+	bot func(botRef) (string, error)
+	// dryDir, if set, makes a ${file:...} reference a check of its path below
+	// this directory and a stand-in value: no file is read (files is nil).
+	dryDir string
 }
 
 // expand expands s. allowFile says whether the field takes ${file:...}:
@@ -110,6 +115,20 @@ type resolver struct {
 // receiver do. command, args and url are visible in the process list and
 // in logs, and a secret does not belong there.
 func (r *resolver) expand(s string, allowFile bool) (string, error) {
+	if r.bot != nil {
+		var err error
+		if s, err = walkBot(s, r.bot); err != nil {
+			return "", err
+		}
+	}
+	if allowFile && r.dryDir != "" {
+		return expand(s, r.lookup, func(path string) (string, error) {
+			if err := checkSecretPath(r.dryDir, path); err != nil {
+				return "", err
+			}
+			return dummyValue, nil
+		})
+	}
 	if allowFile {
 		return expand(s, r.lookup, r.files.value)
 	}
