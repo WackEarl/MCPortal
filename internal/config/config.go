@@ -296,7 +296,15 @@ func Parse(data []byte, lookup LookupFunc, opts ...Option) (*Config, error) {
 		if misspeltBots(k) {
 			return nil, fmt.Errorf("%w: top-level field %q is not supported; the access lists of the bots are in \"bots\"", ErrInvalidConfig, k)
 		}
-		if k != "mcpServers" && k != "bots" && k != "events" && k != "provision" {
+		// Likewise a misspelt "roles" or "defaultRole": the roles would be
+		// gone and the bots with them unrestricted or without servers.
+		if misspeltRoles(k) {
+			return nil, fmt.Errorf("%w: top-level field %q is not supported; the roles are in \"roles\"", ErrInvalidConfig, k)
+		}
+		if misspeltDefaultRole(k) {
+			return nil, fmt.Errorf("%w: top-level field %q is not supported; the role of the bots without an entry is \"defaultRole\"", ErrInvalidConfig, k)
+		}
+		if !topLevelFields[k] {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("top-level field %q is ignored", k))
 		}
 	}
@@ -319,8 +327,8 @@ func Parse(data []byte, lookup LookupFunc, opts ...Option) (*Config, error) {
 		cfg.Warnings = append(cfg.Warnings, warnings...)
 	}
 	rejectSharedContainers(cfg)
-	if rawBots, ok := top["bots"]; ok {
-		access, warnings, err := parseAccess(rawBots, cfg.Servers)
+	if hasAccessFields(top) {
+		access, warnings, err := parseAccess(top, cfg.Servers, dups)
 		if err != nil {
 			return nil, err
 		}
@@ -486,6 +494,40 @@ var serverFields = []serverField{
 		s.Wake, err = parseWake(raw)
 		return err
 	}},
+}
+
+// topLevelFields are the fields of the top level that MCPortal reads; any other
+// is ignored with a warning.
+var topLevelFields = map[string]bool{"mcpServers": true, "bots": true, "roles": true, "defaultRole": true, "events": true, "provision": true}
+
+// hasAccessFields reports whether the config says anything about who may use
+// which server.
+func hasAccessFields(top map[string]json.RawMessage) bool {
+	_, bots := top["bots"]
+	_, roles := top["roles"]
+	_, def := top["defaultRole"]
+	return bots || roles || def
+}
+
+// rolesTypos are the misspellings of the top-level field "roles" (spelt like
+// the typos of botsTypos).
+var rolesTypos = []string{"roles", "role", "rolle", "rollen", "rols", "rolls", "botroles", "botrole", "rolelist", "rolelists", "roledefs",
+	"roledefinitions", "roleaccess", "accessroles", "permissionroles", "userroles"}
+
+// defaultRoleTypos are the misspellings of the top-level field "defaultRole".
+var defaultRoleTypos = []string{"defaultrole", "defaultroles", "defaultrolle", "defaultrol", "defaultrolename", "defrole", "rolesdefault", "roledefault",
+	"rolledefault", "standardrole", "standardrolle", "defaultbotrole", "botdefaultrole", "fallbackrole"}
+
+// misspeltRoles reports whether name is a misspelling of "roles" (and not
+// "roles").
+func misspeltRoles(name string) bool {
+	return name != "roles" && isMisspelling(fieldKey(name), rolesTypos, "roles")
+}
+
+// misspeltDefaultRole reports whether name is a misspelling of "defaultRole"
+// (and not "defaultRole").
+func misspeltDefaultRole(name string) bool {
+	return name != "defaultRole" && isMisspelling(fieldKey(name), defaultRoleTypos, "defaultRole")
 }
 
 // botsTypos are the misspellings of the top-level field "bots" (spelt like the
