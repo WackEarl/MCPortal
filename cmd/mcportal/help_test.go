@@ -102,6 +102,7 @@ func TestHelpListsEveryFlag(t *testing.T) {
 	flagLine := regexp.MustCompile(`(?m)^\s+-([A-Za-z][\w-]*)`)
 	cases := map[string][]string{
 		"validate": {"validate", "--no-such-flag"},
+		"access":   {"access", "--no-such-flag"},
 		"parity":   {"parity", "--no-such-flag"},
 		"audit":    {"audit", "--no-such-flag"},
 		"update":   {"update", "--no-such-flag"},

@@ -24,7 +24,7 @@ type duplicateKeys struct {
 	outside string
 	// inServer, inBot and inReceiver are the first duplicate inside a server, a
 	// bot entry and an event receiver, by name: only that one is not usable.
-	inServer, inBot, inReceiver map[string]string
+	inServer, inBot, inRole, inReceiver map[string]string
 }
 
 // findDuplicateKeys walks the JSON document data (it must be valid: a syntax
@@ -32,7 +32,7 @@ type duplicateKeys struct {
 // list a key twice. Keys are compared after unescaping, so "b\u006fts" is
 // "bots". The messages name keys and the way to them, never a value.
 func findDuplicateKeys(data []byte) duplicateKeys {
-	found := duplicateKeys{inServer: map[string]string{}, inBot: map[string]string{}, inReceiver: map[string]string{}}
+	found := duplicateKeys{inServer: map[string]string{}, inBot: map[string]string{}, inRole: map[string]string{}, inReceiver: map[string]string{}}
 	type scope struct {
 		keys    map[string]struct{} // the keys read so far; nil for an array
 		wantKey bool                // an object: the next string is a key
@@ -106,7 +106,7 @@ func findDuplicateKeys(data []byte) duplicateKeys {
 // the settings of "unlock" and of "wake" of a server. Every other object is
 // read as a map (the top level, the names under "mcpServers", "bots" and
 // "events", the fields of a server, "env", "headers", the tool names of
-// "rateLimit", the objects of "unlock.rules", "secretScan", "bots" and
+// "rateLimit", the objects of "unlock.rules", "secretScan", "roles", "bots" and
 // "events" entries and "provision"), where keys that differ in case are
 // different keys, and a config that has such keys works.
 func decodedIntoStruct(path []string) bool {
@@ -145,7 +145,7 @@ func (f *duplicateKeys) record(path []string, key string) {
 		return
 	}
 	switch path[0] {
-	case "mcpServers", "bots", "events", "provision":
+	case "mcpServers", "bots", "roles", "events", "provision":
 	default:
 		return
 	}
@@ -163,6 +163,8 @@ func (f *duplicateKeys) record(path []string, key string) {
 		setFirst(f.inServer, name, msg)
 	case "bots":
 		setFirst(f.inBot, name, msg)
+	case "roles":
+		setFirst(f.inRole, name, msg)
 	case "events":
 		setFirst(f.inReceiver, name, msg)
 	}
