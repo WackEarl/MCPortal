@@ -18,7 +18,7 @@ func TestBotVarsServeFollowsTheInstanceFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := false
-	for _, line := range strings.Split(string(src), "\n") {
+	for line := range strings.SplitSeq(string(src), "\n") {
 		if strings.TrimSpace(line) == "followInstanceFiles(watcher, sv)" {
 			found = true
 		}
