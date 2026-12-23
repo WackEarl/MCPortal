@@ -189,8 +189,21 @@ type Server struct {
 	Error string
 
 	startHash string
+	// snapHash, set on the instance of a template, is the start hash of the
+	// template: tool snapshots belong to the logical server.
+	snapHash string
 	// tmpl is how a template is resolved (PerBot only).
 	tmpl *botTemplate
+}
+
+// SnapshotHash is the hash that the saved tool list of the server is keyed
+// with: the start hash, and for the instance of a template that of the
+// template, so that all instances share one list.
+func (s *Server) SnapshotHash() string {
+	if s.snapHash != "" {
+		return s.snapHash
+	}
+	return s.startHash
 }
 
 // StartHash identifies the start parameters (command, args, env, url,

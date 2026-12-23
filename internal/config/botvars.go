@@ -197,6 +197,7 @@ func (s *Server) ForBot(v BotVars) (*Server, []SecretFile, error) {
 	if err != nil {
 		return nil, files, err
 	}
+	out.snapHash = s.startHash
 	out.startHash = hashStart(&out)
 	return &out, files, nil
 }

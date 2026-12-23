@@ -21,9 +21,12 @@ type Settings struct {
 	PublicURL   string
 	IdleMinutes int
 	MaxBodyMB   int
-	ChildUID    *uint32
-	ChildGID    *uint32
-	LogLevel    slog.Level
+	// MaxBotInstances (MCPORTAL_MAX_BOT_INSTANCES) is the most upstream instances
+	// of servers with bot variables (12.3b).
+	MaxBotInstances int
+	ChildUID        *uint32
+	ChildGID        *uint32
+	LogLevel        slog.Level
 	// approk binding (all optional). Without URL and token the approk path
 	// is off; without the callback secret there is no callback endpoint and
 	// MCPortal only polls.
@@ -153,6 +156,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.PublicURL, "MCPORTAL_PUBLIC_URL", "")
 	num(&s.IdleMinutes, "MCPORTAL_IDLE_MINUTES", 60, 1, MaxIdleMinutes)
 	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1, MaxBodyMB)
+	num(&s.MaxBotInstances, "MCPORTAL_MAX_BOT_INSTANCES", 64, 1, 4096)
 	s.ChildUID = id("MCPORTAL_CHILD_UID")
 	s.ChildGID = id("MCPORTAL_CHILD_GID")
 	str(&s.ApprokURL, "MCPORTAL_APPROK_URL", "")
