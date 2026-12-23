@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,7 +84,7 @@ func newActor(sv *Supervisor, s *server) *actor {
 	return &actor{
 		sv:          sv,
 		s:           s,
-		log:         sv.opts.Logger.With("server", s.name),
+		log:         instanceLogger(sv.opts.Logger, s),
 		cfg:         s.cfg,
 		status:      s.status,
 		draining:    map[*lease]bool{},
@@ -103,7 +104,9 @@ func (a *actor) setStatus(st Status) {
 	}
 	a.status = st
 	a.s.setStatus(st)
-	if from != st && a.opts().OnStatus != nil {
+	// An instance of a template is not the server: its changes are not the
+	// server's.
+	if from != st && a.opts().OnStatus != nil && !a.s.lazy {
 		a.opts().OnStatus(a.s.name, from, st)
 	}
 }
@@ -172,12 +175,14 @@ func (a *actor) woken() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wak
 
 // onDemand reports whether the server only runs while it is used.
 func (a *actor) onDemand() bool {
-	return a.cfg.Kind == config.KindStdio || a.cfg.Kind == config.KindDocker || a.woken()
+	return a.s.lazy || a.cfg.Kind == config.KindStdio || a.cfg.Kind == config.KindDocker || a.woken()
 }
 
 // alwaysConnected reports whether the server is connected from the start
 // and reconnected in the background.
-func (a *actor) alwaysConnected() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wake == nil }
+func (a *actor) alwaysConnected() bool {
+	return !a.s.lazy && a.cfg.Kind == config.KindHTTP && a.cfg.Wake == nil
+}
 
 func (a *actor) handle(ctx context.Context, cmd any) {
 	switch c := cmd.(type) {
@@ -388,7 +393,7 @@ func saveSnapshot(ctx context.Context, st SnapshotStore, cfg *config.Server, too
 	if err != nil {
 		return
 	}
-	_ = st.SaveSnapshot(ctx, store.Snapshot{Server: cfg.Name, StartHash: cfg.StartHash(), Tools: data, UpdatedAt: now}) // a missing snapshot only costs a wake later
+	_ = st.SaveSnapshot(ctx, store.Snapshot{Server: cfg.Name, StartHash: cfg.SnapshotHash(), Tools: data, UpdatedAt: now}) // a missing snapshot only costs a wake later
 }
 
 func (a *actor) loadSnapshot(ctx context.Context) {
@@ -396,7 +401,7 @@ func (a *actor) loadSnapshot(ctx context.Context) {
 	if a.sv.opts.Store == nil || a.cfg.Error != "" {
 		return
 	}
-	snap, err := a.sv.opts.Store.LoadSnapshot(ctx, a.cfg.Name, a.cfg.StartHash())
+	snap, err := a.sv.opts.Store.LoadSnapshot(ctx, a.cfg.Name, a.cfg.SnapshotHash())
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			a.log.Warn("cannot load tool snapshot", "error", err.Error())
@@ -712,4 +717,15 @@ func (a *actor) shutdown(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// instanceLogger is the logger of a server; an instance of a template also
+// names itself by the start of its key, never by a resolved value.
+func instanceLogger(l *slog.Logger, s *server) *slog.Logger {
+	l = l.With("server", s.name)
+	if s.lazy {
+		_, hash, _ := strings.Cut(s.key, "\x00")
+		l = l.With("instance", hash[:min(8, len(hash))])
+	}
+	return l
 }

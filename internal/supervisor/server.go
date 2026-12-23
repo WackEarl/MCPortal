@@ -14,7 +14,12 @@ import (
 // server is the shared handle of one actor. The fields under mu are a view
 // for readers; only the actor writes them, except cfg (see setConfig).
 type server struct {
-	name   string
+	name string
+	// key and lazy are set for an instance of a template: key is its place
+	// in Supervisor.insts, lazy says that it connects only on a call and
+	// sleeps when idle, like an on-demand server.
+	key    string
+	lazy   bool
 	cmds   chan any      // commands to the actor (unbuffered)
 	done   chan struct{} // closed when the actor has ended
 	cancel context.CancelFunc
