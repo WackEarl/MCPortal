@@ -330,8 +330,9 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 				// call. send only waits until the actor has taken the command,
 				// not until it has handled it. The actor keeps its own copy
 				// and switches to it when it handles the command.
-				s.setConfig(cfg.Servers[ch.Name])
-				if err := s.send(ctx, reloadCmd{cfg: cfg.Servers[ch.Name], restart: ch.Kind == config.Restart}); err != nil {
+				sc := served(cfg.Servers[ch.Name])
+				s.setConfig(sc)
+				if err := s.send(ctx, reloadCmd{cfg: sc, restart: ch.Kind == config.Restart}); err != nil {
 					log.Warn("config change not applied", "server", ch.Name, "error", err.Error())
 				}
 			}
@@ -339,7 +340,23 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 	}
 }
 
+// runtimeNotAvailable is the error of a template (a server with ${bot.…}
+// references) until the instances per bot exist.
+const runtimeNotAvailable = "bot variables: runtime not available"
+
+// served is the config the server runs with: a template is not served yet, so
+// it is a server with a config error (fail closed, no connection).
+func served(cfg *config.Server) *config.Server {
+	if !cfg.PerBot || cfg.Error != "" {
+		return cfg
+	}
+	c := *cfg
+	c.Error = runtimeNotAvailable
+	return &c
+}
+
 func (sv *Supervisor) add(ctx context.Context, wg *sync.WaitGroup, cfg *config.Server) {
+	cfg = served(cfg)
 	rctx, cancel := context.WithCancel(ctx)
 	s := &server{
 		name:   cfg.Name,
