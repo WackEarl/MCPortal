@@ -48,6 +48,10 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 			code = 1
 			continue
 		}
+		if s.PerBot {
+			fmt.Fprintf(stdout, "ok      %s (%s, template)\n", name, s.Kind)
+			continue
+		}
 		fmt.Fprintf(stdout, "ok      %s (%s)\n", name, s.Kind)
 	}
 	warnings, problems := provision.Check(provisionOptions(settings, cfg))
@@ -56,6 +60,7 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		code = 1
 	}
 	warnings = append(slices.Clone(cfg.Warnings), warnings...)
+	warnings = append(warnings, templateNotes(cfg)...)
 	warnings = append(warnings, cfg.Access.Advice()...)
 	if w := config.FilePermissionWarning(*path, settings.ChildUID, settings.ChildGID); w != "" {
 		warnings = append(warnings, w)
