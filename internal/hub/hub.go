@@ -32,10 +32,12 @@ import (
 
 // Backend is what the hub needs from the supervisor.
 type Backend interface {
-	List() []supervisor.Info
-	Info(name string) (supervisor.Info, error)
-	// Lookup is Info without memory and CPU use: it is no status request.
-	Lookup(name string) (supervisor.Info, error)
+	// ListFor, InfoFor and LookupFor are as bot sees the servers: a server with
+	// bot variables has the state of the instance of that bot.
+	ListFor(bot string) []supervisor.Info
+	InfoFor(bot, name string) (supervisor.Info, error)
+	// LookupFor is InfoFor without memory and CPU use: it is no status request.
+	LookupFor(bot, name string) (supervisor.Info, error)
 	Tools(ctx context.Context, name string) ([]*mcp.Tool, error)
 	Prewarm(ctx context.Context, name string) error
 	Wake(ctx context.Context, name string) error
@@ -362,12 +364,12 @@ func (h *Hub) resolveServer(ctx context.Context, name string) (info supervisor.I
 	// A lookup, not a status request: wake_server and sleep_server read the
 	// status again for their answer, and a sample here would make that
 	// second reading less than half a second later, without cpuPercent.
-	info, err = h.b.Lookup(name)
+	bot, _ := auth.Bot(ctx)
+	info, err = h.b.LookupFor(bot, name)
 	found = err == nil
 	listed = h.allowed(ctx, name)
 	switch {
 	case !listed:
-		bot, _ := auth.Bot(ctx)
 		h.log.Info("server is not on the bot's list", "bot", bot, "server", shorten(name, maxTypedLen))
 		return info, found, false, supervisor.ErrUnknownServer
 	case err != nil:
@@ -385,9 +387,13 @@ type unlockedTool struct {
 }
 
 type serverEntry struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Status      string   `json:"status"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
+	// PerBot is set for a server with bot variables: it has one instance per bot
+	// (or per group of bots with the same values), and status is the one of the
+	// calling bot.
+	PerBot      bool     `json:"perBot,omitempty"`
 	MemoryBytes *int64   `json:"memoryBytes,omitempty"`
 	CPUPercent  *float64 `json:"cpuPercent,omitempty"`
 	ToolCount   *int     `json:"toolCount,omitempty"`
@@ -413,12 +419,12 @@ type serverEntry struct {
 func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	bot, _ := auth.Bot(ctx)
 	servers := []serverEntry{}
-	for _, info := range h.b.List() {
+	for _, info := range h.b.ListFor(bot) {
 		if !h.allowed(ctx, info.Name) {
 			continue
 		}
 		cfg := info.Config
-		e := serverEntry{Name: info.Name, Description: cfg.Description, Status: string(info.Status), MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent}
+		e := serverEntry{Name: info.Name, Description: cfg.Description, PerBot: cfg.PerBot, Status: string(info.Status), MemoryBytes: info.MemoryBytes, CPUPercent: info.CPUPercent}
 		if e.Description == "" {
 			e.Description = info.Name
 		}
@@ -772,7 +778,8 @@ func (h *Hub) wakeServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	default:
 		return h.fail(ctx, ToolWakeServer, a.Server, err)
 	}
-	info, _ := h.b.Info(a.Server) // existence was checked above
+	bot, _ := auth.Bot(ctx)
+	info, _ := h.b.InfoFor(bot, a.Server) // existence was checked above
 	return result(statusResult(a.Server, info))
 }
 
@@ -787,7 +794,8 @@ func (h *Hub) sleepServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if err := h.b.Sleep(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolSleepServer, a.Server, err)
 	}
-	info, _ := h.b.Info(a.Server) // existence was checked above
+	bot, _ := auth.Bot(ctx)
+	info, _ := h.b.InfoFor(bot, a.Server) // existence was checked above
 	return result(statusResult(a.Server, info))
 }
 

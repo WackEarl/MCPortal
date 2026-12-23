@@ -135,9 +135,22 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 		"broken":   map[string]any{"command": "x", "unlock": map[string]any{"typo": true}},
 		"filtered": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(), "allowTools": []string{"echo"}},
 	}
+	// "@top" (more top-level fields of the config: roles, bots, ...) and
+	// "@secrets" (the secrets directory) are no servers. With "@top" the hub gets
+	// the access lists of the config.
+	top, withTop := extra["@top"].(map[string]any)
+	var parseOpts []config.Option
+	if dir, ok := extra["@secrets"].(string); ok {
+		parseOpts = append(parseOpts, config.WithSecretsDir(dir))
+	}
+	extra = maps.Clone(extra)
+	delete(extra, "@top")
+	delete(extra, "@secrets")
 	maps.Copy(servers, extra)
-	js, _ := json.Marshal(map[string]any{"mcpServers": servers})
-	cfg, err := config.Parse(js, os.LookupEnv)
+	all := map[string]any{"mcpServers": servers}
+	maps.Copy(all, top)
+	js, _ := json.Marshal(all)
+	cfg, err := config.Parse(js, os.LookupEnv, parseOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +185,9 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
 		UnlockPage: func(_ context.Context, id string) string { return "https://portal.example/unlock/r/" + id }})
 	h.SetUnlockVisible(cfg.HasUnlock())
+	if withTop {
+		h.SetAccess(cfg.Access)
+	}
 	ts := httptest.NewServer(withTestBot(h.Handler()))
 	t.Cleanup(ts.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-bot", Version: "1"}, nil)

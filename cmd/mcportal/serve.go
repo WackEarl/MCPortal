@@ -178,13 +178,17 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 			Sandbox: sandbox, Packages: pkgs,
 		})),
-		Store:       db,
-		Pins:        db,
-		OnTools:     pw.onTools,
-		Logger:      log,
-		DefaultIdle: time.Duration(settings.IdleMinutes) * time.Minute,
-		OnStatus:    pe.onStatus,
+		Store:           db,
+		Pins:            db,
+		MaxBotInstances: settings.MaxBotInstances,
+		OnTools:         pw.onTools,
+		Logger:          log,
+		DefaultIdle:     time.Duration(settings.IdleMinutes) * time.Minute,
+		OnStatus:        pe.onStatus,
 	})
+	// A changed secret file of an instance of a server with bot variables
+	// reloads like one that the config names.
+	watcher.SetExtraFiles(sv.InstanceFiles)
 	// The supervisor context outlives the signal context: servers are
 	// stopped only after the HTTP server has drained.
 	supCtx, stopSupervisor := context.WithCancel(context.WithoutCancel(ctx))

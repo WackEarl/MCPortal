@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -369,7 +370,8 @@ func (h *Hub) callEvent(ctx context.Context, c *callCtx, res *mcp.CallToolResult
 	info := c.info
 	if c.called {
 		// The call may have woken the server and with it brought its tools.
-		if fresh, err := h.b.Lookup(c.a.Server); err == nil {
+		bot, _ := auth.Bot(ctx)
+		if fresh, err := h.b.LookupFor(bot, c.a.Server); err == nil {
 			info = fresh
 		}
 	}
