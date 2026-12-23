@@ -150,10 +150,27 @@ type botTemplate struct {
 }
 
 // authorityEnd is the offset in rest (the url after "://") where the
-// authority (user information, host and port) ends.
+// authority (user information, host and port) ends. A "${…}" block is skipped
+// as a whole, as the expansion reads it: a "/", "?" or "#" inside it (the
+// default of ${VAR:-/}, supplied by the environment) is no end of the
+// authority, because it is not part of the text that is left of the url after
+// the expansion. "$${" is the escape and is no block.
 func authorityEnd(rest string) int {
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-		return i
+	for i := 0; i < len(rest); {
+		switch {
+		case strings.HasPrefix(rest[i:], "$${"):
+			i += 3
+		case strings.HasPrefix(rest[i:], "${"):
+			end := strings.IndexByte(rest[i+2:], '}')
+			if end < 0 {
+				return len(rest)
+			}
+			i += 2 + end + 1
+		case strings.IndexByte("/?#", rest[i]) >= 0:
+			return i
+		default:
+			i++
+		}
 	}
 	return len(rest)
 }

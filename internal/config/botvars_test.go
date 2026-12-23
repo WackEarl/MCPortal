@@ -154,6 +154,12 @@ func TestBotVarsCannotReachTheHost(t *testing.T) {
 		"all":       "${bot.name}",
 		"no path":   "http://UP${bot.name}",
 		"no slash":  "http://UP:80${bot.name}",
+		// A default that holds a delimiter must not end the authority early
+		// (the environment variable can supply it).
+		"default slash":    "http://h${V:-/}${bot.name}",
+		"default query":    "http://h${V:-?}${bot.name}",
+		"default fragment": "http://h${V:-#}${bot.name}",
+		"file block":       "http://h${file:/a/b}${bot.name}",
 	} {
 		if s := parseServerJSON(t, t.TempDir(), `"url": "`+url+`"`, nil); s.Error == "" || s.PerBot {
 			t.Errorf("%s: error %q, PerBot %v", name, s.Error, s.PerBot)
@@ -161,10 +167,11 @@ func TestBotVarsCannotReachTheHost(t *testing.T) {
 	}
 	// Path, query and fragment are fine.
 	for name, url := range map[string]string{
-		"path":     "http://UP/${bot.name}/mcp",
-		"query":    "http://UP?u=${bot.name}",
-		"fragment": "http://UP#${bot.name}",
-		"escaped":  "http://UP$${bot.name}/mcp",
+		"path":                  "http://UP/${bot.name}/mcp",
+		"query":                 "http://UP?u=${bot.name}",
+		"fragment":              "http://UP#${bot.name}",
+		"escaped":               "http://UP$${bot.name}/mcp",
+		"block before the path": "http://UP/${V:-x}/${bot.name}",
 	} {
 		if s := parseServerJSON(t, t.TempDir(), `"url": "`+url+`"`, nil); s.Error != "" {
 			t.Errorf("%s: error %q", name, s.Error)
