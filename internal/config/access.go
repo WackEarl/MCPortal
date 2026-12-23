@@ -237,7 +237,7 @@ func (a *Access) parseBotAccess(raw json.RawMessage, servers map[string]*Server)
 	if r, ok := a.roles[roleName]; !ok {
 		return &BotAccess{Error: fmt.Sprintf("role %q does not exist", roleName)}
 	} else if !r.usable() {
-		return &BotAccess{Error: fmt.Sprintf("role %q is not usable", roleName)}
+		return &BotAccess{Error: fmt.Sprintf("role %q is not usable: %s", roleName, r.problem())}
 	}
 	return e
 }

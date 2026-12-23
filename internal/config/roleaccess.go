@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/WackEarl/mcportal/internal/toolfilter"
@@ -135,6 +136,46 @@ func (a *Access) ToolSources(bot, server string) []ToolSource {
 	}
 	if e != nil && e.Error == "" {
 		add("bot entry", e.Tools[server])
+	}
+	return out
+}
+
+// Advice returns the notes that "mcportal validate" adds to the warnings of the
+// config: things that are valid but are often not meant. They are not warnings
+// of the server, which would repeat them at every start. They name roles,
+// never values.
+func (a *Access) Advice() []string {
+	if a == nil || len(a.roles) == 0 {
+		return nil
+	}
+	var out []string
+	if !a.hasDefault {
+		out = append(out, "defaultRole is not set although roles exist: bots without an entry are not restricted")
+	}
+	used := map[string]bool{}
+	use := func(name string) {
+		used[name] = true
+		if r := a.roles[name]; r != nil {
+			for _, c := range r.chain {
+				used[c.name] = true
+			}
+		}
+	}
+	if a.hasDefault {
+		use(a.defaultRole)
+	}
+	for _, e := range a.bots {
+		if e.Role != "" {
+			use(e.Role)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.roles)) {
+		if slices.Contains(a.roles[name].allow, "*") {
+			out = append(out, fmt.Sprintf("roles.%s: role %s allows every server, including ones added later", name, name))
+		}
+		if !used[name] {
+			out = append(out, fmt.Sprintf("roles.%s: no bot uses this role", name))
+		}
 	}
 	return out
 }

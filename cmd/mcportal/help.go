@@ -37,6 +37,28 @@ exit codes:
      secret file of the provisioning is unusable
   2  usage error or unusable settings
 `,
+	"access": `usage: mcportal access --bot NAME [--config FILE]
+
+Dry run of the access rules: show which servers the bot may use, from the
+config file alone (no token, no database). It prints a header and one line for
+each server of the config, sorted: "allow", or "deny" with the reason (the
+pattern and the role or bot entry it comes from, or "not in allow"). Below
+those, "tools" lines show the tool filters (allow or deny patterns, each with
+where it comes from) of the servers the bot may use.
+
+A bot without an entry gets the defaultRole; without a defaultRole it is not
+restricted. A bot whose entry or role has a mistake gets no servers: the
+command prints "bot NAME error: ..." and exits with 1.
+
+flags:
+  --bot NAME     bot name
+  --config FILE  config file (default: MCPORTAL_CONFIG or /config/mcp.json)
+
+exit codes:
+  0  shown
+  1  the config is unusable, or the entry or the role of the bot has a mistake
+  2  usage error or unusable settings
+`,
 	"doctor": `usage: mcportal doctor
 
 Check the installation: the separation of the stdio servers, permissions,

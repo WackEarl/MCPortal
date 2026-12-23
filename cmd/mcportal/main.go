@@ -32,6 +32,7 @@ const usage = `usage: mcportal <command>
 commands:
   serve                     run the server
   validate [--config FILE]  check the config and list warnings
+  access --bot NAME [--config FILE]  show which servers a bot may use (dry run of the roles)
   doctor                    check the installation (separation, permissions, runtimes, Docker, kernel)
   packages install|list|prune  install, list or clean up the packages of servers (see "mcportal packages")
   update [--install] [server...]  show newer versions of the servers' packages
@@ -61,6 +62,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return serve(ctx, args[1:], stderr, getenv)
 	case "validate":
 		return validate(ctx, args[1:], stdout, stderr, getenv)
+	case "access":
+		return accessCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "doctor":
 		return doctorCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "packages":

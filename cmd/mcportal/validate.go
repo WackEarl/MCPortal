@@ -56,6 +56,7 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		code = 1
 	}
 	warnings = append(slices.Clone(cfg.Warnings), warnings...)
+	warnings = append(warnings, cfg.Access.Advice()...)
 	if w := config.FilePermissionWarning(*path, settings.ChildUID, settings.ChildGID); w != "" {
 		warnings = append(warnings, w)
 	}
