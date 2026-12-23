@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0-rc1] - 2026-12-23
+
+First release candidate of 1.2.0. It adds roles for servers and tools (`roles`, `defaultRole`, `mcportal access`), bot variables (`${bot.name}`, `${bot.role}`, `${bot.label.<k>}` in the `url` and header values of an http server, with one lazy instance per bot), and a time window that replaces an open single-call request for the same tool. It also closes misspelling and duplicate-key gaps in the configuration, makes `/metrics` and the unlock pages read the server list without scanning `/proc` again and again, and limits the warnings about rejected approk callbacks. There is no database migration since 1.1.0.
+
+> **Upgrading from 1.1.0:** nothing to migrate and no setting has to change; a configuration without `roles`, `defaultRole` or `${bot.*}` behaves as before, and the legacy format of `bots` works exactly as before. What can show up in an existing setup: names that only look like a protecting field (`unl0ck`, `üńlock`) and keys that differ only in case in `unlock` or `wake` are now a `config_error` of that server (see "Fixed"); run `mcportal validate` against your `mcp.json` before the upgrade. New and optional: `MCPORTAL_MAX_BOT_INSTANCES` (default 64) for the number of per-bot instances. A bot that has an open single-call request and asks for a time window for the same tool now replaces it (see "Changed"). This is a release candidate: test it, do not promote it to production.
+
 ### Added
 
 - Roles ([#514](https://vikunja.wack-earl.com/tasks/514), stage B of [#513](https://vikunja.wack-earl.com/tasks/513)): the servers and tools a bot sees can be set per role instead of per bot. The optional top-level fields `roles` (a role has `description`, `extends`, `servers.allow`/`servers.deny` and `tools`) and `defaultRole` are new, and an entry in `bots` can be `{"role": "dev", "servers": {"deny": [...]}, "tools": {...}}`. Patterns are exact names, `prefix*` or `*` and may use `${bot.name}` and `${bot.role}` (`vikunja-${bot.name}`); there are no other variables. A role can extend one parent (up to 5 roles in a chain); `deny` always wins, a child cannot widen what a parent narrows (also the tool filters), and an entry can only narrow its role. A bot without an entry gets `defaultRole`; without `defaultRole` it stays unrestricted as before. Everything that is wrong leaves a bot with fewer rights, never more (a role with a mistake, and the roles that extend it, give no servers; a bot entry with a mistake gives that bot none; an invalid structure or a misspelt `roles`/`defaultRole` makes the whole config invalid). The legacy format of `bots` (a list in `servers`) works exactly as before. SPEC 12.3a.
@@ -384,6 +390,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.2.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.0-rc1
 [1.1.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.1.0
 [1.1.0-rc2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.1.0-rc2
 [1.1.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.1.0-rc1
