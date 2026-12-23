@@ -51,7 +51,7 @@ func expandPattern(p, bot, role string) string {
 }
 
 // roleFields are the fields of an entry in "roles".
-var roleFields = map[string]bool{"description": true, "extends": true, "servers": true, "tools": true}
+var roleFields = map[string]bool{"description": true, "extends": true, "servers": true, "tools": true, "labels": true}
 
 // role is one entry of "roles".
 type role struct {
@@ -63,6 +63,8 @@ type role struct {
 	allow, deny []string
 	// tools are the tool filters of this role alone, per server.
 	tools map[string]*toolfilter.Filter
+	// labels are the labels of this role alone.
+	labels map[string]string
 	// err is a mistake in the entry itself.
 	err string
 	// chain is the role and its parents, parents first and the role last; set
@@ -73,6 +75,9 @@ type role struct {
 	// chainTools are the tool filters of the chain per server, ANDed: a role
 	// can narrow what its parent shows and never widen it.
 	chainTools map[string]*toolfilter.Filter
+	// chainLabels are the labels of the chain: a role overrides its parents
+	// key by key. Set together with chain.
+	chainLabels map[string]string
 }
 
 // usable reports whether the role can be applied: the entry and every parent
@@ -133,6 +138,13 @@ func parseRole(raw json.RawMessage, servers map[string]*Server) *role {
 		}
 	}
 	r := &role{}
+	if v, ok := fields["labels"]; ok {
+		labels, err := parseLabels(v)
+		if err != nil {
+			return &role{err: err.Error()}
+		}
+		r.labels = labels
+	}
 	if v, ok := fields["description"]; ok {
 		if r.description, ok = decodeString(v); !ok {
 			return &role{err: "\"description\" must be a string"}
@@ -261,6 +273,15 @@ func resolveRoleChains(roles map[string]*role) {
 		}
 		if r.chainErr == "" {
 			slices.Reverse(chain)
+			merged := map[string]string{}
+			for _, c := range chain {
+				maps.Copy(merged, c.labels)
+			}
+			if len(merged) > maxLabels {
+				r.chainErr = fmt.Sprintf("has more than %d labels together with its parents", maxLabels)
+				continue
+			}
+			r.chainLabels = merged
 			r.chain = chain
 			r.chainTools = map[string]*toolfilter.Filter{}
 			for _, c := range chain {

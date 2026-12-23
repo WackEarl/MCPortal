@@ -105,7 +105,7 @@ func TestRolesBrokenRole(t *testing.T) {
 	for name, tc := range map[string]struct{ role, want string }{
 		"not an object":            {`["a"]`, `must be an object`},
 		"null":                     {`null`, `must be an object`},
-		"unknown field":            {`{"servers": {"allow": ["a"]}, "labels": {"team": "x"}}`, `unknown field "labels"`},
+		"unknown field":            {`{"servers": {"allow": ["a"]}, "tags": {"team": "x"}}`, `unknown field "tags"`},
 		"unlock":                   {`{"unlock": {}}`, `unknown field "unlock"`},
 		"allow outside servers":    {`{"allow": ["a"]}`, `unknown field "allow"`},
 		"description a number":     {`{"description": 1}`, `"description" must be a string`},
@@ -189,7 +189,7 @@ func TestRolesChainErrors(t *testing.T) {
 		"cycle":          {`{"a": {"extends": "b"}, "b": {"extends": "a"}, "ok": {}}`, []string{"a", "b"}, "cycle"},
 		"self":           {`{"a": {"extends": "a"}}`, []string{"a"}, "cycle"},
 		"unknown parent": {`{"a": {"extends": "nope"}, "b": {"extends": "a"}}`, []string{"a", "b"}, "does not exist"},
-		"broken parent":  {`{"a": {"labels": {}}, "b": {"extends": "a", "servers": {"allow": ["a"]}}, "c": {"extends": "b"}}`, []string{"a", "b", "c"}, ""},
+		"broken parent":  {`{"a": {"unlock": {}}, "b": {"extends": "a", "servers": {"allow": ["a"]}}, "c": {"extends": "b"}}`, []string{"a", "b", "c"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := mustParseRoles(t, `"roles": `+tc.roles)
@@ -213,7 +213,7 @@ func TestRolesChainErrors(t *testing.T) {
 func TestRolesBrokenBotEntry(t *testing.T) {
 	roles := `"roles": {"dev": {"servers": {"allow": ["a", "b"]}}, "bad": {"labels": 1}}`
 	for name, tc := range map[string]struct{ entry, want string }{
-		"unknown field":          {`{"role": "dev", "labels": {}}`, `unknown field "labels"`},
+		"unknown field":          {`{"role": "dev", "tags": {}}`, `unknown field "tags"`},
 		"servers allow":          {`{"role": "dev", "servers": {"allow": ["c"]}}`, `"servers.allow" is not allowed in a bot entry`},
 		"servers allow and deny": {`{"role": "dev", "servers": {"allow": ["c"], "deny": ["a"]}}`, `"servers.allow" is not allowed in a bot entry`},
 		"servers deny empty":     {`{"role": "dev", "servers": {"deny": []}}`, `"servers.deny" must be a non-empty list`},
