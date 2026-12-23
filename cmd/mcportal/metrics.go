@@ -1,6 +1,9 @@
 package main
 
 import (
+	"sync"
+	"time"
+
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/metrics"
 	"github.com/WackEarl/mcportal/internal/supervisor"
@@ -17,6 +20,43 @@ var serverStatuses = []supervisor.Status{
 	supervisor.StatusSleeping, supervisor.StatusStopped, supervisor.StatusConfigError,
 }
 
+// lister is what the server gauges read: supervisor.Supervisor.
+type lister interface{ List() []supervisor.Info }
+
+// snapshotTTL is how long one reading of the server list serves the gauges.
+// It only has to span one scrape; the gauges are written one after the other
+// within milliseconds.
+const snapshotTTL = 2 * time.Second
+
+// listSnapshot gives the three server gauges one reading of the server list
+// per scrape. List scans /proc and takes a CPU sample, and the CPU meter
+// returns no value for a sample taken shortly after the previous one, so
+// asking once per gauge cost three scans and left the CPU value to whichever
+// gauge the registry wrote first.
+type listSnapshot struct {
+	list func() []supervisor.Info
+	now  func() time.Time
+
+	mu    sync.Mutex
+	at    time.Time
+	infos []supervisor.Info
+}
+
+// get returns the current reading, or a new one if it is older than
+// snapshotTTL. The caller must only read the result.
+func (s *listSnapshot) get() []supervisor.Info {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t := s.now(); s.infos == nil || t.Sub(s.at) >= snapshotTTL {
+		s.infos = s.list()
+		if s.infos == nil {
+			s.infos = []supervisor.Info{}
+		}
+		s.at = t
+	}
+	return s.infos
+}
+
 // portalMetrics are MCPortal's metrics. Labels are limited to the server (a
 // name from mcp.json or "unknown"), the tool (a tool of that server or
 // "unknown") and the outcome (a fixed set); nothing a bot sends, no bot
@@ -29,6 +69,13 @@ type portalMetrics struct {
 }
 
 func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics {
+	return newPortalMetricsFrom(version, sv, time.Now)
+}
+
+// newPortalMetricsFrom is newPortalMetrics with the source of the server list
+// and the clock given (for tests).
+func newPortalMetricsFrom(version string, sv lister, now func() time.Time) *portalMetrics {
+	snap := &listSnapshot{list: sv.List, now: now}
 	reg := metrics.New()
 	m := &portalMetrics{
 		reg: reg,
@@ -47,7 +94,7 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 	reg.NewGaugeFunc("mcportal_server_status", "State of each configured server: 1 for its current status, 0 for the others.",
 		[]string{"server", "status"}, func() []metrics.Sample {
 			var out []metrics.Sample
-			for _, info := range sv.List() {
+			for _, info := range snap.get() {
 				for _, st := range serverStatuses {
 					v := 0.0
 					if info.Status == st {
@@ -61,7 +108,7 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 	reg.NewGaugeFunc("mcportal_server_memory_bytes", "Resident memory of the process tree of each running stdio server; absent for servers that are not running, for HTTP and docker servers and where it cannot be read.",
 		[]string{"server"}, func() []metrics.Sample {
 			var out []metrics.Sample
-			for _, info := range sv.List() {
+			for _, info := range snap.get() {
 				if info.MemoryBytes != nil {
 					out = append(out, metrics.Sample{Values: []string{info.Name}, Value: float64(*info.MemoryBytes)})
 				}
@@ -71,7 +118,7 @@ func newPortalMetrics(version string, sv *supervisor.Supervisor) *portalMetrics 
 	reg.NewGaugeFunc("mcportal_server_cpu_percent", "CPU use of the process tree of each running stdio server since the previous status request or scrape, in percent of one core; absent until there is a previous one, and as for mcportal_server_memory_bytes.",
 		[]string{"server"}, func() []metrics.Sample {
 			var out []metrics.Sample
-			for _, info := range sv.List() {
+			for _, info := range snap.get() {
 				if info.CPUPercent != nil {
 					out = append(out, metrics.Sample{Values: []string{info.Name}, Value: *info.CPUPercent})
 				}
