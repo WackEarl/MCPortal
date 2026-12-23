@@ -374,7 +374,6 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	return nil
 }
 
-// isLoopback reports whether addr is a loopback address.
 // followInstanceFiles makes the watcher reload when a secret file of an
 // instance of a server with bot variables changed: their paths are not in the
 // config, they are known only after a bot used the server.
@@ -382,6 +381,7 @@ func followInstanceFiles(w *config.Watcher, sv *supervisor.Supervisor) {
 	w.SetExtraFiles(sv.InstanceFiles)
 }
 
+// isLoopback reports whether addr is a loopback address.
 func isLoopback(addr net.Addr) bool {
 	ap, err := netip.ParseAddrPort(addr.String())
 	return err == nil && ap.Addr().IsLoopback()
