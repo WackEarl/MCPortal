@@ -143,6 +143,10 @@ type Options struct {
 	// ctx belongs to the session; it ends if the session does.
 	OnTools func(ctx context.Context, cfg *config.Server, tools []*mcp.Tool)
 
+	// MaxBotInstances is the most instances of servers with bot variables
+	// (default DefaultMaxBotInstances).
+	MaxBotInstances int
+
 	DefaultIdle      time.Duration // 60 min
 	WakeTimeout      time.Duration // 120 s, stdio start budget
 	ReconnectTimeout time.Duration // 10 s, HTTP connect budget
@@ -212,17 +216,32 @@ type Supervisor struct {
 	readyMu sync.Once
 
 	cpu *procmem.CPUMeter
+
+	// The templates (servers with bot variables) and their instances, see
+	// instances.go. instMu guards all of them; it is taken before mu.
+	instMu      sync.Mutex
+	tmpls       map[string]*template
+	insts       map[string]*instance
+	failedFiles map[string][]config.SecretFile // by server and bot: the files of a resolution that failed
+	cur         *config.Config
+	runCtx      context.Context
+	wg          *sync.WaitGroup
+	closing     bool
 }
 
 // New returns a supervisor.
 func New(opts Options) *Supervisor {
 	opts.defaults()
 	return &Supervisor{
-		cpu:     procmem.NewCPUMeter(),
-		opts:    opts,
-		servers: map[string]*server{},
-		reloads: make(chan reloadRequest),
-		ready:   make(chan struct{}),
+		cpu:         procmem.NewCPUMeter(),
+		tmpls:       map[string]*template{},
+		insts:       map[string]*instance{},
+		failedFiles: map[string][]config.SecretFile{},
+		cur:         &config.Config{},
+		opts:        opts,
+		servers:     map[string]*server{},
+		reloads:     make(chan reloadRequest),
+		ready:       make(chan struct{}),
 	}
 }
 
@@ -240,14 +259,24 @@ func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
 	sv.readPins = sv.pinReader(ctx)
 	sv.mu.Unlock()
 	var wg sync.WaitGroup
+	sv.instMu.Lock()
+	sv.runCtx, sv.wg = ctx, &wg
+	sv.instMu.Unlock()
 	for _, name := range cfg.Names() {
 		sv.add(ctx, &wg, cfg.Servers[name])
 	}
+	sv.syncTemplates(cfg) //nolint:contextcheck // instances belong to the run of the supervisor
 	sv.readyMu.Do(func() { close(sv.ready) })
 	current := cfg
 	for {
 		select {
 		case <-ctx.Done():
+			sv.instMu.Lock()
+			sv.closing = true
+			for _, in := range sv.insts {
+				in.srv.cancel()
+			}
+			sv.instMu.Unlock()
 			sv.mu.RLock()
 			for _, s := range sv.servers {
 				s.cancel()
@@ -338,20 +367,19 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 			}
 		}
 	}
+	// Also without a change: a secret file, a label or a role may have changed.
+	sv.syncTemplates(cfg) //nolint:contextcheck // instances belong to the run of the supervisor
 }
 
-// runtimeNotAvailable is the error of a template (a server with ${bot.…}
-// references) until the instances per bot exist.
-const runtimeNotAvailable = "bot variables: runtime not available"
-
-// served is the config the server runs with: a template is not served yet, so
-// it is a server with a config error (fail closed, no connection).
+// served is the config of the shell of a server: a template is an ordinary
+// server with a config error for callers without a bot, its instances are the
+// servers that run (instances.go).
 func served(cfg *config.Server) *config.Server {
 	if !cfg.PerBot || cfg.Error != "" {
 		return cfg
 	}
 	c := *cfg
-	c.Error = runtimeNotAvailable
+	c.Error = errNeedsBot
 	return &c
 }
 
@@ -481,6 +509,36 @@ func (sv *Supervisor) List() []Info {
 	return out
 }
 
+// ListFor is List as bot sees it: a server with bot variables has the state of
+// the instance of the bot (sleeping while it has none).
+func (sv *Supervisor) ListFor(bot string) []Info {
+	out := sv.List()
+	for i, info := range out {
+		if sv.IsTemplate(info.Name) {
+			if b, err := sv.infoFor(bot, info.Name); err == nil {
+				out[i] = b
+			}
+		}
+	}
+	return out
+}
+
+// InfoFor is Info as bot sees it (see ListFor).
+func (sv *Supervisor) InfoFor(bot, name string) (Info, error) {
+	if !sv.IsTemplate(name) {
+		return sv.Info(name)
+	}
+	return sv.infoFor(bot, name)
+}
+
+// LookupFor is Lookup as bot sees it (see ListFor).
+func (sv *Supervisor) LookupFor(bot, name string) (Info, error) {
+	if !sv.IsTemplate(name) {
+		return sv.Lookup(name)
+	}
+	return sv.infoFor(bot, name)
+}
+
 // Info returns one server, with its memory and CPU use if it runs. It is a
 // status request: it takes a CPU sample of every running server.
 func (sv *Supervisor) Info(name string) (Info, error) {
@@ -509,7 +567,7 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 // are returned without waking; otherwise the server is woken and the call
 // blocks until it is up.
 func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, error) {
-	s, err := sv.lookup(name)
+	s, err := sv.pick(ctx, name, true)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +595,7 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 // Prewarm starts a sleeping stdio server in the background without
 // waiting. It is a no-op for running servers.
 func (sv *Supervisor) Prewarm(ctx context.Context, name string) error {
-	s, err := sv.lookup(name)
+	s, err := sv.pick(ctx, name, true)
 	if err != nil {
 		return err
 	}
@@ -547,11 +605,11 @@ func (sv *Supervisor) Prewarm(ctx context.Context, name string) error {
 // Wake starts an on-demand server (stdio, or HTTP with "wake") and blocks
 // until it is up. Always-connected HTTP servers return ErrAlwaysRunning.
 func (sv *Supervisor) Wake(ctx context.Context, name string) error {
-	s, err := sv.lookup(name)
+	s, err := sv.pick(ctx, name, true)
 	if err != nil {
 		return err
 	}
-	if cfg := s.info().Config; cfg.Kind == config.KindHTTP && cfg.Wake == nil {
+	if cfg := s.info().Config; cfg.Kind == config.KindHTTP && cfg.Wake == nil && !s.lazy {
 		return ErrAlwaysRunning
 	}
 	r, err := s.acquire(ctx)
@@ -565,9 +623,12 @@ func (sv *Supervisor) Wake(ctx context.Context, name string) error {
 // Sleep stops a server now. Running calls get DrainTimeout to finish. The
 // next call starts (or reconnects) it again.
 func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
-	s, err := sv.lookup(name)
+	s, err := sv.pick(ctx, name, false)
 	if err != nil {
 		return err
+	}
+	if s == nil {
+		return nil // a template without an instance of the bot sleeps
 	}
 	reply := make(chan error, 1)
 	if err := s.send(ctx, sleepCmd{reply: reply}); err != nil {
@@ -590,7 +651,7 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 // background. A function set with WithBeforeSend runs once the server is
 // ready and before the call is first sent.
 func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
-	s, err := sv.lookup(name)
+	s, err := sv.pick(ctx, name, true)
 	if err != nil {
 		return nil, err
 	}

@@ -46,7 +46,15 @@ type Watcher struct {
 	// not (what is not parsed again, so that a broken config is not reported
 	// at every poll).
 	files, last []SecretFile
+	// extra returns the secret files that are not named in the config but by what
+	// the config is used for (the instances of servers with bot variables), in the
+	// state they were read in; nil without.
+	extra func() []SecretFile
 }
+
+// SetExtraFiles makes the watcher reload when one of the files that f returns
+// differs from the state f reports for it. Call it before Run.
+func (w *Watcher) SetExtraFiles(f func() []SecretFile) { w.extra = f }
 
 // NewWatcher returns a watcher for path. Its baseline is set by Load, which
 // must be called once before Run. The options are those of Parse.
@@ -120,6 +128,14 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 	// fresh: and it was not tried yet.
 	now, pending := probeSecrets(w.secrets, w.files)
 	fresh := pending && !slices.EqualFunc(now, w.last, SecretFile.equal)
+	// A file of an instance that changed: parse again, so that the reload that
+	// follows resolves the instances again (it records the new state, so this
+	// does not repeat).
+	if w.extra != nil {
+		if _, changed := probeSecrets(w.secrets, w.extra()); changed {
+			pending, fresh = true, true
+		}
+	}
 	if fi.Size() == w.size && fi.ModTime().Equal(w.mtime) && !fresh {
 		return nil, false, nil
 	}

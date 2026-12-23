@@ -178,13 +178,17 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 			Sandbox: sandbox, Packages: pkgs,
 		})),
-		Store:       db,
-		Pins:        db,
-		OnTools:     pw.onTools,
-		Logger:      log,
-		DefaultIdle: time.Duration(settings.IdleMinutes) * time.Minute,
-		OnStatus:    pe.onStatus,
+		Store:           db,
+		Pins:            db,
+		MaxBotInstances: settings.MaxBotInstances,
+		OnTools:         pw.onTools,
+		Logger:          log,
+		DefaultIdle:     time.Duration(settings.IdleMinutes) * time.Minute,
+		OnStatus:        pe.onStatus,
 	})
+	// A changed secret file of an instance of a server with bot variables
+	// reloads like one that the config names.
+	followInstanceFiles(watcher, sv)
 	// The supervisor context outlives the signal context: servers are
 	// stopped only after the HTTP server has drained.
 	supCtx, stopSupervisor := context.WithCancel(context.WithoutCancel(ctx))
@@ -371,6 +375,13 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 }
 
 // isLoopback reports whether addr is a loopback address.
+// followInstanceFiles makes the watcher reload when a secret file of an
+// instance of a server with bot variables changed: their paths are not in the
+// config, they are known only after a bot used the server.
+func followInstanceFiles(w *config.Watcher, sv *supervisor.Supervisor) {
+	w.SetExtraFiles(sv.InstanceFiles)
+}
+
 func isLoopback(addr net.Addr) bool {
 	ap, err := netip.ParseAddrPort(addr.String())
 	return err == nil && ap.Addr().IsLoopback()
