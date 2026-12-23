@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -17,6 +19,10 @@ import (
 // DefaultMaxBotInstances is the most upstream instances of servers with bot
 // variables (MCPORTAL_MAX_BOT_INSTANCES).
 const DefaultMaxBotInstances = 64
+
+// snapshotReadTimeout limits the read of a saved tool list for a bot that has
+// no instance yet.
+const snapshotReadTimeout = 5 * time.Second
 
 // ErrTooManyInstances is returned for a call that would need one instance more
 // than MaxBotInstances allows.
@@ -50,6 +56,10 @@ type binding struct {
 type instance struct {
 	srv  *server
 	bots map[string]struct{}
+	// pend is the config that the sender still has to hand to the actor; sending
+	// says that a sender runs (both under sv.instMu).
+	pend    *config.Server
+	sending bool
 }
 
 func instanceKey(name, hash string) string { return name + "\x00" + hash }
@@ -94,6 +104,9 @@ func (sv *Supervisor) instanceOf(name, bot string, create bool) (*server, error)
 		return nil, ErrStopped
 	}
 	if err := sv.bind(name, t, bot); err != nil {
+		if errors.Is(err, ErrTooManyInstances) {
+			sv.opts.Logger.Warn("bot instance limit reached; raise MCPORTAL_MAX_BOT_INSTANCES", "server", name, "bot", bot, "limit", sv.limit())
+		}
 		return nil, err
 	}
 	return sv.insts[t.bots[bot].key].srv, nil
@@ -171,8 +184,27 @@ func (sv *Supervisor) startInstance(name, key string, cfg *config.Server) *insta
 func (sv *Supervisor) update(in *instance, cfg *config.Server) {
 	in.srv.setConfig(cfg)
 	// The actor takes it when it is free; a waiting caller is no reason to
-	// block the reload.
-	go func() { _ = in.srv.send(sv.runCtx, reloadCmd{cfg: cfg}) }()
+	// block the reload. One sender per instance hands over the latest config,
+	// so two quick reloads cannot leave the actor with the older one.
+	in.pend = cfg
+	if in.sending {
+		return
+	}
+	in.sending = true
+	go func() {
+		for {
+			sv.instMu.Lock()
+			c := in.pend
+			in.pend = nil
+			if c == nil {
+				in.sending = false
+				sv.instMu.Unlock()
+				return
+			}
+			sv.instMu.Unlock()
+			_ = in.srv.send(sv.runCtx, reloadCmd{cfg: c})
+		}
+	}()
 }
 
 // release takes bot off its instance; an instance without a bot is stopped.
@@ -216,6 +248,11 @@ func (sv *Supervisor) syncTemplates(cfg *config.Config) {
 				sv.release(bot, b)
 			}
 			delete(sv.tmpls, name)
+			for k := range sv.failedFiles {
+				if strings.HasPrefix(k, name+"\x00") {
+					delete(sv.failedFiles, k)
+				}
+			}
 			continue
 		}
 		t.cfg = next
@@ -299,7 +336,12 @@ func (sv *Supervisor) snapshotTools(name string, cfg *config.Server) ([]*mcp.Too
 	if sv.opts.Store == nil {
 		return nil, false
 	}
-	snap, err := sv.opts.Store.LoadSnapshot(context.Background(), name, cfg.SnapshotHash())
+	if sv.runCtx == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(sv.runCtx, snapshotReadTimeout)
+	defer cancel()
+	snap, err := sv.opts.Store.LoadSnapshot(ctx, name, cfg.SnapshotHash())
 	if err != nil {
 		return nil, false
 	}

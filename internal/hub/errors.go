@@ -84,6 +84,8 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 		return errorf(CodeUnknownServer, "unknown server %q; call list_servers for the available servers", shorten(server, maxTypedLen))
 	case errors.Is(err, supervisor.ErrPinsUnreadable):
 		return errorf(CodeConfigError, "the approved tools of server %q cannot be read, so none of its tools is served; tell the operator", server)
+	case errors.Is(err, supervisor.ErrTooManyInstances):
+		return errorf(CodeConfigError, "server %q has too many instances for bots and none is free for this one; tell the operator", server)
 	case errors.Is(err, supervisor.ErrConfig):
 		return errorf(CodeConfigError, "server %q has a config error and is not served; the operator has to fix the configuration", server)
 	case errors.Is(err, supervisor.ErrWakeTimeout):

@@ -143,7 +143,9 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 	if dir, ok := extra["@secrets"].(string); ok {
 		parseOpts = append(parseOpts, config.WithSecretsDir(dir))
 	}
+	maxInstances, _ := extra["@instances"].(int)
 	extra = maps.Clone(extra)
+	delete(extra, "@instances")
 	delete(extra, "@top")
 	delete(extra, "@secrets")
 	maps.Copy(servers, extra)
@@ -158,7 +160,7 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 	if wrap != nil {
 		conn = wrap(conn)
 	}
-	sv := supervisor.New(supervisor.Options{Connector: conn})
+	sv := supervisor.New(supervisor.Options{Connector: conn, MaxBotInstances: maxInstances})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- sv.Run(ctx, cfg) }()

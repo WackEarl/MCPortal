@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,7 +59,7 @@ func newRecordingUpstream(t *testing.T) *recordingUpstream {
 
 // varsHubEnv is a hub whose server "vikunja" has bot variables: the roles dev
 // (team dev) and helper (team helfer) see it, the role none does not.
-func varsHubEnv(t *testing.T) (*env, *recordingUpstream) {
+func varsHubEnv(t *testing.T, more ...map[string]any) (*env, *recordingUpstream) {
 	t.Helper()
 	rec := newRecordingUpstream(t)
 	dir := t.TempDir()
@@ -67,7 +68,7 @@ func varsHubEnv(t *testing.T) (*env, *recordingUpstream) {
 			t.Fatal(err)
 		}
 	}
-	e := newEnv(t, map[string]any{
+	extra := map[string]any{
 		"@secrets": dir,
 		"vikunja": map[string]any{
 			"url":     rec.url + "/mcp?user=${bot.name}&team=${bot.label.team}&role=${bot.role}",
@@ -84,7 +85,11 @@ func varsHubEnv(t *testing.T) (*env, *recordingUpstream) {
 				"hiwy": map[string]any{"role": "helper"}, "alpha": map[string]any{"role": "none"},
 			},
 		},
-	})
+	}
+	for _, m := range more {
+		maps.Copy(extra, m)
+	}
+	e := newEnv(t, extra)
 	return e, rec
 }
 
@@ -202,5 +207,27 @@ func TestBotVarsCannotReachAServerTheRoleDoesNotGive(t *testing.T) {
 	}
 	if got := serverNames(t, alpha); slices.Contains(got, "vikunja") {
 		t.Errorf("alpha sees %v", got)
+	}
+}
+
+// A bot that would need one instance more than the limit allows gets an error
+// that says so (no value, nothing about the upstream), and the upstream is not
+// reached for it.
+func TestBotVarsLimitAtTheHub(t *testing.T) {
+	e, rec := varsHubEnv(t, map[string]any{"@instances": 1})
+	if res := callVikunja(e.clientFor("gary")); res.IsError {
+		t.Fatalf("gary: %s", text(res))
+	}
+	before := len(rec.requests())
+	msg := e.clientFor("hiwy").fails(ToolCallTool, map[string]any{"server": "vikunja", "tool": "echo", "arguments": map[string]any{"text": "hi"}}, CodeConfigError)
+	if !strings.Contains(msg, "too many instances") || strings.Contains(msg, "tok-") {
+		t.Errorf("message = %q, want one that names the limit and no value", msg)
+	}
+	if n := len(rec.requests()); n != before {
+		t.Errorf("the upstream got %d requests for the bot over the limit, want none", n-before)
+	}
+	// gary still works.
+	if res := callVikunja(e.clientFor("gary")); res.IsError {
+		t.Errorf("gary after the refusal: %s", text(res))
 	}
 }
