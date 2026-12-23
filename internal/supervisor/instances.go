@@ -72,7 +72,7 @@ func (sv *Supervisor) pick(ctx context.Context, name string, create bool) (*serv
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrConfig, errNeedsBot)
 	}
-	return sv.instanceOf(name, bot, create)
+	return sv.instanceOf(name, bot, create) //nolint:contextcheck // an instance lives as long as the supervisor run, not as long as the call
 }
 
 // instanceOf returns the instance of bot for the template name. Without create
@@ -191,7 +191,8 @@ func (sv *Supervisor) release(bot string, b *binding) {
 		reply := make(chan error, 1)
 		if in.srv.send(sv.runCtx, sleepCmd{reply: reply}) == nil {
 			select {
-			case <-reply:
+			case err := <-reply:
+				_ = err // the instance goes away either way
 			case <-in.srv.done:
 			case <-sv.runCtx.Done():
 			}

@@ -265,7 +265,7 @@ func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
 	for _, name := range cfg.Names() {
 		sv.add(ctx, &wg, cfg.Servers[name])
 	}
-	sv.syncTemplates(cfg)
+	sv.syncTemplates(cfg) //nolint:contextcheck // instances belong to the run of the supervisor
 	sv.readyMu.Do(func() { close(sv.ready) })
 	current := cfg
 	for {
@@ -368,7 +368,7 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 		}
 	}
 	// Also without a change: a secret file, a label or a role may have changed.
-	sv.syncTemplates(cfg)
+	sv.syncTemplates(cfg) //nolint:contextcheck // instances belong to the run of the supervisor
 }
 
 // served is the config of the shell of a server: a template is an ordinary
