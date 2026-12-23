@@ -768,6 +768,27 @@ func (p *serverParser) rejectBotRefs() error {
 			checks = append(checks, struct{ field, v string }{"wake.containers", c})
 		}
 	}
+	// The tool lists and the names of the call limits are no template either:
+	// a reference would stay a literal that matches no tool.
+	for _, t := range s.AllowTools {
+		checks = append(checks, struct{ field, v string }{"allowTools", t})
+	}
+	for _, t := range s.DenyTools {
+		checks = append(checks, struct{ field, v string }{"denyTools", t})
+	}
+	if s.Unlock != nil {
+		for _, t := range s.Unlock.Tools {
+			checks = append(checks, struct{ field, v string }{"unlock.tools", t})
+		}
+		for _, r := range s.Unlock.Rules {
+			for _, t := range r.Tools {
+				checks = append(checks, struct{ field, v string }{"unlock.rules", t})
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.RateLimits)) {
+		checks = append(checks, struct{ field, v string }{"rateLimit (the tool name)", k})
+	}
 	for _, c := range checks {
 		if err := rejectBotRef(c.field, c.v); err != nil {
 			return err

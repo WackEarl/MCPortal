@@ -197,6 +197,11 @@ func TestBotVarsCannotInOtherFields(t *testing.T) {
 		"wake":          `"url": "http://UP/${bot.name}", "wake": {"containers": ["c1"]}`,
 		"wake names":    `"url": "http://UP/mcp", "wake": {"containers": ["` + ref + `"]}`,
 		"stdio headers": `"command": "x", "headers": {"X": "` + ref + `"}`,
+		"allowTools":    `"url": "http://UP/mcp", "allowTools": ["x-` + ref + `"]`,
+		"denyTools":     `"url": "http://UP/mcp", "denyTools": ["` + ref + `"]`,
+		"unlock tools":  `"url": "http://UP/mcp", "unlock": {"tools": ["` + ref + `"]}`,
+		"unlock rules":  `"url": "http://UP/mcp", "unlock": {"rules": [{"tools": ["` + ref + `"], "when": [{"arg": "/p", "exists": true}]}]}`,
+		"rateLimit":     `"url": "http://UP/mcp", "rateLimit": {"x-` + ref + `": {"calls": 1, "perMinutes": 1}}`,
 	} {
 		cfg, err := Parse([]byte(`{"mcpServers": {"s": {`+fields+`}, "ok": {"command": "y"}}}`), envFn(nil), WithSecretsDir(t.TempDir()))
 		if err != nil {
