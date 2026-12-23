@@ -33,6 +33,15 @@ func (f *Filter) And(g *Filter) *Filter {
 	return &c
 }
 
+// Patterns returns the allow and deny patterns of f itself (not those of a
+// filter that was ANDed to it); nil for a nil filter.
+func (f *Filter) Patterns() (allow, deny []string) {
+	if f == nil {
+		return nil, nil
+	}
+	return f.allow, f.deny
+}
+
 // Allowed reports whether tool is visible.
 func (f *Filter) Allowed(tool string) bool {
 	if f == nil {

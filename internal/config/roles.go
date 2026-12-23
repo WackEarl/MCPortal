@@ -40,6 +40,16 @@ func validServerPattern(p string) bool {
 	return q != "" && serverPatternRE.MatchString(q)
 }
 
+// expandPattern replaces the placeholders of p for bot, which has role. The
+// pattern was checked at load time, and bot is a valid bot name (the caller
+// checks that), so the result is a valid pattern again.
+func expandPattern(p, bot, role string) string {
+	if !strings.Contains(p, "${") {
+		return p
+	}
+	return strings.NewReplacer(placeholderBotName, bot, placeholderBotRole, role).Replace(p)
+}
+
 // roleFields are the fields of an entry in "roles".
 var roleFields = map[string]bool{"description": true, "extends": true, "servers": true, "tools": true}
 
@@ -60,6 +70,9 @@ type role struct {
 	// of its parents.
 	chain    []*role
 	chainErr string
+	// chainTools are the tool filters of the chain per server, ANDed: a role
+	// can narrow what its parent shows and never widen it.
+	chainTools map[string]*toolfilter.Filter
 }
 
 // usable reports whether the role can be applied: the entry and every parent
@@ -249,6 +262,12 @@ func resolveRoleChains(roles map[string]*role) {
 		if r.chainErr == "" {
 			slices.Reverse(chain)
 			r.chain = chain
+			r.chainTools = map[string]*toolfilter.Filter{}
+			for _, c := range chain {
+				for server, f := range c.tools {
+					r.chainTools[server] = r.chainTools[server].And(f)
+				}
+			}
 		}
 	}
 }

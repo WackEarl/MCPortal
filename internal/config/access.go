@@ -38,9 +38,12 @@ type BotAccess struct {
 	deny []string
 }
 
-// Access tells which servers a bot may use. A bot without an entry may use
-// all servers; a bot with an entry only the servers in its list, so servers
-// that are added later stay closed to it until they are listed. The zero
+// Access tells which servers a bot may use. A bot with an entry in the legacy
+// format may use only the servers in its list, so servers that are added later
+// stay closed to it until they are listed. A bot with an entry in the role
+// format, or without an entry when a defaultRole is set, may use what its role
+// allows, minus what the role's parents, the role and the entry deny. A bot
+// without an entry and without a defaultRole may use all servers. The zero
 // value and nil allow everything. An Access is immutable.
 type Access struct {
 	bots map[string]*BotAccess
@@ -57,41 +60,47 @@ type Access struct {
 
 // Allows reports whether bot may use server.
 func (a *Access) Allows(bot, server string) bool {
-	if a == nil {
-		return true
-	}
-	e, ok := a.bots[bot]
-	if !ok {
-		return true
-	}
-	if e.Error != "" || e.Role != "" {
-		return false // the role format is resolved by the next commit; until then it fails closed
-	}
-	_, found := slices.BinarySearch(e.Servers, server)
-	return found
+	return a.decide(bot, server).Allowed
 }
 
 // Tools returns the extra tool filter of bot for server, or nil if the bot has
-// none there (nil allows every tool). Call it only for a server the bot may
-// use (Allows): a bot with an unusable entry has no servers at all.
+// none there (nil allows every tool): the filters of the bot's role and of its
+// parents and the bot's own, all of which a tool must pass. Call it only for a
+// server the bot may use (Allows): a bot with an unusable entry has no servers
+// at all.
 func (a *Access) Tools(bot, server string) *toolfilter.Filter {
 	if a == nil {
 		return nil
 	}
-	e, ok := a.bots[bot]
-	if !ok {
+	e := a.bots[bot]
+	if e != nil && e.Role == "" {
+		return e.Tools[server]
+	}
+	name := a.defaultRole
+	if e != nil {
+		name = e.Role
+	} else if !a.hasDefault {
 		return nil
 	}
-	return e.Tools[server]
+	r := a.roles[name]
+	if !r.usable() {
+		return nil
+	}
+	f := r.chainTools[server]
+	if e != nil {
+		f = f.And(e.Tools[server])
+	}
+	return f
 }
 
-// Restricted reports whether bot has an access list.
+// Restricted reports whether bot has an access list: an entry of its own, or no
+// entry but a defaultRole.
 func (a *Access) Restricted(bot string) bool {
 	if a == nil {
 		return false
 	}
 	_, ok := a.bots[bot]
-	return ok
+	return ok || a.hasDefault
 }
 
 // Bots returns the names of the bots with an entry, sorted.
