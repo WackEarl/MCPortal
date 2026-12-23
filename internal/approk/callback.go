@@ -33,6 +33,10 @@ const (
 	maxFuture       = time.Minute
 
 	defaultReadTimeout = 10 * time.Second
+
+	// rejectLogWindow is the shortest time between two warnings about
+	// rejected callbacks.
+	rejectLogWindow = 10 * time.Second
 )
 
 // Sign returns the signature header value approk sends for body at t:
@@ -136,6 +140,30 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 	// second read-back. It is answered 503, so that a sender retries and then
 	// finds the delivery known.
 	var inflight sync.Map
+	// Rejected callbacks come from whoever can reach the path, so their
+	// warnings are limited to one per window (both kinds together); the
+	// line says how many were left out. The answers do not change.
+	var (
+		rejectMu         sync.Mutex
+		rejectLast       time.Time
+		rejectSuppressed int
+	)
+	warnRejected := func(msg, remote string) {
+		rejectMu.Lock()
+		defer rejectMu.Unlock()
+		now := opts.Clock.Now()
+		if !rejectLast.IsZero() && now.Sub(rejectLast) < rejectLogWindow {
+			rejectSuppressed++
+			return
+		}
+		if rejectSuppressed > 0 {
+			log.Warn(msg, "remote", remote, "suppressed", rejectSuppressed)
+		} else {
+			log.Warn(msg, "remote", remote)
+		}
+		rejectSuppressed = 0
+		rejectLast = now
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Fail closed: with an empty secret anybody could sign a callback.
 		if r.Method != http.MethodPost || opts.Secret == "" {
@@ -147,13 +175,13 @@ func NewCallbackHandler(opts CallbackOptions) http.Handler {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(opts.ReadTimeout))
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCallbackBody))
 		if err != nil || !verify(opts.Secret, r.Header.Get(HeaderSignature), body, opts.Clock.Now()) {
-			log.Warn("approk callback rejected", "remote", r.RemoteAddr)
+			warnRejected("approk callback rejected", r.RemoteAddr)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		var cb callbackBody
 		if err := json.Unmarshal(body, &cb); err != nil || cb.DeliveryID == "" || len(cb.DeliveryID) > 128 {
-			log.Warn("approk callback without a valid body", "remote", r.RemoteAddr)
+			warnRejected("approk callback without a valid body", r.RemoteAddr)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
