@@ -84,6 +84,8 @@ func TestLabelsInvalidValues(t *testing.T) {
 	bad := []string{
 		"", "a.b", "a/b", "..", "%41", "a&b", "a=b", "a b", "a\r\nb", "A", "*", "$x", "{x}", "-a", "_a", "a\x00",
 		strings.Repeat("a", 65), "äää",
+		// Not only in the first position: every position is checked.
+		"a$b", "a{b", "a}", "a${HOME}", "a:b", "a?b", "a#b", "a\\b", "a'b", "a;b", "a,b", "a+b",
 	}
 	for _, v := range bad {
 		for where, fields := range map[string]string{
