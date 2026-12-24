@@ -154,6 +154,7 @@ mcportal token create my-bot   # prints the token once; only its SHA-256 is stor
 mcportal token list            # bots, token prefixes, last use
 mcportal token rotate my-bot   # new token, the old one stops working
 mcportal token revoke my-bot
+mcportal token rename my-bot new-name   # same token, new name (docs/deployment.md)
 mcportal audit --bot my-bot
 ```
 
