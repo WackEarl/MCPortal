@@ -61,10 +61,107 @@ func (s *Store) CreateClient(ctx context.Context, name, tokenHash, prefix, actor
 		name, tokenHash, prefix, ms(now)); err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
+	// Rows that a run wrote under this name while it was not an active bot
+	// (for example during a rename) must not pass to the new bot.
+	gone, _, err := endBotState(ctx, tx, name, actor, now)
+	if err != nil {
+		return fmt.Errorf("create client: end stray state: %w", err)
+	}
 	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_created", Bot: name, Detail: "prefix=" + prefix}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("create client: %w", err)
+	}
+	s.notify(gone...)
+	return nil
+}
+
+// endBotState ends the unlock grants of a bot name and expires its pending
+// unlock requests. It returns the ended grants and the number of requests.
+func endBotState(ctx context.Context, tx *sql.Tx, name, actor string, now time.Time) ([]GrantEvent, int64, error) {
+	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING kind, bot, server, tool, via, request_id`, []any{name}, actor)
+	if err != nil {
+		return nil, 0, fmt.Errorf("end grants: %w", err)
+	}
+	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, ms(now), name)
+	if err != nil {
+		return nil, 0, fmt.Errorf("end requests: %w", err)
+	}
+	r, _ := requests.RowsAffected()
+	return gone, r, nil
+}
+
+// RenameResult is what RenameClient moved or ended.
+type RenameResult struct {
+	Grants   int // grants that now belong to the new name
+	Requests int // open requests of the old name that were expired
+}
+
+// RenameClient gives an active bot a new name; its token (hash, prefix, times)
+// stays. In one transaction: the unlock grants and the recorded access follow
+// the bot, its open unlock requests expire (the approval run carries the old
+// name, so a later approval must grant nothing), finished requests and the
+// audit stay under the old name, and two audit entries (token_renamed) tell
+// of it. ErrNotFound: old is not an active bot; ErrExists: any record of the
+// new name exists, also a revoked one, so that the history of a name is never
+// mixed. Nothing changes on an error.
+func (s *Store) RenameClient(ctx context.Context, oldName, newName, actor string) (RenameResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
+	}
+	defer tx.Rollback()
+	var taken int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM clients WHERE name = ?`, newName).Scan(&taken); err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
+	}
+	if taken > 0 {
+		return RenameResult{}, ErrExists
+	}
+	now := s.clock.Now()
+	// What was left under the new name, without a bot, must not be inherited.
+	stray, _, err := endBotState(ctx, tx, newName, actor, now)
+	if err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE clients SET name = ? WHERE name = ? AND disabled = 0`, newName, oldName)
+	if err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return RenameResult{}, ErrNotFound
+	}
+	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, ms(now), oldName)
+	if err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: end requests: %w", err)
+	}
+	grants, err := tx.ExecContext(ctx, `UPDATE grants SET bot = ? WHERE bot = ?`, newName, oldName)
+	if err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: move grants: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_state WHERE bot = ?`, newName); err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: move access state: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE access_state SET bot = ? WHERE bot = ?`, newName, oldName); err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: move access state: %w", err)
+	}
+	out := RenameResult{}
+	g, _ := grants.RowsAffected()
+	r, _ := requests.RowsAffected()
+	out.Grants, out.Requests = int(g), int(r)
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_renamed", Bot: oldName,
+		Detail: fmt.Sprintf("to=%s grants=%d requests=%d", newName, out.Grants, out.Requests)}); err != nil {
+		return RenameResult{}, err
+	}
+	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_renamed", Bot: newName, Detail: "from=" + oldName}); err != nil {
+		return RenameResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
+	}
+	s.notify(stray...)
+	return out, nil
 }
 
 // EnsureResult is what EnsureClient found or did.

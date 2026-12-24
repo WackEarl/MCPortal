@@ -235,6 +235,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	hb := hub.New(sv, hubOpts)
 	hb.SetUnlockVisible(cfg.HasUnlock())
 	hb.SetAccess(cfg.Access)
+	// A change of the config while MCPortal was stopped is audited before the
+	// first request is accepted.
+	reconcileAccess(ctx, log, cfg, db)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", web.Livez)
@@ -308,6 +311,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 			// Access lists first: a tightened list must not wait for servers
 			// that are being stopped.
 			hb.SetAccess(c.Access)
+			// The rights are applied; a failed audit entry is retried at the next check.
+			reconcileAccess(ctx, log, c, db)
 			pe.setReceivers(c.Events) //nolint:contextcheck // as above
 			logConfig(log, c, docker)
 			warnUnknownBots(ctx, log, db, c.Access)

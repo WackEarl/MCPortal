@@ -396,6 +396,18 @@ Some webhook endpoints (the trigger of a routine or automation of a bot platform
 - A bad entry switches only that receiver off, with a warning that names the problem and the header name, never the value. A reload that changes a header replaces the receiver (what is queued for the old one is dropped and counted).
 - The endpoint (`https` is required except for loopback) sees the key on every delivery: use a key that is only good for that one endpoint. A reload reads `mcp.json` again but not the environment of the running process, so a new key in the same variable needs a restart of MCPortal (a new container); to rotate without one, keep the key in a file (`${file:/secrets/hook_key}`) and replace the file, or put the new key into a new variable first and switch the name in `mcp.json`. A name that is listed twice in `headers` is refused, whatever its case.
 
+## Change a bot without a new token
+
+Only `mcportal token create` and `mcportal token rotate` make a new token. Everything else about a bot is changed without one:
+
+- **Role, servers, tool filters, labels:** edit `mcp.json` (`bots.<name>`, `roles`, `defaultRole`). The hot reload applies it from the next request, also to open sessions. Every change of what a bot may use is written to the audit as `access_changed` (`mcportal audit --bot NAME`), with names only, no label values.
+- **Rename a bot:** `mcportal token rename OLD NEW`. Order:
+  1. In `mcp.json`, add `bots.NEW` (copy `bots.OLD`; `mcportal access --bot NEW` shows what NEW would get) and, if the bot is provisioned from a file, rename the key `provision.bots.OLD` to `NEW`. Leave `bots.OLD` for now.
+  2. `docker compose exec mcportal mcportal token rename OLD NEW` (add `--config FILE` if the config is not at `MCPORTAL_CONFIG`). If the access of NEW differs from OLD the command prints both and asks for `--yes`.
+  3. Remove `bots.OLD` and the names in `events.<n>.bots`. The bot keeps its token and its connector.
+
+  The CLI never writes `mcp.json`. It refuses (exit 1, nothing changed) if NEW exists (also revoked), OLD is not active, `bots.OLD` has an entry and `bots.NEW` has none, or `provision.bots.OLD` is still there. Unlock grants move with the bot; its open unlock requests expire, so ask again. Call counters and per-bot server instances start again.
+
 ## Upgrade and backup
 
 MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the image, mode `0700`): the SQLite database `mcportal.db` with its `-wal` and `-shm` files holds the bot tokens (hashed), unlock requests and grants, the audit log, the operator password and sessions. Not in it, and part of any backup: `mcp.json` and `MCPORTAL_SECRET_KEY` (without the key, a stored TOTP secret cannot be decrypted; turn TOTP off and on again with `mcportal totp disable` and `enable`).

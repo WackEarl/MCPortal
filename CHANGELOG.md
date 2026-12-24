@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mcportal token rename OLD NEW [--config FILE] [--yes]` ([#549](https://vikunja.wack-earl.com/tasks/549)) gives a bot a new name and keeps its token, so the bot's connector needs no change. Unlock grants move with the bot; its open unlock requests expire (a late approval grants nothing); the audit has `token_renamed` for both names. It refuses without changing anything if the new name exists (also revoked), the old bot is not active, `bots.OLD` has an entry and `bots.NEW` does not, or `provision.bots.OLD` is still in the config; if the access of the two names differs it needs `--yes`. The CLI only reads the config. SPEC 12.3c, docs/deployment.md.
+- New audit entry `access_changed` ([#549](https://vikunja.wack-earl.com/tasks/549)): when the role, the servers, the tool filters or the labels of a bot change in `mcp.json`, MCPortal writes one entry per bot at the next start or hot reload, for example `role dev -> ops; servers +c -b`. It names roles, servers, tool filters and label keys, never a value, and the first start only records the starting point. No new event type.
+
+### Changed
+
+- `mcportal token create` ends the grants and open unlock requests that still exist under the name it creates (as `token revoke` does), so a new bot never inherits them.
+- **Database migration `0009_access_state`** (new table `access_state`, additive). A database that has it cannot be opened by 1.2.0-rc1 again, as with every migration; back up `/data` before the upgrade.
+
 ### Fixed
 
 - An HTTP upstream no longer follows a redirect to another origin (scheme, host or port) with the configured headers ([#555](https://vikunja.wack-earl.com/tasks/555), review finding S-4). MCPortal adds the fixed headers (for example `Authorization`) on every hop, so a redirecting or compromised upstream could pass the operator's token on to a third party. MCPortal now sets its own redirect check instead of relying on the MCP SDK's default (which a `MCPGODEBUG=followallredirects=1` setting switches off): a redirect to another origin fails with `upstream redirected to a different origin (…)`, naming the two origins and no path, query or header value; set the target as `url` instead. A redirect inside the same origin (`/mcp` to `/mcp/`) keeps working, up to 10 hops. SPEC 3.1.
