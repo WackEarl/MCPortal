@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An HTTP upstream no longer follows a redirect to another origin (scheme, host or port) with the configured headers ([#555](https://vikunja.wack-earl.com/tasks/555), review finding S-4). MCPortal adds the fixed headers (for example `Authorization`) on every hop, so a redirecting or compromised upstream could pass the operator's token on to a third party. MCPortal now sets its own redirect check instead of relying on the MCP SDK's default (which a `MCPGODEBUG=followallredirects=1` setting switches off): a redirect to another origin fails with `upstream redirected to a different origin (…)`, naming the two origins and no path, query or header value; set the target as `url` instead. A redirect inside the same origin (`/mcp` to `/mcp/`) keeps working, up to 10 hops. SPEC 3.1.
+
 ## [1.2.0-rc1] - 2026-12-23
 
 First release candidate of 1.2.0. It adds roles for servers and tools (`roles`, `defaultRole`, `mcportal access`), bot variables (`${bot.name}`, `${bot.role}`, `${bot.label.<k>}` in the `url` and header values of an http server, with one lazy instance per bot), and a time window that replaces an open single-call request for the same tool. It also closes misspelling and duplicate-key gaps in the configuration, makes `/metrics` and the unlock pages read the server list without scanning `/proc` again and again, and limits the warnings about rejected approk callbacks. There is no database migration since 1.1.0.
