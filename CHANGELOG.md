@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0-rc2] - 2026-12-24
+
+Second release candidate of 1.2.0. On top of rc1 it adds `mcportal token rename OLD NEW` (a bot gets a new name and keeps its token) and the audit entry `access_changed` (migration 0009), and closes three review findings: the quadratic check of argument keys (40,000 keys took about 7 seconds; now linear, and an object may have at most 10,000 keys), SQLite commits that were not synced to disk (`synchronous=FULL`), and redirects of an HTTP upstream to another origin that carried the configured headers along.
+
+> **Upgrading from 1.2.0-rc1:** back up `/data` first. The database is migrated at the start (migration 0009, additive) and rc1 cannot open it afterwards. What can change in an existing setup: an object in the arguments of a call with more than 10,000 keys is refused with `invalid_arguments`; an upstream that redirects to another origin (also `http` to `https` on the same host) now fails with `upstream redirected to a different origin`, so set the final URL as `url`; every write to the database is synced to disk, which is slower on slow disks (about 300 instead of 1,400 single-call grants per second on the dev box, far above any real load). Nothing else has to change. This is a release candidate: test it, do not promote it to production.
+>
+> **Upgrading from 1.1.0:** see the notes of 1.2.0-rc1 below as well.
+
 ### Added
 
 - `mcportal token rename OLD NEW [--config FILE] [--yes]` ([#549](https://vikunja.wack-earl.com/tasks/549)) gives a bot a new name and keeps its token, so the bot's connector needs no change. Unlock grants move with the bot; its open unlock requests expire (a late approval grants nothing); the audit has `token_renamed` for both names. It refuses without changing anything if the new name exists (also revoked), the old bot is not active, `bots.OLD` has an entry and `bots.NEW` does not, or `provision.bots.OLD` is still in the config; if the access of the two names differs it needs `--yes`. The CLI only reads the config. SPEC 12.3c, docs/deployment.md.
