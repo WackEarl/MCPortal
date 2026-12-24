@@ -62,8 +62,9 @@ func originText(u *url.URL) string {
 // refuseForeignRedirect is the CheckRedirect of an HTTP upstream. The fixed
 // headers (Authorization) are added by headerTransport on every hop, so a
 // redirect to another origin would hand them to a third party: it is
-// refused. A redirect inside the origin of the configured endpoint (a slash
-// redirect, /mcp to /mcp/) is followed, up to maxRedirects hops. The error
+// refused (also http to https on the same host). A redirect inside the origin
+// of the configured endpoint (a slash redirect, /mcp to /mcp/) is followed, up
+// to maxRedirects hops, unless it changes the method or the userinfo. The error
 // names no header value, path or query; it ends up in the log and on the
 // status page through failureCause, which scrubs it as well.
 func refuseForeignRedirect(req *http.Request, via []*http.Request) error {
@@ -73,6 +74,16 @@ func refuseForeignRedirect(req *http.Request, via []*http.Request) error {
 	if first := via[0].URL; !sameOrigin(first, req.URL) {
 		return fmt.Errorf("upstream redirected to a different origin (%s to %s); redirects to another origin are not followed, set the target URL in the server config",
 			originText(first), originText(req.URL))
+	}
+	// The two checks of the MCP SDK's own default (RestrictRedirects) that
+	// our CheckRedirect replaces: a redirect that turns the POST into a
+	// bodyless GET loses the arguments, and one that adds userinfo changes
+	// the credentials of the request.
+	if req.Method != via[0].Method {
+		return fmt.Errorf("redirect not followed: it changes the method from %s to %s", via[0].Method, req.Method)
+	}
+	if req.URL.User != nil && req.URL.User.String() != via[len(via)-1].URL.User.String() {
+		return errors.New("redirect not followed: target adds or changes userinfo")
 	}
 	return nil
 }
