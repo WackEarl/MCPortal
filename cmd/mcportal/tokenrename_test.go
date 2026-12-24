@@ -149,7 +149,7 @@ func TestTokenRenameNeedsYesWhenTheAccessDiffers(t *testing.T) {
 
 	// The same access needs no flag.
 	l = newRenameLab(t, renameConfig)
-	if code, out, errOut := l.cli("token", "rename", "alpha", "beta"); code != 0 || !strings.Contains(out, "renamed alpha to beta") || strings.Contains(errOut, "refused") {
+	if code, out, errOut := l.cli("token", "rename", "alpha", "beta"); code != 0 || out != "" || !strings.Contains(errOut, "renamed alpha to beta") || strings.Contains(errOut, "refused") {
 		t.Errorf("rename with the same access = %d %q %q, want 0", code, out, errOut)
 	}
 }

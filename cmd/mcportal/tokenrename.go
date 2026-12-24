@@ -20,7 +20,7 @@ const renameUsage = "usage: mcportal token rename OLD NEW [--config FILE] [--yes
 // reads the config and never writes it. Exit code 0: renamed; 1: refused,
 // nothing changed; 2: usage error, or the access of the two names differs and
 // --yes is missing (nothing changed).
-func tokenRenameCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func tokenRenameCmd(ctx context.Context, args []string, _, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("token rename", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	path := fs.String("config", "", "config file (default: MCPORTAL_CONFIG or /config/mcp.json)")
@@ -110,7 +110,6 @@ func tokenRenameCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			fmt.Fprintf(stderr, "the config still lists %s in events.%s.bots: replace or remove it\n", oldName, r.Name)
 		}
 	}
-	fmt.Fprintf(stdout, "renamed %s to %s\n", oldName, newName)
 	return 0
 }
 
