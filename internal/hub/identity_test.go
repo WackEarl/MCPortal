@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,13 +36,8 @@ func TestRequestArgumentsNeverChangeTheBotOrItsRights(t *testing.T) {
 	}
 	for tool, args := range base {
 		for _, extra := range extras {
-			with := map[string]any{}
-			for k, v := range args {
-				with[k] = v
-			}
-			for k, v := range extra {
-				with[k] = v
-			}
+			with := maps.Clone(args)
+			maps.Copy(with, extra)
 			res, err := beta.client.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: with})
 			if err != nil {
 				continue // refused as an invalid argument
@@ -58,10 +54,7 @@ func TestRequestArgumentsNeverChangeTheBotOrItsRights(t *testing.T) {
 		t.Errorf("beta sees %v after the requests, want none", got)
 	}
 	for _, extra := range extras {
-		with := map[string]any{}
-		for k, v := range extra {
-			with[k] = v
-		}
+		with := maps.Clone(extra)
 		if res, err := beta.client.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolListServers, Arguments: with}); err == nil && !res.IsError {
 			var out listServersOut
 			beta.ok(ToolListServers, with, &out)
