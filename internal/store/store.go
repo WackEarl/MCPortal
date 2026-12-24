@@ -53,7 +53,7 @@ func Open(ctx context.Context, dir string, clk clock.Clock) (*Store, error) {
 		return nil, fmt.Errorf("protect data directory: %w", err)
 	}
 	path := filepath.Join(dir, FileName)
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -85,6 +85,14 @@ func (s *Store) JournalMode(ctx context.Context) (string, error) {
 	var mode string
 	err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
 	return mode, err
+}
+
+// Synchronous returns the active synchronous level (0 OFF, 1 NORMAL, 2 FULL,
+// 3 EXTRA; for checks and tests).
+func (s *Store) Synchronous(ctx context.Context) (int, error) {
+	var level int
+	err := s.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&level)
+	return level, err
 }
 
 type migration struct {
