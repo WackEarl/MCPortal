@@ -11,6 +11,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -119,7 +120,36 @@ func checkSurrogates(raw []byte) error {
 	return nil
 }
 
-// checkKeys consumes one JSON value from dec and fails on a repeated key.
+// MaxObjectKeys is the most keys one object of the arguments may have (nested
+// objects count on their own). The key check runs before the gate, the call
+// limit and the context check, so its cost must stay bounded; real tool
+// arguments have a handful of keys per object. The check is linear in the
+// number of keys, and an object at the limit takes a few milliseconds.
+const MaxObjectKeys = 10000
+
+// foldKey maps s to a key that is equal for exactly the strings that
+// strings.EqualFold treats as equal: each rune becomes the smallest rune of its
+// unicode.SimpleFold orbit. strings.ToLower would not do: it keeps the final
+// sigma apart from sigma and does not join the Kelvin sign with k or the long
+// s with s.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		m := r
+		for r2 := unicode.SimpleFold(r); r2 != r; r2 = unicode.SimpleFold(r2) {
+			if r2 < m {
+				m = r2
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
+}
+
+// checkKeys consumes one JSON value from dec and fails on a repeated key, on
+// keys that differ only in case and on an object with more than MaxObjectKeys
+// keys.
 func checkKeys(dec *json.Decoder) error {
 	tok, err := dec.Token()
 	if err != nil {
@@ -132,7 +162,7 @@ func checkKeys(dec *json.Decoder) error {
 	switch d {
 	case '{':
 		seen := map[string]struct{}{}
-		var keys []string
+		folded := map[string]struct{}{}
 		for dec.More() {
 			kt, err := dec.Token()
 			if err != nil {
@@ -145,13 +175,15 @@ func checkKeys(dec *json.Decoder) error {
 			// Go's encoding/json matches object keys to struct fields without
 			// regard to case, so keys that differ only in case are ambiguous
 			// too: a Go server reads the last of them, others the exact one.
-			for _, k := range keys {
-				if strings.EqualFold(k, key) {
-					return fmt.Errorf("%w: keys differ only in case", ErrAmbiguousArgs)
-				}
+			fk := foldKey(key)
+			if _, dup := folded[fk]; dup {
+				return fmt.Errorf("%w: keys differ only in case", ErrAmbiguousArgs)
+			}
+			if len(seen) >= MaxObjectKeys {
+				return fmt.Errorf("%w: an object has more than %d keys", ErrAmbiguousArgs, MaxObjectKeys)
 			}
 			seen[key] = struct{}{}
-			keys = append(keys, key)
+			folded[fk] = struct{}{}
 			if err := checkKeys(dec); err != nil {
 				return err
 			}
