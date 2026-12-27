@@ -50,6 +50,9 @@ type Watcher struct {
 	// the config is used for (the instances of servers with bot variables), in the
 	// state they were read in; nil without.
 	extra func() []SecretFile
+	// tried is the state of the extra files, by path, at the last parse that
+	// failed; empty after one that succeeded.
+	tried map[string]SecretFile
 }
 
 // SetExtraFiles makes the watcher reload when one of the files that f returns
@@ -129,11 +132,21 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 	now, pending := probeSecrets(w.secrets, w.files)
 	fresh := pending && !slices.EqualFunc(now, w.last, SecretFile.equal)
 	// A file of an instance that changed: parse again, so that the reload that
-	// follows resolves the instances again (it records the new state, so this
-	// does not repeat).
+	// follows resolves the instances again and records the new state. While the
+	// config cannot be parsed there is no reload and the file stays pending; it
+	// is only tried again in a state that was not tried yet.
+	var extraNow []SecretFile
 	if w.extra != nil {
-		if _, changed := probeSecrets(w.secrets, w.extra()); changed {
-			pending, fresh = true, true
+		want := w.extra()
+		extraNow, _ = probeSecrets(w.secrets, want)
+		for i, f := range extraNow {
+			if f.equal(want[i]) {
+				continue
+			}
+			pending = true
+			if last, ok := w.tried[f.Path]; !ok || !f.equal(last) {
+				fresh = true
+			}
 		}
 	}
 	if fi.Size() == w.size && fi.ModTime().Equal(w.mtime) && !fresh {
@@ -153,9 +166,13 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 		// Keep the old hash so that the next valid write is detected, and
 		// the old files: they are what the active config was made with.
 		w.last = now
+		w.tried = make(map[string]SecretFile, len(extraNow))
+		for _, f := range extraNow {
+			w.tried[f.Path] = f
+		}
 		return nil, false, err
 	}
 	w.sum = sum
-	w.files, w.last = cfg.SecretFiles, cfg.SecretFiles
+	w.files, w.last, w.tried = cfg.SecretFiles, cfg.SecretFiles, nil
 	return cfg, true, nil
 }
