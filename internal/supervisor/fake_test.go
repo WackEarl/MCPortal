@@ -20,6 +20,8 @@ type fakeConn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closed    atomic.Bool
+	closing   atomic.Bool   // Close was called
+	closeGate chan struct{} // when set, Close blocks until it is closed
 	pingErr   atomic.Pointer[error]
 	call      func(ctx context.Context, name string) (*mcp.CallToolResult, error)
 	tools     []*mcp.Tool // nil: fakeTools
@@ -56,6 +58,10 @@ func (c *fakeConn) Ping(context.Context) error {
 func (c *fakeConn) Done() <-chan struct{} { return c.done }
 
 func (c *fakeConn) Close(context.Context) error {
+	c.closing.Store(true)
+	if c.closeGate != nil {
+		<-c.closeGate
+	}
 	c.closeOnce.Do(func() { c.closed.Store(true); close(c.done) })
 	return nil
 }

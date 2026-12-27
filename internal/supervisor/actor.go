@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,8 +23,9 @@ type lease struct {
 	conn   Conn
 	tools  []*mcp.Tool
 	cancel context.CancelFunc // ends the session context (stdio: the child)
-	// containers were started for this session and are stopped with it.
+	// containers are used by this session (wake); see containerUse.
 	containers []string
+	ended      chan struct{} // closed when the session is completely gone
 	inflight   int
 	drain      clock.Timer // set while draining
 }
@@ -34,9 +35,11 @@ type connectResult struct {
 	conn   Conn
 	tools  []*mcp.Tool
 	cancel context.CancelFunc
-	// started lists the containers this connect started, also on failure.
-	started []string
-	err     error
+	// containers are claimed by this connect; started lists those of them
+	// that it started, also on failure.
+	containers, started []string
+	ended               chan struct{} // see lease
+	err                 error
 }
 
 type pingResult struct {
@@ -72,9 +75,9 @@ type actor struct {
 	attempt             int
 	upSince             time.Time
 
-	// stopped is closed when the last container stop finished; a wake
-	// waits for it so that it never adopts a container that is stopping.
-	stopped chan struct{}
+	// sessions has the ended channel of every session that is not completely
+	// gone, from the start of its connect; closing has those being closed.
+	sessions, closing []<-chan struct{}
 
 	bg     sync.WaitGroup // connect, ping and close goroutines
 	exited chan struct{}  // closed when run returns, ends timer callbacks
@@ -297,14 +300,27 @@ func (a *actor) startConnect(ctx context.Context) {
 	a.connectCancel = cancel
 	connector, st, clk := a.opts().Connector, a.sv.opts.Store, a.opts().Clock
 	onTools := a.opts().OnTools
-	woken, stopped := a.woken(), a.stopped
+	r := connectResult{gen: gen, cancel: cancel, ended: make(chan struct{})}
+	before := pending(a.sessions)
+	a.sessions = append(pending(a.sessions), r.ended)
+	woken := a.woken()
+	var stops []<-chan struct{}
+	if woken {
+		r.containers = cfg.Wake.Containers
+		stops = a.sv.containers.claim(r.containers)
+	}
 	a.bg.Go(func() {
-		r := connectResult{gen: gen, cancel: cancel}
 		var conn Conn
 		var err error
-		if woken {
-			conn, r.started, err = a.wakeConnect(sctx, cfg, stopped)
-		} else {
+		switch {
+		case woken:
+			conn, r.started, err = a.wakeConnect(sctx, cfg, stops)
+		case cfg.Kind == config.KindDocker:
+			// One container name per server: two sessions cannot overlap.
+			if budget, err = a.waitSessions(sctx, before, budget); err == nil {
+				conn, err = connector.Connect(sctx, cfg, budget)
+			}
+		default:
 			conn, err = connector.Connect(sctx, cfg, budget)
 		}
 		if err == nil {
@@ -326,12 +342,28 @@ func (a *actor) startConnect(ctx context.Context) {
 	})
 }
 
+// waitSessions waits until the earlier sessions are gone, for at most budget,
+// and returns what is left of it. It runs in a background goroutine and
+// touches no actor state.
+func (a *actor) waitSessions(ctx context.Context, sessions []<-chan struct{}, budget time.Duration) (time.Duration, error) {
+	clk := a.opts().Clock
+	start := clk.Now()
+	wctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	deadline := clk.AfterFunc(budget, func() { cancel(context.DeadlineExceeded) })
+	defer deadline.Stop()
+	if waitAll(wctx, sessions) != nil {
+		return 0, fmt.Errorf("waiting for the end of the previous session: %w", context.Cause(wctx))
+	}
+	return max(budget-clk.Now().Sub(start), time.Millisecond), nil
+}
+
 // wakeConnect starts the containers of cfg in order and connects, retrying
 // until the ready timeout. ctx is the session context. It runs in a
-// background goroutine and touches no actor state; stopped is the stop
-// still in progress (nil if none). It returns the containers it started,
-// also on failure, so that the caller stops them again.
-func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stopped <-chan struct{}) (Conn, []string, error) {
+// background goroutine and touches no actor state; stops are the container
+// stops still in progress. It returns the containers it started, also on
+// failure, so that the caller stops them again.
+func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stops []<-chan struct{}) (Conn, []string, error) {
 	o := a.opts()
 	if o.Containers == nil {
 		return nil, nil, ErrNoDocker
@@ -348,12 +380,8 @@ func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stopped <-c
 		}
 		return nil, started, err
 	}
-	if stopped != nil {
-		select {
-		case <-stopped:
-		case <-ready.Done():
-			return fail(nil, ready.Err())
-		}
+	if err := waitAll(ready, stops); err != nil {
+		return fail(nil, err)
 	}
 	var started []string
 	for _, name := range cfg.Wake.Containers {
@@ -442,7 +470,8 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 		a.scheduleBackoff()
 		return
 	}
-	a.current = &lease{conn: r.conn, tools: r.tools, cancel: r.cancel, containers: r.started}
+	a.sv.containers.markStarted(r.started)
+	a.current = &lease{conn: r.conn, tools: r.tools, cancel: r.cancel, containers: r.containers, ended: r.ended}
 	if g, ok := r.conn.(processGroup); ok {
 		a.s.setProcessGroup(g.ProcessGroup())
 	}
@@ -528,12 +557,17 @@ func (a *actor) closeLease(ctx context.Context, l *lease) {
 }
 
 // closeLeaseWithin closes the session and then stops the containers that
-// were started for it, all within timeout, in a goroutine tracked by wg.
-// It is called from the actor goroutine only.
+// MCPortal started and no other session uses, all within timeout, in a
+// goroutine tracked by wg. It is called from the actor goroutine only.
 func (a *actor) closeLeaseWithin(ctx context.Context, l *lease, timeout time.Duration, wg *sync.WaitGroup) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	stop := a.containerStop(l.containers, timeout)
+	// Earlier sessions that are still closing may use the containers too, and
+	// their stops come first.
+	earlier := pending(a.closing)
+	a.closing = append(pending(a.closing), l.ended)
+	stop := a.sv.containers.release(l.containers, l.ended)
 	wg.Go(func() {
+		defer close(l.ended)
 		defer cancel()
 		if l.conn != nil {
 			_ = l.conn.Close(cctx) // nothing to do about a failed close
@@ -541,47 +575,34 @@ func (a *actor) closeLeaseWithin(ctx context.Context, l *lease, timeout time.Dur
 		if l.cancel != nil {
 			l.cancel()
 		}
-		stop(cctx)
+		if len(stop) > 0 {
+			_ = waitAll(cctx, earlier) // out of time: the stops report it
+			a.stopContainers(cctx, stop, timeout)
+		}
 	})
 }
 
-// discard ends the session of a connect result that is not used.
+// discard ends the session of a connect result that is not used. A failed
+// wake that started nothing also gives up its claim: it may be the last user
+// of containers that an earlier session started.
 func (a *actor) discard(ctx context.Context, r connectResult, timeout time.Duration, wg *sync.WaitGroup) {
-	if r.conn == nil && len(r.started) == 0 {
+	a.sv.containers.markStarted(r.started)
+	if r.conn == nil && len(r.containers) == 0 {
 		r.cancel()
+		close(r.ended)
 		return
 	}
-	a.closeLeaseWithin(ctx, &lease{conn: r.conn, cancel: r.cancel, containers: r.started}, timeout, wg)
+	a.closeLeaseWithin(ctx, &lease{conn: r.conn, cancel: r.cancel, containers: r.containers, ended: r.ended}, timeout, wg)
 }
 
-// containerStop prepares stopping names in reverse order. It is called
-// from the actor goroutine and returns the function that does the work in
-// the background: that function first waits for the previous stop, so
-// stops never overlap and the next wake can wait for the last one.
-func (a *actor) containerStop(names []string, budget time.Duration) func(ctx context.Context) {
-	if len(names) == 0 || a.opts().Containers == nil {
-		return func(context.Context) {}
-	}
-	prev := a.stopped
-	done := make(chan struct{})
-	a.stopped = done
-	containers, log := a.opts().Containers, a.log
-	// Docker kills a container after the stop timeout; keep it within the
-	// budget of the caller.
+// stopContainers stops names in this order. budget is the time of the caller
+// for the whole close: Docker kills a container after the stop timeout, which
+// has to stay within it.
+func (a *actor) stopContainers(ctx context.Context, names []string, budget time.Duration) {
 	timeout := min(a.opts().ContainerStop, budget/2)
-	return func(ctx context.Context) {
-		defer close(done)
-		if prev != nil {
-			select {
-			case <-prev:
-			case <-ctx.Done():
-				return
-			}
-		}
-		for _, name := range slices.Backward(names) {
-			if err := containers.Stop(ctx, name, timeout); err != nil {
-				log.Warn("cannot stop container", "container", name, "error", err.Error())
-			}
+	for _, name := range names {
+		if err := a.opts().Containers.Stop(ctx, name, timeout); err != nil {
+			a.log.Warn("cannot stop container", "container", name, "error", err.Error())
 		}
 	}
 }
