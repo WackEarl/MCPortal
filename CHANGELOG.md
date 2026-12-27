@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Container wake: a session that ends no longer stops the containers under a newer session that took them over. A container that MCPortal started is stopped once, when no session uses it any more. SPEC 12.1.
 - `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
 - Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
+- Servers with bot variables: a secret file of a bot that was missing at a call and then appeared made the config reload every 2 seconds until the bot called again; now it reloads once. While `mcp.json` is broken, a changed file of a bot is reported once instead of every 2 seconds. A bot that loses the right to a server gives its instance and its place in `MCPORTAL_MAX_BOT_INSTANCES` back at the reload instead of at the next restart. A data race between the server list and a reload is fixed. SPEC 3.4, 12.3b.
 
 ## [1.2.0] - 2026-12-27
 
