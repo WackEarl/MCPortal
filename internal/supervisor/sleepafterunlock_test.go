@@ -62,11 +62,12 @@ func (e *varsEnv) sleepAfterUnlock(server string, ended, holders []string) {
 }
 
 // Only the instance of the bot whose window ended sleeps; the windows of bots
-// at other instances do not count.
+// at other instances do not count, and an instance of a bot that lost nothing
+// stays up, window or not.
 func TestSleepAfterUnlockTemplate(t *testing.T) {
 	e := newVarsEnv(t, varsCfg)
 	e.withTokens()
-	for _, bot := range []string{"gary", "hiwy"} {
+	for _, bot := range []string{"gary", "hiwy", "cody"} {
 		if err := e.call(bot, "vikunja"); err != nil {
 			t.Fatal(err)
 		}
@@ -74,6 +75,7 @@ func TestSleepAfterUnlockTemplate(t *testing.T) {
 	e.sleepAfterUnlock("vikunja", []string{"gary"}, []string{"hiwy"})
 	e.wantStatus("gary", "vikunja", StatusSleeping)
 	e.wantStatus("hiwy", "vikunja", StatusUp)
+	e.wantStatus("cody", "vikunja", StatusUp) // no window, nothing ended
 }
 
 func TestSleepAfterUnlockSharedInstance(t *testing.T) {
