@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - HTTP upstreams: a server that restarted and answers the old session with 404 and a JSON-RPC error in the body (as the Python MCP SDK does) no longer stays `up` with every call failing. MCPortal reconnects, at the latest the second call works.
+- Docker sandbox: a call right after `sleep_server`, an idle sleep or a reload no longer fails with `server_down` or cuts off a call that is still running. The new start waits until the previous session has ended and its container is removed (part of the 120 s start budget), and a session addresses its container by ID instead of by name. SPEC 12.2.
+- Container wake: a session that ends no longer stops the containers under a newer session that took them over. A container that MCPortal started is stopped once, when no session uses it any more. SPEC 12.1.
 - `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
 - Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
 
