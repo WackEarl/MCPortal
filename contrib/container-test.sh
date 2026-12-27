@@ -55,6 +55,7 @@ grep -q '^ok    data directory: /data is private' "$work/doctor"
 step "a directory for the servers' group, with the recommended capabilities only"
 # MCPortal has no CAP_CHOWN: a helper with MCPortal's UID and the servers' GID
 # creates the directory, so that it belongs to MCPortal and to that group.
+# shellcheck disable=SC2016 # expanded by the shell in the container
 in_image --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   --security-opt no-new-privileges:true "$image" sh -euc '
   grep ^CapEff: /proc/self/status
@@ -63,7 +64,7 @@ in_image --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   [ "$(stat -c "%u:%g %a %F" /packages/probe)" = "0:10001 775 directory" ]
   setpriv --reuid 10001 --regid 10001 --clear-groups touch /packages/probe/file
   chmod 0755 /packages/probe
-  ! setpriv --reuid 10001 --regid 10001 --clear-groups touch /packages/probe/late
+  if setpriv --reuid 10001 --regid 10001 --clear-groups touch /packages/probe/late; then exit 1; fi
   echo "group directory ok"'
 
 step "serve with the recommended hardening and the health check"
