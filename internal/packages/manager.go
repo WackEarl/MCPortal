@@ -30,14 +30,19 @@ const DefaultPython = "3.12"
 // DefaultTimeout bounds one install.
 const DefaultTimeout = 10 * time.Minute
 
-// markerName is written last into an install directory; a directory without
-// it is an interrupted install and is removed and redone.
-const markerName = ".mcportal-installed"
+// markerName is written last into the metadata directory of a package; an
+// install directory without it is an interrupted install and is removed and
+// redone.
+const markerName = "installed.json"
+
+// oldMarkerName is the marker of MCPortal up to 1.2.0, in the install
+// directory itself. It is only read.
+const oldMarkerName = ".mcportal-installed"
 
 // Options configure a Manager.
 type Options struct {
-	// Dir is the packages directory. It must be writable for MCPortal; it
-	// should not be writable for the children.
+	// Dir is the packages directory. It must be writable for MCPortal. When it
+	// is writable for the children, nothing is installed.
 	Dir string
 	// LockPath is the lock file. Default: lock.json in Dir.
 	LockPath string
@@ -67,6 +72,7 @@ type Manager struct {
 	defPython string
 	run       Runner
 	timeout   time.Duration
+	maxLock   int // limit of the lock file in bytes
 
 	base   context.Context // lifetime of all installs; ended by Close
 	cancel context.CancelFunc
@@ -92,7 +98,7 @@ func New(ctx context.Context, opts Options) *Manager {
 	m := &Manager{
 		dir: opts.Dir, lockPath: opts.LockPath, log: opts.Logger, lookup: opts.Lookup,
 		uid: opts.ChildUID, gid: opts.ChildGID, defPython: opts.Python, run: opts.Runner, timeout: opts.Timeout,
-		flights: map[string]*flight{},
+		flights: map[string]*flight{}, maxLock: maxLockFile,
 	}
 	if m.lockPath == "" {
 		m.lockPath = filepath.Join(m.dir, "lock.json")
@@ -141,6 +147,14 @@ func (m *Manager) installDir(ref Ref) string {
 	}
 }
 
+// metaDir is where MCPortal keeps its own files of a package.
+func (m *Manager) metaDir(ref Ref) string { return m.metaOf(m.installDir(ref)) }
+
+// metaOf returns the metadata directory that belongs to an install directory.
+func (m *Manager) metaOf(dir string) string {
+	return filepath.Join(m.dir, metaName, filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
+}
+
 // Dir returns the install directory of a package, installed or not.
 func (m *Manager) Dir(ref Ref) string { return m.installDir(ref) }
 
@@ -164,7 +178,7 @@ func (m *Manager) Ensure(ctx context.Context, ref Ref) (Entry, error) {
 
 // Installed reports whether the package is installed and matches the lock.
 func (m *Manager) Installed(ref Ref) bool {
-	mark, err := readMarker(m.installDir(ref))
+	mark, _, err := m.readMarker(ref)
 	if err != nil {
 		return false
 	}
@@ -208,16 +222,26 @@ type marker struct {
 	InstalledAt time.Time `json:"installedAt"`
 }
 
-func readMarker(dir string) (marker, error) {
-	var mk marker
-	b, err := os.ReadFile(filepath.Join(dir, markerName))
+// readMarker returns the marker of a finished install. It is an error when the
+// install directory is missing or still open. old reports a marker of
+// MCPortal up to 1.2.0.
+func (m *Manager) readMarker(ref Ref) (mk marker, old bool, err error) {
+	dir := m.installDir(ref)
+	if !workDirClosed(dir) {
+		return marker{}, false, fmt.Errorf("%s is not a finished install", dir)
+	}
+	b, err := readFile(m.metaDir(ref), markerName, self())
+	if errors.Is(err, fs.ErrNotExist) {
+		old = true
+		b, err = readFile(dir, oldMarkerName, self())
+	}
 	if err != nil {
-		return mk, err
+		return marker{}, old, err
 	}
 	if err := json.Unmarshal(b, &mk); err != nil {
-		return marker{}, err
+		return marker{}, old, err
 	}
-	return mk, nil
+	return mk, old, nil
 }
 
 // runInstall installs one package under the install lock and records it.
@@ -226,6 +250,9 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 	defer cancel()
 	if err := os.MkdirAll(m.dir, 0o755); err != nil { //nolint:gosec // G301: the children must be able to read the packages
 		return fmt.Errorf("%w: %w", ErrInstall, err)
+	}
+	if err := m.checkDirs(); err != nil {
+		return fmt.Errorf("%w: nothing is installed into this directory: %w", ErrInstall, err)
 	}
 	unlock, err := flock(ctx, filepath.Join(m.dir, ".install.lock"))
 	if err != nil {
@@ -240,14 +267,14 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 		return err
 	}
 	locked, hasLock := lf.Packages[key]
-	if mk, err := readMarker(dir); err == nil {
+	if mk, old, err := m.readMarker(ref); err == nil {
 		// Another process finished it while we waited, or the lock entry
 		// was lost: take over what is on disk.
 		switch {
 		case hasLock && mk.SHA256 == locked.SHA256:
 			return nil
 		case !hasLock:
-			if resolved, err := m.readResolved(ref, dir); err == nil && digest(resolved) == mk.SHA256 {
+			if resolved, err := m.readResolved(ref, old); err == nil && digest(resolved) == mk.SHA256 {
 				m.log.Info("package was installed without a lock entry; recording it", "package", ref.String())
 				return m.putLock(key, lockEntry{Resolved: resolved, SHA256: mk.SHA256})
 			}
@@ -256,62 +283,79 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 
 	start := time.Now()
 	m.log.Info("installing package", "package", ref.String(), "from_lock", hasLock)
-	if err := m.removeTree(ctx, dir); err != nil {
+	if err := m.remove(ctx, dir); err != nil {
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil { //nolint:gosec // G301: readable for the children
-		return fmt.Errorf("%w: %w", ErrInstall, err)
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil { //nolint:gosec // G301: readable for the children
-		return fmt.Errorf("%w: %w", ErrInstall, err)
-	}
-	if err := openForInstall(dir); err != nil {
-		return fmt.Errorf("%w: %w", ErrInstall, err)
-	}
-	var resolved string
-	switch ref.Ecosystem {
-	case PyPI:
-		resolved, err = m.installPyPI(ctx, ref, dir, locked.Resolved, hasLock)
-	default:
-		resolved, err = m.installNPM(ctx, ref, dir, locked.Resolved, hasLock)
-	}
-	if err != nil {
-		_ = m.removeTree(ctx, dir) // an interrupted install must not look like an install
-		return err
-	}
-	sum := digest(resolved)
-	if hasLock && sum != locked.SHA256 {
-		_ = m.removeTree(ctx, dir)
-		return fmt.Errorf("%w: %s resolved differently from its lock entry", ErrInstall, ref.Spec)
-	}
-	if !hasLock {
-		if err := m.putLock(key, lockEntry{Resolved: resolved, SHA256: sum}); err != nil {
-			_ = m.removeTree(ctx, dir)
-			return err
+	if err := m.installInto(ctx, ref, key, dir, locked, hasLock); err != nil {
+		_ = m.remove(ctx, dir) // an interrupted install must not look like an install
+		if !errors.Is(err, ErrInstall) && !errors.Is(err, ErrLock) {
+			err = fmt.Errorf("%w: %w", ErrInstall, err)
 		}
-	}
-	mk, err := json.Marshal(marker{SHA256: sum, InstalledAt: time.Now().UTC()})
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInstall, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, markerName), mk, 0o644); err != nil { //nolint:gosec // G306: readable for the children
-		_ = m.removeTree(ctx, dir)
-		return fmt.Errorf("%w: %w", ErrInstall, err)
-	}
-	if err := closeInstall(dir); err != nil {
-		return fmt.Errorf("%w: %w", ErrInstall, err)
+		return err
 	}
 	m.log.Info("package installed", "package", ref.String(), "seconds", int(time.Since(start).Seconds()))
 	return nil
 }
 
-// readResolved reads back the lock text an install left in dir.
-func (m *Manager) readResolved(ref Ref, dir string) (string, error) {
-	name := "package-lock.json"
-	if ref.Ecosystem == PyPI {
-		name = "requirements.txt"
+// installInto creates the directories of a package, runs the installer and
+// records the result; the marker comes last.
+func (m *Manager) installInto(ctx context.Context, ref Ref, key, dir string, locked lockEntry, hasLock bool) error {
+	meta := m.metaDir(ref)
+	for _, d := range []string{filepath.Dir(dir), filepath.Dir(filepath.Dir(meta)), filepath.Dir(meta), meta} {
+		if err := ensureDir(d); err != nil {
+			return err
+		}
 	}
-	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err := m.makeWorkDir(ctx, dir); err != nil {
+		return err
+	}
+	install := m.installNPM
+	if ref.Ecosystem == PyPI {
+		install = m.installPyPI
+	}
+	resolved, err := install(ctx, ref, dir, meta, locked.Resolved, hasLock)
+	if err != nil {
+		return err
+	}
+	sum := digest(resolved)
+	if hasLock && sum != locked.SHA256 {
+		return fmt.Errorf("%w: %s resolved differently from its lock entry", ErrInstall, ref.Spec)
+	}
+	if err := closeWorkDir(dir); err != nil {
+		return err
+	}
+	if !hasLock {
+		if err := m.putLock(key, lockEntry{Resolved: resolved, SHA256: sum}); err != nil {
+			return err
+		}
+	}
+	mk, err := json.Marshal(marker{SHA256: sum, InstalledAt: time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(meta, markerName), mk, 0o644)
+}
+
+// resolvedName is the file with the resolved tree of a package.
+func resolvedName(ref Ref) string {
+	if ref.Ecosystem == PyPI {
+		return "requirements.txt"
+	}
+	return "package-lock.json"
+}
+
+// readResolved reads back the lock text of a finished install: MCPortal's own
+// copy, or for an install of MCPortal up to 1.2.0 the file in the install
+// directory. The caller compares it with the marker.
+func (m *Manager) readResolved(ref Ref, old bool) (string, error) {
+	dir, owners := m.metaDir(ref), []uint32{self()}
+	if old {
+		dir = m.installDir(ref)
+		if m.uid != nil {
+			owners = append(owners, *m.uid)
+		}
+	}
+	b, err := readFile(dir, resolvedName(ref), owners...)
 	return string(b), err
 }
 
@@ -341,10 +385,24 @@ func (m *Manager) installerEnv() []string {
 	)
 }
 
-// Prune removes install directories that no ref uses and returns them. With
+// checkDirs is CheckDirs for this manager. Without a user of their own for the
+// servers there is nothing to check.
+func (m *Manager) checkDirs() error {
+	if m.uid == nil || m.gid == nil {
+		return nil
+	}
+	return CheckDirs(m.dir, self(), *m.uid, *m.gid)
+}
+
+// Prune removes install directories that no ref uses, with MCPortal's own
+// files of these packages, and returns them. With
 // dryRun it only lists them. Lock entries stay, so that a removed version can
-// be installed again from the same hashes.
+// be installed again from the same hashes. It makes the same check of the
+// packages directory as an install before it removes anything.
 func (m *Manager) Prune(ctx context.Context, keep []Ref, dryRun bool) ([]string, error) {
+	if err := m.checkDirs(); err != nil && !dryRun {
+		return nil, fmt.Errorf("nothing is removed from this directory: %w", err)
+	}
 	keepDirs := map[string]bool{}
 	for _, r := range keep {
 		keepDirs[m.installDir(r)] = true
@@ -367,7 +425,7 @@ func (m *Manager) Prune(ctx context.Context, keep []Ref, dryRun bool) ([]string,
 			if dryRun {
 				continue
 			}
-			if err := m.removeTree(ctx, path); err != nil {
+			if err := m.remove(ctx, path); err != nil {
 				return removed, err
 			}
 		}

@@ -249,7 +249,10 @@ func TestPackagesDirectory(t *testing.T) {
 		if err := os.Chmod(env.Settings.PackagesDir, 0o777); err != nil {
 			t.Fatal(err)
 		}
-		wantLevel(t, Run(t.Context(), env), "packages directory", Warn, "writable for the servers")
+		rs := Run(t.Context(), env)
+		wantLevel(t, rs, "packages directory", Warn, "writable for the servers")
+		wantLevel(t, rs, "packages directory", Warn, "chmod 0755")
+		wantLevel(t, rs, "packages directory", Warn, "nothing is installed or pruned, installed packages still start")
 	})
 	t.Run("owned by the servers", func(t *testing.T) {
 		env := baseEnv(t)

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Upgrading:** if `/packages` does not belong to MCPortal or is writable for the servers (a bind mount with mode 0777, for example), new packages are no longer installed into it, and `mcportal packages prune` is refused. `mcportal doctor` shows it with the command that corrects it (`chown 0:0 /packages && chmod 0755 /packages`). Installed packages still start.
+>
+> **Going back to 1.2.0:** 1.2.0 installs the fixed packages again from the lock file; its first try can fail, the next one works.
+
+### Changed
+
+- Fixed packages: MCPortal's own files (the marker of a finished install, the inputs of the installers and the resolved tree) are now separate from the install directory, in `/packages/.mcportal`. The install directory belongs to MCPortal and the servers' group, and is writable for that group only while the install runs; before, it was writable for everyone during that time. MCPortal accepts from an install directory only regular files up to 16 MiB. Existing installs and `lock.json` stay valid. SPEC 12.7.
+- Fixed packages: nothing is installed and `packages prune` removes nothing when `/packages` (or `npm`, `pypi`, `.mcportal` in it) does not belong to MCPortal or is writable for the servers. The error and `mcportal doctor` name the path, its owner and mode and the command that corrects it. Installed packages still start, and other servers are not affected.
+
+### Fixed
+
+- `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
+- Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
+
 ## [1.2.0] - 2026-12-27
 
 Feature release after 1.1.0. It is the code of `v1.2.0-rc2`, unchanged. New: roles for servers and tools (`roles`, `defaultRole`, `mcportal access`), bot variables (`${bot.name}`, `${bot.role}`, `${bot.label.<k>}` in the `url` and header values of an http server, with one lazy instance per bot), `mcportal token rename`, the audit entry `access_changed`, and a time window that replaces an open single-call request for the same tool. Misspelling and duplicate-key gaps in the configuration are closed, and three review findings are fixed: the quadratic check of argument keys, SQLite commits that were not synced to disk, and redirects of an HTTP upstream to another origin that carried the configured headers along.
