@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
 - Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
 - Servers with bot variables: a secret file of a bot that was missing at a call and then appeared made the config reload every 2 seconds until the bot called again; now it reloads once. While `mcp.json` is broken, a changed file of a bot is reported once instead of every 2 seconds. A bot that loses the right to a server gives its instance and its place in `MCPORTAL_MAX_BOT_INSTANCES` back at the reload instead of at the next restart. A data race between the server list and a reload is fixed. SPEC 3.4, 12.3b.
+- Unlock requests: parallel calls, or a call and the periodic retry, could create two approk runs for one request; the approval of the second one unlocked nothing. A request is now submitted once, a request that has ended is no longer submitted, and a run that cannot be stored is cancelled at approk. SPEC 8.2.
+- Calls to a sleeping server are checked again when they are sent. A time window that was revoked, ended or shortened while the server started, and a lock, `denyTools` or a lost right from a reload in that time, now stop the call; before, only single-call approvals were checked again. SPEC 5.3, 7.2.
 
 ## [1.2.0] - 2026-12-27
 

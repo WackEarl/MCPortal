@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/store"
 )
@@ -236,6 +238,8 @@ type Service struct {
 	// early holds runs that a callback named before submit had recorded
 	// them.
 	early earlyRuns
+	// submits joins the submissions of one request, by request ID.
+	submits singleflight.Group
 }
 
 // New returns a Service.
@@ -350,7 +354,7 @@ func (s *Service) admit(ctx context.Context, c Call, consume bool) (Admission, e
 	if err := s.denial(ctx, c); err != nil {
 		return 0, err
 	}
-	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
+	r, _, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
 		ID: newID(), Code: newCode(), Bot: c.Bot, Server: c.Server, Tool: c.Tool, ArgHash: hash, Minutes: 0,
 		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL),
 		Arguments: canon, ArgsSize: len(canon),
@@ -359,7 +363,7 @@ func (s *Service) admit(ctx context.Context, c Call, consume bool) (Admission, e
 		return 0, err
 	}
 	le := &LockedError{Request: r, Other: r.Minutes != 0 || r.Tool != c.Tool || r.ArgHash != hash}
-	le.Request, le.ApprovalError = s.submit(ctx, r, created)
+	le.Request, le.ApprovalError = s.submit(ctx, r, false)
 	return 0, le
 }
 
@@ -424,12 +428,28 @@ func (s *Service) markDenialTold(k deniedKey, at, now time.Time) bool {
 	return true
 }
 
-// submit asks the approval service about a new request, or again about an
-// open one whose submission failed before. The call gets its own timeout
-// and is not cancelled with the bot's request: a half-submitted request
-// would leave an approval behind that MCPortal does not know about.
-func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created bool) (store.UnlockRequest, string) {
-	if s.opts.Approver == nil || (!created && r.RunID != "") {
+// recordTimeout bounds each step that records a run (or reads the record), and
+// the cancelling of a run that could not be recorded. It is not part of
+// ApproverTimeout: an approval service that answers at the last moment must
+// leave time to record its run.
+const recordTimeout = 5 * time.Second
+
+// submission is what every caller of a joined submit gets.
+type submission struct {
+	request store.UnlockRequest
+	problem string
+}
+
+// submit asks the approval service about a request that has no run yet: a new
+// one, or an open one whose submission failed before (again: the sweeper
+// repeats it). Submissions of the same request at the same time are one: the
+// others wait for it and share its result, a failure too, so that a request has
+// one run and a slow approval service is not asked by one waiting call after
+// the other. The submission is not cancelled with the bot's request: a
+// half-submitted request would leave an approval behind that MCPortal does not
+// know about.
+func (s *Service) submit(ctx context.Context, r store.UnlockRequest, again bool) (store.UnlockRequest, string) {
+	if s.opts.Approver == nil || r.RunID != "" {
 		return r, ""
 	}
 	if r.Minutes == 0 && !ShownToApprover(r) {
@@ -437,7 +457,29 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 		// blind, and the grant covers exactly these arguments.
 		return r, "the arguments of this call are too large to show to an approver, so the approval service is not asked; the operator can decide on the password page or with the mcportal command"
 	}
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opts.ApproverTimeout)
+	v, _, _ := s.submits.Do(r.ID, func() (any, error) {
+		return s.submitOnce(context.WithoutCancel(ctx), r, again), nil
+	})
+	out, _ := v.(submission)
+	return out.request, out.problem
+}
+
+// submitOnce is one submission; submit makes sure that a request has only one
+// at a time. r can be older than the request is by now, so the request is read
+// again first: one that has a run or has ended is not submitted.
+func (s *Service) submitOnce(ctx context.Context, r store.UnlockRequest, again bool) submission {
+	cur, err := s.currentRequest(ctx, r.ID)
+	switch {
+	case err != nil:
+		s.log.Error("reading the unlock request before asking for its approval failed", "request", r.ID, "error", err.Error())
+		return submission{r, "the approval service could not be asked; the operator can still approve the request directly"}
+	case cur.RunID != "":
+		r.RunID, r.ApprovalURL = cur.RunID, cur.ApprovalURL
+		return submission{r, ""}
+	case cur.State != store.StatePending || !cur.ExpiresAt.After(s.opts.Clock.Now()):
+		return submission{r, "this unlock request was decided or has expired in the meantime, so nobody is asked about it; repeat the call"}
+	}
+	actx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
 		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
@@ -446,21 +488,86 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, created boo
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
-		return r, "the approval service could not be asked; the operator can still approve the request directly"
+		return submission{r, "the approval service could not be asked; the operator can still approve the request directly"}
 	}
-	if err := s.opts.Store.SetRun(actx, r.ID, run.ID, run.ApprovalURL); err != nil {
-		s.log.Error("recording the approval run failed", "request", r.ID, "error", err.Error())
-		return r, "the approval request could not be recorded; the operator can still approve the request directly"
+	recorded, ok := s.recordRun(ctx, r.ID, run)
+	if !ok {
+		return submission{r, "the approval request could not be recorded; the operator can still approve the request directly"}
 	}
-	// A concurrent submission may have recorded another run first; that one
-	// counts.
-	if cur, err := s.opts.Store.GetRequest(actx, r.ID); err == nil {
-		r.RunID, r.ApprovalURL = cur.RunID, cur.ApprovalURL
-	} else {
-		r.RunID, r.ApprovalURL = run.ID, run.ApprovalURL
+	r.RunID, r.ApprovalURL = recorded.ID, recorded.ApprovalURL
+	if again {
+		s.log.Info("unlock request submitted again", "request", r.ID)
 	}
 	s.reconcileEarly(actx, r.RunID)
-	return r, ""
+	return submission{r, ""}
+}
+
+// currentRequest reads a request with a deadline of its own.
+func (s *Service) currentRequest(ctx context.Context, id string) (store.UnlockRequest, error) {
+	rctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	return s.opts.Store.GetRequest(rctx, id)
+}
+
+// recordRun records the run that the approval service created for a request
+// and returns the run that counts for it. A run that MCPortal does not know
+// about would stay open there, and its approval would unlock nothing, so a run
+// that is not recorded is cancelled. ok is false when no run could be recorded.
+//
+// A request that ended while the approval service was asked still gets its run
+// recorded: cancelEnded finds it by that and cancels it, with retries.
+func (s *Service) recordRun(ctx context.Context, requestID string, run RunRef) (_ RunRef, ok bool) {
+	sctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	if err := s.opts.Store.SetRun(sctx, requestID, run.ID, run.ApprovalURL); err != nil {
+		s.log.Error("recording the approval run failed", "request", requestID, "error", err.Error())
+		rctx, cancel := context.WithTimeout(ctx, recordTimeout)
+		defer cancel()
+		owner, err := s.opts.Store.RequestByRun(rctx, run.ID)
+		switch {
+		case err == nil && owner.ID == requestID:
+			return run, true // recorded all the same
+		case err == nil:
+			// Cancelling it would take the approval away from that request.
+			s.log.Error("the approval service named a run that belongs to another unlock request", "request", requestID, "run", run.ID, "owner", owner.ID)
+			return RunRef{}, false
+		}
+		s.cancelOrphan(ctx, requestID, run)
+		return RunRef{}, false
+	}
+	// Another process may have recorded a run first; that one counts.
+	cur, err := s.currentRequest(ctx, requestID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.cancelOrphan(ctx, requestID, run)
+	case err == nil && cur.RunID != run.ID:
+		s.cancelOrphan(ctx, requestID, run)
+		return RunRef{ID: cur.RunID, ApprovalURL: cur.ApprovalURL}, true
+	}
+	return run, true
+}
+
+// cancelOrphan cancels a run that no request has recorded. It is tried once:
+// without a record there is nothing to retry from, and the run ends with the
+// approval service's own expiry.
+func (s *Service) cancelOrphan(ctx context.Context, requestID string, run RunRef) {
+	c, ok := s.opts.Approver.(Canceler)
+	if !ok {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	err := c.Cancel(cctx, run)
+	switch {
+	case err == nil:
+		s.log.Info("approval run without a record cancelled", "request", requestID, "run", run.ID)
+	case errors.Is(err, ErrCancelForbidden):
+		s.warnCancelForbidden()
+	case errors.Is(err, ErrCancelUnauthorized):
+		s.warnCancelUnauthorized(requestID, err)
+	default:
+		s.log.Warn("cancelling an approval run without a record failed; it stays open until it expires", "request", requestID, "run", run.ID, "error", err.Error())
+	}
 }
 
 // reconcileEarly applies the callback that named the run before it was
@@ -551,7 +658,7 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	st.Request, st.ApprovalError = s.submit(ctx, r, created)
+	st.Request, st.ApprovalError = s.submit(ctx, r, false)
 	st.Other = !created && (r.Tool != a.Tool || r.Minutes == 0)
 	return st, nil
 }
@@ -879,9 +986,7 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 		if r.RunID == "" {
 			// The submission failed before (approval service down); try
 			// again so the approval does not wait for the bot's next call.
-			if _, problem := s.submit(ctx, r, true); problem == "" {
-				s.log.Info("unlock request submitted again", "request", r.ID)
-			}
+			s.submit(ctx, r, true)
 			continue
 		}
 		pctx, cancel := context.WithTimeout(WithTrigger(ctx, TriggerPolling), s.opts.ApproverTimeout)
@@ -921,15 +1026,11 @@ func (s *Service) cancelEnded(ctx context.Context) {
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrCancelForbidden):
-			if !s.cancelWarned.Swap(true) {
-				s.log.Warn("the approval client has no right to cancel runs; ended requests stay open there until they expire (approk client add ... --cancel)")
-			}
+			s.warnCancelForbidden()
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, ErrCancelUnauthorized) && s.opts.Clock.Now().Sub(r.DecidedAt) <= s.opts.CancelRetry:
-			if !s.authWarned.Swap(true) {
-				s.log.Warn("the approval service rejected MCPortal's credentials (401) when cancelling a run; check the approk token; will retry", "request", r.ID, "error", err.Error())
-			}
+			s.warnCancelUnauthorized(r.ID, err)
 			continue
 		case s.opts.Clock.Now().Sub(r.DecidedAt) > s.opts.CancelRetry:
 			s.log.Warn("giving up cancelling the approval run", "request", r.ID, "error", err.Error())
@@ -940,6 +1041,21 @@ func (s *Service) cancelEnded(ctx context.Context) {
 		if err := s.opts.Store.MarkCancelDone(ctx, r.ID); err != nil {
 			s.log.Error("recording the cancelled run failed", "request", r.ID, "error", err.Error())
 		}
+	}
+}
+
+// warnCancelForbidden says once that the approval client may not cancel runs.
+func (s *Service) warnCancelForbidden() {
+	if !s.cancelWarned.Swap(true) {
+		s.log.Warn("the approval client has no right to cancel runs; ended requests stay open there until they expire (approk client add ... --cancel)")
+	}
+}
+
+// warnCancelUnauthorized says once that the approval service rejected
+// MCPortal's credentials.
+func (s *Service) warnCancelUnauthorized(requestID string, err error) {
+	if !s.authWarned.Swap(true) {
+		s.log.Warn("the approval service rejected MCPortal's credentials (401) when cancelling a run; check the approk token; runs of ended requests are retried", "request", requestID, "error", err.Error())
 	}
 }
 

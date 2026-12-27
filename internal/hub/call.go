@@ -31,9 +31,10 @@ type callCtx struct {
 	reportWarned     func()     // reports a warned secret when the call is about to be sent; nil if none
 	release          func()     // gives the counted call back; set by the limit stage, never nil
 	neverRepeat      bool       // an operator approved exactly this call
+	window           bool       // the gate passed the call on a time window and wrote it to the audit log
 	useGrant         bool       // the call was passed on a single-call grant that is not used up yet
 	granted          bool       // the single-call grant was used up: the call is being sent
-	refused          *toolError // set when the grant was gone by the time the call was to be sent
+	refused          *toolError // set when the call was no longer allowed by the time it was to be sent
 	called           bool       // the call was handed to the server (it may have been woken)
 }
 
@@ -69,7 +70,8 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 // itself, the bot's server list and the server, the filter (unknown?), the tool
 // list, the canonical arguments, the schema check, the secret scan of the
 // arguments, the call limit, the unlock gate (the tool's lock and the unlock
-// rules for its arguments), then wake and call, then the scan of the result.
+// rules for its arguments), then the wake, the check that all this still holds
+// (recheck) and the call, then the scan of the result.
 // Authentication happens before the request reaches the hub.
 //
 // This list is the one place that fixes the order, and TestCallToolStageOrder
@@ -239,21 +241,82 @@ func (h *Hub) stageGate(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if !locked {
 		return nil
 	}
-	via, te := h.gate(ctx, c.a, false)
+	via, te := h.passLock(ctx, c, rule)
 	if te != nil {
 		c.release()
-		if rule != 0 {
-			h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", shorten(c.a.Tool, maxTypedLen), "rule", rule)
-			if te.code == CodeLocked {
-				te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
-			}
-		}
 		return errorResult(te)
 	}
 	// The operator approved this one call: it is never sent twice. The grant
 	// is only checked here; stageCall uses it up when the call is sent.
 	c.neverRepeat = via == unlock.ViaSingleCall
 	c.useGrant = c.neverRepeat
+	c.window = via == unlock.ViaWindow
+	return nil
+}
+
+// passLock asks the gate about a call that is locked, by the unlock rule with
+// the number rule if that is not 0. A single-call grant is not used up.
+func (h *Hub) passLock(ctx context.Context, c *callCtx, rule int) (unlock.Admission, *toolError) {
+	via, te := h.gate(ctx, c.a, false)
+	if te != nil && rule != 0 {
+		h.log.Info("call locked by an unlock rule", "server", c.a.Server, "tool", shorten(c.a.Tool, maxTypedLen), "rule", rule)
+		if te.code == CodeLocked {
+			te.msg += "; it is locked because of its arguments (see lockedWhen in list_tools), other arguments need no unlock"
+		}
+	}
+	return via, te
+}
+
+// recheck decides right before a call is sent whether it is still allowed. The
+// start of a sleeping server can take minutes; in that time a time window can
+// end or be taken back, and a reload can lock or hide the tool or take the
+// server away from the bot. So the server, its filter and its lock are looked
+// up again, in the order of the stages, and the call is sent only on a clear
+// yes. What a call costs is paid here too: a single-call grant is used up.
+func (h *Hub) recheck(ctx context.Context, c *callCtx) *toolError {
+	info, found, listed, err := h.resolveServer(ctx, c.a.Server)
+	if err != nil {
+		c.found, c.denied = found, found && !listed
+		return h.failError(ctx, ToolCallTool, c.a.Server, err)
+	}
+	if f := h.toolFilter(ctx, info.Config, c.a.Server); !f.Allowed(c.a.Tool) {
+		c.filter = f
+		return unknownTool(c.a.Server, c.a.Tool, f, info.Tools)
+	}
+	if c.useGrant {
+		// Also if the tool is open by now: the operator approved one call.
+		if _, te := h.gate(ctx, c.a, true); te != nil {
+			return te
+		}
+		c.granted = true
+		return nil
+	}
+	locked, rule := info.LockedFor(c.a.Tool, c.a.Arguments)
+	if !locked {
+		return nil
+	}
+	if c.window {
+		// The gate has written the use of the window to the audit log; this
+		// only looks whether it still holds.
+		bot, _ := auth.Bot(ctx)
+		_, ok, err := h.opts.Unlocker.UnlockedUntil(ctx, bot, c.a.Server, c.a.Tool)
+		if err != nil {
+			return h.unlockError(ctx, ToolCallTool, c.a.Server, err)
+		}
+		if ok {
+			return nil
+		}
+	}
+	via, te := h.passLock(ctx, c, rule)
+	if te != nil {
+		return te
+	}
+	if via != unlock.ViaWindow {
+		// A single-call grant that the gate did not see. This call is not
+		// marked as never to be repeated (WithoutRetry), so it must not use the
+		// grant; the next one passes the gate on it.
+		return errorf(CodeLocked, "tool %q of server %q was locked while the server started, so the call was not sent; the operator's approval for this call was not used up, so repeat the same call (same arguments)", c.a.Tool, c.a.Server)
+	}
 	return nil
 }
 
@@ -263,29 +326,23 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if c.neverRepeat {
 		ctx = supervisor.WithoutRetry(ctx)
 	}
-	if c.useGrant || c.reportWarned != nil {
-		// What the call costs is paid only when it is about to be sent, after
-		// the server has started. If the server does not start or the bot
-		// gives up, nothing was sent: the approval stays and no secret is
-		// reported. The check at the gate and the use here are separate steps,
-		// so a parallel call may have used the approval in between, or it ran
-		// out or was revoked; this call is then locked again and asks anew,
-		// and so is any answer that is not a clear yes (a failing database, a
-		// bot that gave up): a call is sent only on an approval that was used up.
-		ctx = supervisor.WithBeforeSend(ctx, func(ctx context.Context) error {
-			if c.useGrant {
-				if _, te := h.gate(ctx, c.a, true); te != nil {
-					c.refused = te
-					return te
-				}
-				c.granted = true
-			}
-			if c.reportWarned != nil {
-				c.reportWarned()
-			}
-			return nil
-		})
-	}
+	// Whether the call may go out, and what it costs, is settled only when it is
+	// about to be sent, after the server has started. If the server does not
+	// start or the bot gives up, nothing was sent: the approval stays and no
+	// secret is reported. The gate and this step are separate, so a parallel call
+	// may have used a single-call approval in between, or it ran out or was
+	// revoked; this call is then locked again and asks anew, and so is any answer
+	// that is not a clear yes (a failing database, a bot that gave up).
+	ctx = supervisor.WithBeforeSend(ctx, func(ctx context.Context) error {
+		if te := h.recheck(ctx, c); te != nil {
+			c.refused = te
+			return te
+		}
+		if c.reportWarned != nil {
+			c.reportWarned()
+		}
+		return nil
+	})
 	var callArgs any
 	if hasArguments(c.a.Arguments) {
 		callArgs = c.a.Arguments

@@ -100,17 +100,19 @@ type env struct {
 	clk   *clock.Fake
 	appr  *fakeApprover
 	ended chan string
+	dir   string // of the database
 }
 
 func newEnv(t *testing.T, withApprover bool) *env {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "data"), clk)
+	dir := filepath.Join(t.TempDir(), "data")
+	st, err := store.Open(t.Context(), dir, clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e := &env{st: st, clk: clk, appr: &fakeApprover{outcomes: map[string]Outcome{}}, ended: make(chan string, 10)}
+	e := &env{dir: dir, st: st, clk: clk, appr: &fakeApprover{outcomes: map[string]Outcome{}}, ended: make(chan string, 10)}
 	opts := Options{
 		Store: st, Clock: clk,
 		Limits: func(server string) (int, bool) {
