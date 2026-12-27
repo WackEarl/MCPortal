@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP upstreams: a server that restarted and answers the old session with 404 and a JSON-RPC error in the body (as the Python MCP SDK does) no longer stays `up` with every call failing. MCPortal reconnects, at the latest the second call works.
 - `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
 - Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
 

@@ -1,12 +1,15 @@
 package supervisor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,5 +81,77 @@ func TestRealTransports(t *testing.T) {
 	}
 	if info, _ := sv.Info("local"); info.Status != StatusUp {
 		t.Errorf("status after Wake = %q, want up", info.Status)
+	}
+}
+
+// TestUpstreamRestart: a restarted HTTP server answers the old session with
+// 404 and a JSON-RPC error, as the Python MCP SDK does. MCPortal reconnects.
+func TestUpstreamRestart(t *testing.T) {
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fakemcp.NewServer() }, nil)
+	var (
+		mu          sync.Mutex
+		sessions    = map[string]bool{}
+		forgotten   = map[string]bool{}
+		initializes int
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		id := r.Header.Get("Mcp-Session-Id")
+		mu.Lock()
+		if bytes.Contains(body, []byte(`"method":"initialize"`)) {
+			initializes++
+		}
+		gone := forgotten[id]
+		if id != "" {
+			sessions[id] = true
+		}
+		mu.Unlock()
+		if gone {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}`)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	js, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"remote": map[string]any{"url": ts.URL}}})
+	cfg, err := config.Parse(js, os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv := New(Options{Connector: Upstream(upstream.NewConnector(upstream.Options{}))})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- sv.Run(ctx, cfg) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if err := sv.WaitReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	echo := func() error {
+		_, err := sv.Call(t.Context(), "remote", "echo", map[string]any{"text": "hi"})
+		return err
+	}
+	if err := echo(); err != nil {
+		t.Fatalf("Call() before the restart error = %v", err)
+	}
+
+	mu.Lock()
+	for id := range sessions {
+		forgotten[id] = true
+	}
+	mu.Unlock()
+
+	if err := echo(); err != nil && !errors.Is(err, ErrCallInterrupted) {
+		t.Errorf("first Call() after the restart error = %v, want nil or ErrCallInterrupted", err)
+	}
+	if err := echo(); err != nil {
+		t.Errorf("second Call() after the restart error = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if initializes != 2 {
+		t.Errorf("initialize requests = %d, want 2", initializes)
 	}
 }
