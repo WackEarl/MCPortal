@@ -32,6 +32,8 @@ type fakeRunner struct {
 	fail string
 	// latest is answered to version lookups.
 	latest string
+	// before and after, when set, see every command; after only when it worked.
+	before, after func(Cmd)
 }
 
 func newFakeRunner(t *testing.T) *fakeRunner {
@@ -59,6 +61,17 @@ func (f *fakeRunner) count(prefix string) int {
 
 func (f *fakeRunner) Run(ctx context.Context, c Cmd) (string, error) {
 	f.record(c)
+	if f.before != nil {
+		f.before(c)
+	}
+	out, err := f.do(ctx, c)
+	if err == nil && f.after != nil {
+		f.after(c)
+	}
+	return out, err
+}
+
+func (f *fakeRunner) do(ctx context.Context, c Cmd) (string, error) {
 	if f.gate != nil && len(c.Args) > 0 && (c.Args[0] == "install" || c.Args[0] == "ci" || c.Args[0] == "venv") {
 		select {
 		case <-f.gate:
@@ -71,6 +84,14 @@ func (f *fakeRunner) Run(ctx context.Context, c Cmd) (string, error) {
 		return "boom: registry said no", errors.New("exit status 1")
 	}
 	switch {
+	case c.Name == "mkdir":
+		dir := c.Args[len(c.Args)-1]
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return "", err
+		}
+		return "", os.Chmod(dir, 0o775) // -m 0775
+	case c.Name == "sh": // writes its input to the file named by the last argument
+		return "", replaceFile(filepath.Join(c.Dir, c.Args[len(c.Args)-1]), c.Stdin)
 	case c.Name == "npm" && c.Args[0] == "view":
 		return f.latest + "\n", nil
 	case c.Name == "npm":
@@ -99,6 +120,14 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// replaceFile writes a new file at path, whatever was there.
+func replaceFile(path, content string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
 func (f *fakeRunner) npm(c Cmd) error {
 	b, err := os.ReadFile(filepath.Join(c.Dir, "package.json"))
 	if err != nil {
@@ -111,7 +140,7 @@ func (f *fakeRunner) npm(c Cmd) error {
 	for name, ver := range pj.Dependencies {
 		if c.Args[0] == "install" {
 			lock := fmt.Sprintf(`{"lockfileVersion": 3, "packages": {"node_modules/%s": {"version": %q, "integrity": %q}}}`, name, ver, f.integrity)
-			if err := os.WriteFile(filepath.Join(c.Dir, "package-lock.json"), []byte(lock), 0o644); err != nil {
+			if err := replaceFile(filepath.Join(c.Dir, "package-lock.json"), lock); err != nil {
 				return err
 			}
 		} else if _, err := os.Stat(filepath.Join(c.Dir, "package-lock.json")); err != nil {
@@ -145,7 +174,7 @@ func (f *fakeRunner) compile(c Cmd) error {
 	if f.integrity != "sha512-AAAA" {
 		text += "other==1.0 \\\n    --hash=sha256:" + strings.Repeat("cd", 32) + "\n"
 	}
-	return os.WriteFile(out, []byte(text), 0o644)
+	return replaceFile(out, text)
 }
 
 func (f *fakeRunner) pipInstall(c Cmd) error {

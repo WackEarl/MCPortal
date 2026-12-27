@@ -19,6 +19,9 @@ type Cmd struct {
 	Args  []string
 	Env   []string
 	Stdin string
+	// KeepUID runs the command with MCPortal's own UID and only the children's
+	// GID.
+	KeepUID bool
 }
 
 // Runner runs the installer commands. It returns the tail of their output,
@@ -37,6 +40,18 @@ type execRunner struct {
 	uid, gid *uint32
 }
 
+// credential returns the ids for a command, nil without a child user.
+func (r execRunner) credential(c Cmd) *syscall.Credential {
+	if r.uid == nil || r.gid == nil {
+		return nil
+	}
+	uid := *r.uid
+	if c.KeepUID {
+		uid = self()
+	}
+	return &syscall.Credential{Uid: uid, Gid: *r.gid, Groups: []uint32{}}
+}
+
 func (r execRunner) Run(ctx context.Context, c Cmd) (string, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // G204: fixed installer commands; the arguments are validated package names and versions
 	cmd.Dir = c.Dir
@@ -44,10 +59,7 @@ func (r execRunner) Run(ctx context.Context, c Cmd) (string, error) {
 	if c.Stdin != "" {
 		cmd.Stdin = strings.NewReader(c.Stdin)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if r.uid != nil && r.gid != nil {
-		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: *r.uid, Gid: *r.gid, Groups: []uint32{}}
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: r.credential(c)}
 	// On cancellation the whole group dies: npm starts shells and scripts.
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

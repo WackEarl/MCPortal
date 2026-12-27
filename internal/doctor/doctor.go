@@ -21,6 +21,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/packages"
 	"github.com/WackEarl/mcportal/internal/provision"
 	"github.com/WackEarl/mcportal/internal/store"
 )
@@ -441,8 +442,7 @@ func childDirs(env *Env) []Result {
 
 // packagesDir checks the directory of the installed packages: MCPortal must
 // be able to write it, the servers must be able to read it and must not be
-// able to write it, or a server could change the code that the next start
-// runs.
+// able to write it, or MCPortal installs nothing into it.
 func packagesDir(env *Env) []Result {
 	const check = "packages directory"
 	dir := env.Settings.PackagesDir
@@ -461,16 +461,18 @@ func packagesDir(env *Env) []Result {
 	var out []Result
 	perm := fi.Mode().Perm()
 	own, _ := owner(fi)
-	if env.Euid != 0 && own != int64(env.Euid) {
+	uid, gid := env.Settings.ChildUID, env.Settings.ChildGID
+	switch {
+	case uid != nil && gid != nil:
+		// The check that an install makes as well.
+		if err := packages.CheckDirs(dir, uint32(env.Euid), *uid, *gid); err != nil { //nolint:gosec // G115: a UID fits
+			out = append(out, Result{Warn, check, err.Error() + "; until then nothing is installed, installed packages still start"})
+		}
+	case env.Euid != 0 && own != int64(env.Euid):
 		out = append(out, Result{Warn, check, fmt.Sprintf("%s belongs to UID %d, MCPortal runs as UID %d and cannot install packages into it", dir, own, env.Euid)})
 	}
-	if uid := env.Settings.ChildUID; uid != nil {
-		switch {
-		case own == int64(*uid) || perm&0o002 != 0:
-			out = append(out, Result{Warn, check, fmt.Sprintf("%s is writable for the servers (UID %d): a server could add packages or change the lock file; use owner root and mode 0755", dir, *uid)})
-		case perm&0o005 == 0:
-			out = append(out, Result{Warn, check, fmt.Sprintf("%s (mode %04o) is not readable for the servers (UID %d): packages cannot start; use mode 0755", dir, perm, *uid)})
-		}
+	if uid != nil && own != int64(*uid) && perm&0o005 == 0 {
+		out = append(out, Result{Warn, check, fmt.Sprintf("%s (mode %04o) is not readable for the servers (UID %d): packages cannot start; use mode 0755", dir, perm, *uid)})
 	}
 	if len(out) == 0 {
 		out = append(out, Result{OK, check, dir + " is readable, not writable for the servers"})

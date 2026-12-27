@@ -139,7 +139,7 @@ func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
 // called, polling so that ctx can end the wait. It serialises installs
 // between the server and the command line.
 func flock(ctx context.Context, path string) (unlock func(), err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
