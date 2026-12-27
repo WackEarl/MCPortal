@@ -114,7 +114,7 @@ func TestServeStartsAPackageServer(t *testing.T) {
 func TestServePreinstallsPackages(t *testing.T) {
 	e := useFakeNPM(t)
 	startServe(t, packageConfig(t, "1.0.0"))
-	marker := filepath.Join(e.packages, "npm", "@scope+tool@1.0.0", ".mcportal-installed")
+	marker := filepath.Join(e.packages, ".mcportal", "npm", "@scope+tool@1.0.0", "installed.json")
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
@@ -163,7 +163,7 @@ func TestPackagesCommands(t *testing.T) {
 		t.Errorf("update --install = %d, %q; want the new version installed next to the old", code, out)
 	}
 	for _, v := range []string{"1.0.0", "2.0.0"} {
-		if _, err := os.Stat(filepath.Join(e.packages, "npm", "@scope+tool@"+v, ".mcportal-installed")); err != nil {
+		if _, err := os.Stat(filepath.Join(e.packages, ".mcportal", "npm", "@scope+tool@"+v, "installed.json")); err != nil {
 			t.Errorf("version %s is not installed after update --install: %v", v, err)
 		}
 	}

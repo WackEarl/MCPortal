@@ -24,24 +24,32 @@ func ValidBin(s string) bool { return binName.MatchString(s) }
 // entry finds the executable of an installed package.
 func (m *Manager) entry(ref Ref) (Entry, error) {
 	dir := m.installDir(ref)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Entry{}, fmt.Errorf("%w: %s: %w", ErrNoEntry, ref.Spec, err)
+	}
+	defer root.Close()
 	var file string
-	var err error
 	switch ref.Ecosystem {
 	case PyPI:
-		file, err = pypiScript(ref, dir)
+		file, err = pypiScript(ref, root)
 	default:
-		file, err = npmBin(ref, dir)
+		file, err = npmBin(ref, root)
 	}
 	if err != nil {
 		return Entry{}, err
 	}
-	return launcher(file)
+	if ref.Ecosystem == PyPI && isInterpreter(root, file) {
+		return Entry{Command: filepath.Join(dir, file)}, nil
+	}
+	return launcher(root, dir, file)
 }
 
-// npmBin picks the file named by the "bin" of the installed package.json.
-func npmBin(ref Ref, dir string) (string, error) {
-	pkgDir := filepath.Join(dir, "node_modules", filepath.FromSlash(ref.Name))
-	b, err := os.ReadFile(filepath.Join(pkgDir, "package.json"))
+// npmBin picks the file named by the "bin" of the installed package.json. Like
+// pypiScript it returns the path below the install directory.
+func npmBin(ref Ref, root *os.Root) (string, error) {
+	pkgDir := filepath.Join("node_modules", filepath.FromSlash(ref.Name))
+	b, err := readIn(root, filepath.Join(pkgDir, "package.json"))
 	if err != nil {
 		return "", fmt.Errorf("%w: %s: %w", ErrNoEntry, ref.Spec, err)
 	}
@@ -91,9 +99,9 @@ func chooseBin(ref Ref, names []string, preferred string) (string, error) {
 }
 
 // pypiScript picks a console script of the installed distribution.
-func pypiScript(ref Ref, dir string) (string, error) {
-	venvBin := filepath.Join(dir, "venv", "bin")
-	infos, _ := filepath.Glob(filepath.Join(dir, "venv", "lib", "python*", "site-packages", "*.dist-info"))
+func pypiScript(ref Ref, root *os.Root) (string, error) {
+	venvBin := filepath.Join("venv", "bin")
+	infos := distInfos(root)
 	want := normalizePyPI(ref.Name)
 	var scripts []string
 	for _, info := range infos {
@@ -102,7 +110,7 @@ func pypiScript(ref Ref, dir string) (string, error) {
 		if normalizePyPI(name) != want {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(info, "entry_points.txt"))
+		b, err := readIn(root, filepath.Join(info, "entry_points.txt"))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s: %w", ErrNoEntry, ref.Spec, err)
 		}
@@ -113,8 +121,9 @@ func pypiScript(ref Ref, dir string) (string, error) {
 	short := ref.Name
 	if ref.Bin != "" && !slices.Contains(scripts, ref.Bin) {
 		// A script that the metadata does not list (data scripts of a wheel).
-		if fi, err := os.Stat(filepath.Join(venvBin, ref.Bin)); err == nil && fi.Mode().IsRegular() {
-			return filepath.Join(venvBin, ref.Bin), nil
+		script := filepath.Join(venvBin, ref.Bin)
+		if fi, err := root.Stat(script); (err == nil && fi.Mode().IsRegular()) || isInterpreter(root, script) {
+			return script, nil
 		}
 	}
 	// The package's own name in the spellings that scripts use.
@@ -130,6 +139,39 @@ func pypiScript(ref Ref, dir string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(venvBin, name), nil
+}
+
+// distInfos lists the metadata directories of the installed distributions.
+func distInfos(root *os.Root) []string {
+	lib := filepath.Join("venv", "lib")
+	versions, _ := listIn(root, lib)
+	var out []string
+	for _, v := range versions {
+		if !strings.HasPrefix(v, "python") {
+			continue
+		}
+		site := filepath.Join(lib, v, "site-packages")
+		names, _ := listIn(root, site)
+		for _, n := range names {
+			if strings.HasSuffix(n, ".dist-info") {
+				out = append(out, filepath.Join(site, n))
+			}
+		}
+	}
+	return out
+}
+
+var interpreterName = regexp.MustCompile(`^python[0-9.]*$`)
+
+// isInterpreter reports whether file is the interpreter of the virtual
+// environment ("bin": "python"). It is a link to the image's Python, outside
+// of the install directory, so it is started without being looked into.
+func isInterpreter(root *os.Root, file string) bool {
+	if !interpreterName.MatchString(filepath.Base(file)) {
+		return false
+	}
+	fi, err := root.Lstat(file)
+	return err == nil && fi.Mode()&fs.ModeSymlink != 0
 }
 
 // consoleScripts reads the names of [console_scripts] and [gui_scripts] from
@@ -155,8 +197,9 @@ func consoleScripts(b []byte) []string {
 
 // launcher decides how to run a file: a native executable and a script with a
 // "#!" line directly, a plain JavaScript file with node.
-func launcher(file string) (Entry, error) {
-	f, err := os.Open(file)
+func launcher(root *os.Root, dir, rel string) (Entry, error) {
+	file := filepath.Join(dir, rel)
+	f, fi, err := openIn(root, rel)
 	if err != nil {
 		return Entry{}, fmt.Errorf("%w: %w", ErrNoEntry, err)
 	}
@@ -164,10 +207,6 @@ func launcher(file string) (Entry, error) {
 	head := make([]byte, 4)
 	n, _ := f.Read(head)
 	head = head[:n]
-	fi, err := f.Stat()
-	if err != nil {
-		return Entry{}, fmt.Errorf("%w: %w", ErrNoEntry, err)
-	}
 	executable := fi.Mode().Perm()&0o001 != 0 // the children run as "other"
 	isJS := slices.Contains([]string{".js", ".mjs", ".cjs"}, filepath.Ext(file))
 	switch {
