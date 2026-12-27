@@ -54,6 +54,9 @@ type Unlocker interface {
 	RequestUnlock(ctx context.Context, a unlock.Ask) (unlock.Status, error)
 	Lock(ctx context.Context, bot, server string) (int, error)
 	Windows(ctx context.Context, bot, server string) ([]store.ToolWindow, error)
+	// UnlockedUntil returns the end of the bot's time window for a tool. Unlike
+	// Check it writes nothing.
+	UnlockedUntil(ctx context.Context, bot, server, tool string) (time.Time, bool, error)
 }
 
 // Options configure the hub.
