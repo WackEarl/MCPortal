@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -630,15 +631,19 @@ func (s *Store) ActiveWindows(ctx context.Context, bot, server, tool string) ([]
 	return out, rows.Err()
 }
 
+// BotServer names the grants of one bot for one server.
+type BotServer struct{ Bot, Server string }
+
 // ClampWindows makes the active time-window grants of server fit a limit
 // that was lowered after they were granted: a window ends at most limit after
 // it began. Windows that already lasted the limit are ended; with limit <= 0 (the
 // server allows single calls only, or is not locked any more) all of them
-// end. It returns how many were ended and how many were shortened.
-func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Duration) (ended, shortened int, _ error) {
+// end. It returns whose windows were ended (each bot once) and how many were
+// shortened.
+func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Duration) (ended []BotServer, shortened int, _ error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+		return nil, 0, fmt.Errorf("clamp grants: %w", err)
 	}
 	defer tx.Rollback()
 	now := ms(s.clock.Now())
@@ -649,33 +654,38 @@ func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Dura
 	}
 	gone, err := deleteReturning(ctx, tx, q+` RETURNING kind, bot, server, tool, via, request_id`, args, "mcportal")
 	if err != nil {
-		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+		return nil, 0, fmt.Errorf("clamp grants: %w", err)
 	}
 	if n := len(gone); n > 0 {
 		if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "grant_revoked", Server: server,
 			Detail: fmt.Sprintf("grants=%d reason=the limit of the server was lowered", n)}); err != nil {
-			return 0, 0, err
+			return nil, 0, err
 		}
 	}
 	if maxMS > 0 {
 		res, err := tx.ExecContext(ctx, `UPDATE grants SET expires_at = created_at + ? WHERE server = ? AND kind = 'window' AND expires_at > created_at + ?`, maxMS, server, maxMS)
 		if err != nil {
-			return 0, 0, fmt.Errorf("clamp grants: %w", err)
+			return nil, 0, fmt.Errorf("clamp grants: %w", err)
 		}
 		n, _ := res.RowsAffected()
 		shortened = int(n)
 		if shortened > 0 {
 			if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "grant_shortened", Server: server,
 				Detail: fmt.Sprintf("grants=%d maxMinutes=%d", shortened, int(limit/time.Minute))}); err != nil {
-				return 0, 0, err
+				return nil, 0, err
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, fmt.Errorf("clamp grants: %w", err)
+		return nil, 0, fmt.Errorf("clamp grants: %w", err)
 	}
 	s.notify(gone...)
-	return len(gone), shortened, nil
+	for _, e := range gone {
+		if p := (BotServer{Bot: e.Bot, Server: e.Server}); !slices.Contains(ended, p) {
+			ended = append(ended, p)
+		}
+	}
+	return ended, shortened, nil
 }
 
 // HasOnce reports whether a matching single-call grant exists. It uses
@@ -820,22 +830,33 @@ func (s *Store) ListGrants(ctx context.Context) ([]Grant, error) {
 	return out, rows.Err()
 }
 
-// HasGrants reports whether any bot holds an active grant for server.
-func (s *Store) HasGrants(ctx context.Context, server string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE server = ? AND expires_at > ?`, server, ms(s.clock.Now())).Scan(&n)
+// GrantHolders returns the bots that hold an active grant for server, sorted.
+func (s *Store) GrantHolders(ctx context.Context, server string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT bot FROM grants WHERE server = ? AND expires_at > ? ORDER BY bot`, server, ms(s.clock.Now()))
 	if err != nil {
-		return false, fmt.Errorf("read grants: %w", err)
+		return nil, fmt.Errorf("read grants: %w", err)
 	}
-	return n > 0, nil
+	defer rows.Close()
+	var bots []string
+	for rows.Next() {
+		var bot string
+		if err := rows.Scan(&bot); err != nil {
+			return nil, fmt.Errorf("read grants: %w", err)
+		}
+		bots = append(bots, bot)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read grants: %w", err)
+	}
+	return bots, nil
 }
 
 // deliveryRetention is how long approk delivery IDs are kept.
 const deliveryRetention = 24 * time.Hour
 
 // Sweep expires due requests, deletes expired grants and old delivery IDs.
-// It returns the servers whose last grant ended.
-func (s *Store) Sweep(ctx context.Context) ([]string, error) {
+// It returns whose grants expired: each pair of bot and server once.
+func (s *Store) Sweep(ctx context.Context) ([]BotServer, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("sweep: %w", err)
@@ -862,23 +883,14 @@ func (s *Store) Sweep(ctx context.Context) ([]string, error) {
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("sweep grants: %w", err)
 	}
-	seen := map[string]bool{}
-	var servers []string
+	var pairs []BotServer
 	for _, e := range gone {
 		if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: "mcportal", Event: "grant_expired", Bot: e.bot, Server: e.server, Tool: e.tool, RequestID: e.requestID,
 			Detail: "kind=" + e.kind}); err != nil {
 			return nil, err
 		}
-		if seen[e.server] {
-			continue
-		}
-		seen[e.server] = true
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE server = ?`, e.server).Scan(&n); err != nil {
-			return nil, fmt.Errorf("sweep grants: %w", err)
-		}
-		if n == 0 {
-			servers = append(servers, e.server)
+		if p := (BotServer{Bot: e.bot, Server: e.server}); !slices.Contains(pairs, p) {
+			pairs = append(pairs, p)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM approk_deliveries WHERE received_at <= ?`, ms(now.Add(-deliveryRetention))); err != nil {
@@ -890,7 +902,7 @@ func (s *Store) Sweep(ctx context.Context) ([]string, error) {
 	for _, e := range gone {
 		s.notify(GrantEvent{Change: GrantExpired, Kind: e.kind, Bot: e.bot, Server: e.server, Tool: e.tool, Via: e.via, RequestID: e.requestID})
 	}
-	return servers, nil
+	return pairs, nil
 }
 
 // DeliveryKnown reports whether an approk delivery ID was processed.

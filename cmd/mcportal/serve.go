@@ -206,9 +206,9 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	us := unlock.New(unlock.Options{
 		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), ToolLocked: toolLockedOf(sv),
-		OnGrantsEnded: func(ctx context.Context, server string) {
+		OnGrantsEnded: func(ctx context.Context, server string, ended, holders []string) {
 			// On-demand servers sleep when their last unlock ended.
-			if err := sv.Sleep(ctx, server); err != nil && !errors.Is(err, supervisor.ErrAlwaysRunning) && !errors.Is(err, supervisor.ErrUnknownServer) {
+			if err := sv.SleepAfterUnlock(ctx, server, ended, holders); err != nil {
 				log.Warn("putting the server to sleep after its last unlock failed", "server", server, "error", err.Error())
 			}
 		},
@@ -470,15 +470,15 @@ func unlockPage(db *store.Store, publicURL string) func(context.Context, string)
 
 // lockedServers lists the servers with unlock settings.
 //
-// It reads the configuration only (Lookup), not the status: the unlock page
+// It reads the configuration only (OwnConfig), not the status: the unlock page
 // asks it at every view, and a status request scans /proc and takes a CPU
 // sample of every running server.
 func lockedServers(sv configSource) func() []string {
 	return func() []string {
 		var out []string
 		for _, name := range sv.Names() {
-			if info, err := sv.Lookup(name); err == nil && info.Config.Error == "" && info.Config.Unlock != nil {
-				out = append(out, info.Name)
+			if cfg, err := sv.OwnConfig(name); err == nil && cfg.Error == "" && cfg.Unlock != nil {
+				out = append(out, name)
 			}
 		}
 		return out
@@ -489,19 +489,21 @@ func lockedServers(sv configSource) func() []string {
 // supervisor, so that reloads take effect at once.
 func limitsOf(sv lookupSource) unlock.Limits {
 	return func(server string) (int, bool) {
-		info, err := sv.Lookup(server)
-		if err != nil || info.Config.Error != "" || info.Config.Unlock == nil {
+		cfg, err := sv.OwnConfig(server)
+		if err != nil || cfg.Error != "" || cfg.Unlock == nil {
 			return 0, false
 		}
-		return info.Config.Unlock.MaxMinutes, true
+		return cfg.Unlock.MaxMinutes, true
 	}
 }
 
 // lookupSource is what the questions about the configuration need from the
-// supervisor: Lookup, which is no status request (no /proc scan, no CPU
-// sample), and not Info.
+// supervisor: OwnConfig and OwnInfo, which are no status requests (no /proc
+// scan, no CPU sample), and not Info. Both see a server with bot variables as
+// it is configured, not as its shell.
 type lookupSource interface {
-	Lookup(name string) (supervisor.Info, error)
+	OwnConfig(name string) (*config.Server, error)
+	OwnInfo(name string) (supervisor.Info, error)
 }
 
 // configSource adds the names of the servers, also without a status request.
@@ -516,7 +518,7 @@ type configSource interface {
 // ask this, so it must agree with the gate).
 func toolLockedOf(sv lookupSource) func(server, tool string) bool {
 	return func(server, tool string) bool {
-		info, err := sv.Lookup(server)
+		info, err := sv.OwnInfo(server)
 		return err == nil && info.Config.Error == "" && info.Lockable(tool)
 	}
 }

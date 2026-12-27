@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -125,13 +126,17 @@ func TestSweepExpiresRequestsGrantsAndDeliveries(t *testing.T) {
 	}
 
 	clk.Advance(11 * time.Minute) // r1 (10 min), g1 and g3 are due; g2 is not
-	servers, err := s.Sweep(ctx)
+	ended, err := s.Sweep(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// "files" still has beta's grant, "web" has none left.
-	if !slices.Equal(servers, []string{"web"}) {
-		t.Errorf("Sweep() = %v, want only the server whose last grant ended: [web]", servers)
+	// beta's grant of "files" has not ended.
+	slices.SortFunc(ended, func(a, b BotServer) int { return strings.Compare(a.Server, b.Server) })
+	if want := []BotServer{{"alpha", "files"}, {"alpha", "web"}}; !slices.Equal(ended, want) {
+		t.Errorf("Sweep() = %v, want %v", ended, want)
+	}
+	if holders, err := s.GrantHolders(ctx, "files"); err != nil || !slices.Equal(holders, []string{"beta"}) {
+		t.Errorf("GrantHolders(files) = %v, %v, want [beta]", holders, err)
 	}
 	if r, _ := s.GetRequest(ctx, "r1"); r.State != StateExpired {
 		t.Errorf("request r1 after Sweep = %q, want expired", r.State)
@@ -214,7 +219,7 @@ func TestClosedStoreReportsErrors(t *testing.T) {
 		"LastDenial":     func(c context.Context) error { _, _, err := s.LastDenial(c, "a", "m"); return err },
 		"RevokeGrants":   func(c context.Context) error { _, err := s.RevokeGrants(c, "a", "m", "x"); return err },
 		"ListGrants":     func(c context.Context) error { _, err := s.ListGrants(c); return err },
-		"HasGrants":      func(c context.Context) error { _, err := s.HasGrants(c, "m"); return err },
+		"GrantHolders":   func(c context.Context) error { _, err := s.GrantHolders(c, "m"); return err },
 		"Sweep":          func(c context.Context) error { _, err := s.Sweep(c); return err },
 		"DeliveryKnown":  func(c context.Context) error { _, err := s.DeliveryKnown(c, "d"); return err },
 		"RecordDelivery": func(c context.Context) error { return s.RecordDelivery(c, "d") },

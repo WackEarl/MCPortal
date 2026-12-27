@@ -567,6 +567,50 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 	return sv.withPins(s.info()), nil
 }
 
+// OwnConfig returns the configuration of a server as it was written: for a
+// template the configuration that its shell stands for, without the error of
+// the shell. It is no status request and reads no database, so it can be asked
+// at every call. A real config error stays one.
+func (sv *Supervisor) OwnConfig(name string) (*config.Server, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := ownConfig(s.info().Config)
+	return cfg, nil
+}
+
+// ownConfig undoes served: it reports whether cfg is the shell of a template
+// and if so returns a copy without the error. The shell is recognized by
+// itself, not by sv.tmpls, which a reload fills only later.
+func ownConfig(cfg *config.Server) (*config.Server, bool) {
+	if !cfg.PerBot || cfg.Error != errNeedsBot {
+		return cfg, false
+	}
+	c := *cfg
+	c.Error = ""
+	return &c, true
+}
+
+// OwnInfo is Lookup for the questions about the configuration of a server: for
+// a template it has the configuration of OwnConfig and the saved tool list.
+func (sv *Supervisor) OwnInfo(name string) (Info, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return Info{}, err
+	}
+	info := s.info()
+	cfg, shell := ownConfig(info.Config)
+	if !shell {
+		return sv.withPins(info), nil
+	}
+	info = Info{Name: name, Config: cfg, Status: StatusSleeping}
+	if tools, ok := sv.snapshotTools(name, cfg); ok {
+		info.Tools, info.ToolsKnown = tools, true
+	}
+	return sv.withPins(info), nil
+}
+
 // Tools returns the tool list of a server. Known lists (live or snapshot)
 // are returned without waking; otherwise the server is woken and the call
 // blocks until it is up.
@@ -613,7 +657,7 @@ func (sv *Supervisor) Wake(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if cfg := s.info().Config; cfg.Kind == config.KindHTTP && cfg.Wake == nil && !s.lazy {
+	if alwaysConnected(s.info().Config, s.lazy) {
 		return ErrAlwaysRunning
 	}
 	r, err := s.acquire(ctx)
@@ -634,6 +678,11 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 	if s == nil {
 		return nil // a template without an instance of the bot sleeps
 	}
+	return sleepServer(ctx, s)
+}
+
+// sleepServer tells the actor of s to sleep and waits until it does.
+func sleepServer(ctx context.Context, s *server) error {
 	reply := make(chan error, 1)
 	if err := s.send(ctx, sleepCmd{reply: reply}); err != nil {
 		return err
@@ -646,6 +695,43 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 	case <-s.done:
 		return ErrStopped
 	}
+}
+
+// SleepAfterUnlock puts to sleep what nobody has a use for after grants of
+// the server name ended: ended are the bots that lost one, holders those that
+// hold one now. An on-demand server sleeps once there is no holder; a server
+// that stays connected is left alone. Of a template only the instances of the
+// ended bots sleep, each unless one of its bots is a holder. A server that is
+// gone and a supervisor that has stopped are no error.
+func (sv *Supervisor) SleepAfterUnlock(ctx context.Context, name string, ended, holders []string) error {
+	idle, template := sv.idleInstances(name, ended, holders)
+	if !template {
+		if len(holders) > 0 {
+			return nil
+		}
+		s, err := sv.lookup(name)
+		if err == nil && !alwaysConnected(s.info().Config, s.lazy) {
+			err = sv.Sleep(ctx, name)
+		}
+		return sleepFailure(err)
+	}
+	// Sleeping waits for running calls: without instMu, and all at once.
+	errs := make([]error, len(idle))
+	var wg sync.WaitGroup
+	for i, s := range idle {
+		wg.Go(func() { errs[i] = sleepFailure(sleepServer(ctx, s)) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// sleepFailure drops the errors that only say that there is nothing left to
+// put to sleep.
+func sleepFailure(err error) error {
+	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 // Call calls a tool, waking or reconnecting the server first. If the

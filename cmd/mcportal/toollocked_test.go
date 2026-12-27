@@ -21,6 +21,13 @@ func (f fakeInfos) Lookup(name string) (supervisor.Info, error) {
 	return info, nil
 }
 
+func (f fakeInfos) OwnConfig(name string) (*config.Server, error) {
+	info, err := f.Lookup(name)
+	return info.Config, err
+}
+
+func (f fakeInfos) OwnInfo(name string) (supervisor.Info, error) { return f.Lookup(name) }
+
 // toolLockedOf is what request_unlock and the unlock in advance ask, so it has
 // to give the answer of the gate: with lockUnlessReadOnly it reads the
 // annotations of the tool list.

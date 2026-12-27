@@ -125,8 +125,12 @@ func newEnv(t *testing.T, withApprover bool) *env {
 			return 0, false
 		},
 		// Every tool of mail except read is locked.
-		ToolLocked:    func(server, tool string) bool { return server == "mail" && tool != "read" },
-		OnGrantsEnded: func(_ context.Context, server string) { e.ended <- server },
+		ToolLocked: func(server, tool string) bool { return server == "mail" && tool != "read" },
+		OnGrantsEnded: func(_ context.Context, server string, _, holders []string) {
+			if len(holders) == 0 {
+				e.ended <- server
+			}
+		},
 	}
 	if withApprover {
 		opts.Approver = e.appr
