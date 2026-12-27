@@ -38,6 +38,13 @@ func (s *statusCounter) Lookup(name string) (supervisor.Info, error) {
 	return info, nil
 }
 
+func (s *statusCounter) OwnConfig(name string) (*config.Server, error) {
+	info, err := s.Lookup(name)
+	return info.Config, err
+}
+
+func (s *statusCounter) OwnInfo(name string) (supervisor.Info, error) { return s.Lookup(name) }
+
 func (s *statusCounter) Names() []string {
 	names := make([]string, 0, len(s.infos))
 	for n := range s.infos {

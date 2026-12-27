@@ -567,6 +567,50 @@ func (sv *Supervisor) Lookup(name string) (Info, error) {
 	return sv.withPins(s.info()), nil
 }
 
+// OwnConfig returns the configuration of a server as it was written: for a
+// template the configuration that its shell stands for, without the error of
+// the shell. It is no status request and reads no database, so it can be asked
+// at every call. A real config error stays one.
+func (sv *Supervisor) OwnConfig(name string) (*config.Server, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := ownConfig(s.info().Config)
+	return cfg, nil
+}
+
+// ownConfig undoes served: it reports whether cfg is the shell of a template
+// and if so returns a copy without the error. The shell is recognized by
+// itself, not by sv.tmpls, which a reload fills only later.
+func ownConfig(cfg *config.Server) (*config.Server, bool) {
+	if !cfg.PerBot || cfg.Error != errNeedsBot {
+		return cfg, false
+	}
+	c := *cfg
+	c.Error = ""
+	return &c, true
+}
+
+// OwnInfo is Lookup for the questions about the configuration of a server: for
+// a template it has the configuration of OwnConfig and the saved tool list.
+func (sv *Supervisor) OwnInfo(name string) (Info, error) {
+	s, err := sv.lookup(name)
+	if err != nil {
+		return Info{}, err
+	}
+	info := s.info()
+	cfg, shell := ownConfig(info.Config)
+	if !shell {
+		return sv.withPins(info), nil
+	}
+	info = Info{Name: name, Config: cfg, Status: StatusSleeping}
+	if tools, ok := sv.snapshotTools(name, cfg); ok {
+		info.Tools, info.ToolsKnown = tools, true
+	}
+	return sv.withPins(info), nil
+}
+
 // Tools returns the tool list of a server. Known lists (live or snapshot)
 // are returned without waking; otherwise the server is woken and the call
 // blocks until it is up.
