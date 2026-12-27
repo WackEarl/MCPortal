@@ -23,7 +23,7 @@ const metaName = ".mcportal"
 
 var (
 	errNotRegular = errors.New("not a regular file")
-	errTooLarge   = fmt.Errorf("larger than %d MiB", maxRead>>20)
+	errTooLarge   = errors.New("too large")
 )
 
 // ids returns the owner and group of a file.
@@ -57,16 +57,16 @@ func readFile(dir, name string, owners ...uint32) ([]byte, error) {
 	if len(owners) > 0 && !slices.Contains(owners, st.Uid) {
 		return nil, fmt.Errorf("%s belongs to UID %d, want %v", name, st.Uid, owners)
 	}
-	return readLimited(f, name)
+	return readLimited(f, name, maxRead)
 }
 
-func readLimited(r io.Reader, name string) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, maxRead+1))
+func readLimited(r io.Reader, name string, limit int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > maxRead {
-		return nil, fmt.Errorf("%s: %w", name, errTooLarge)
+	if len(b) > limit {
+		return nil, fmt.Errorf("%s is %w: larger than %d MiB", name, errTooLarge, limit>>20)
 	}
 	return b, nil
 }
@@ -95,7 +95,7 @@ func readIn(root *os.Root, rel string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return readLimited(f, rel)
+	return readLimited(f, rel, maxRead)
 }
 
 // listIn returns the names in a directory below an install directory.
@@ -172,9 +172,12 @@ func workDirClosed(dir string) bool {
 
 // CheckDirs reports the first directory of the packages directory (itself and
 // the levels in which MCPortal creates something) that does not belong to euid
-// or that the servers can write to. Missing ones are fine. The error names the
-// command that corrects it.
+// or that the servers can write to. Missing ones are fine. The error names what
+// corrects it.
 func CheckDirs(dir string, euid, childUID, childGID uint32) error {
+	if childUID == 0 {
+		return errors.New("the servers run as root (UID 0) and can write everywhere: set MCPORTAL_CHILD_UID to a non-root user")
+	}
 	levels := []string{"", "npm", "pypi", metaName, filepath.Join(metaName, "npm"), filepath.Join(metaName, "pypi")}
 	for _, l := range levels {
 		path := filepath.Join(dir, l)

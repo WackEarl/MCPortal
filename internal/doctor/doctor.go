@@ -442,7 +442,7 @@ func childDirs(env *Env) []Result {
 
 // packagesDir checks the directory of the installed packages: MCPortal must
 // be able to write it, the servers must be able to read it and must not be
-// able to write it, or MCPortal installs nothing into it.
+// able to write it, or MCPortal neither installs nor prunes there.
 func packagesDir(env *Env) []Result {
 	const check = "packages directory"
 	dir := env.Settings.PackagesDir
@@ -466,7 +466,7 @@ func packagesDir(env *Env) []Result {
 	case uid != nil && gid != nil:
 		// The check that an install makes as well.
 		if err := packages.CheckDirs(dir, uint32(env.Euid), *uid, *gid); err != nil { //nolint:gosec // G115: a UID fits
-			out = append(out, Result{Warn, check, err.Error() + "; until then nothing is installed, installed packages still start"})
+			out = append(out, Result{Warn, check, err.Error() + "; until then nothing is installed or pruned, installed packages still start"})
 		}
 	case env.Euid != 0 && own != int64(env.Euid):
 		out = append(out, Result{Warn, check, fmt.Sprintf("%s belongs to UID %d, MCPortal runs as UID %d and cannot install packages into it", dir, own, env.Euid)})

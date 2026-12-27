@@ -72,6 +72,7 @@ type Manager struct {
 	defPython string
 	run       Runner
 	timeout   time.Duration
+	maxLock   int // limit of the lock file in bytes
 
 	base   context.Context // lifetime of all installs; ended by Close
 	cancel context.CancelFunc
@@ -97,7 +98,7 @@ func New(ctx context.Context, opts Options) *Manager {
 	m := &Manager{
 		dir: opts.Dir, lockPath: opts.LockPath, log: opts.Logger, lookup: opts.Lookup,
 		uid: opts.ChildUID, gid: opts.ChildGID, defPython: opts.Python, run: opts.Runner, timeout: opts.Timeout,
-		flights: map[string]*flight{},
+		flights: map[string]*flight{}, maxLock: maxLockFile,
 	}
 	if m.lockPath == "" {
 		m.lockPath = filepath.Join(m.dir, "lock.json")
@@ -250,10 +251,8 @@ func (m *Manager) runInstall(base context.Context, ref Ref) error {
 	if err := os.MkdirAll(m.dir, 0o755); err != nil { //nolint:gosec // G301: the children must be able to read the packages
 		return fmt.Errorf("%w: %w", ErrInstall, err)
 	}
-	if m.uid != nil && m.gid != nil {
-		if err := CheckDirs(m.dir, self(), *m.uid, *m.gid); err != nil {
-			return fmt.Errorf("%w: nothing is installed into this directory: %w", ErrInstall, err)
-		}
+	if err := m.checkDirs(); err != nil {
+		return fmt.Errorf("%w: nothing is installed into this directory: %w", ErrInstall, err)
 	}
 	unlock, err := flock(ctx, filepath.Join(m.dir, ".install.lock"))
 	if err != nil {
@@ -386,11 +385,24 @@ func (m *Manager) installerEnv() []string {
 	)
 }
 
+// checkDirs is CheckDirs for this manager. Without a user of their own for the
+// servers there is nothing to check.
+func (m *Manager) checkDirs() error {
+	if m.uid == nil || m.gid == nil {
+		return nil
+	}
+	return CheckDirs(m.dir, self(), *m.uid, *m.gid)
+}
+
 // Prune removes install directories that no ref uses, with MCPortal's own
 // files of these packages, and returns them. With
 // dryRun it only lists them. Lock entries stay, so that a removed version can
-// be installed again from the same hashes.
+// be installed again from the same hashes. It makes the same check of the
+// packages directory as an install before it removes anything.
 func (m *Manager) Prune(ctx context.Context, keep []Ref, dryRun bool) ([]string, error) {
+	if err := m.checkDirs(); err != nil && !dryRun {
+		return nil, fmt.Errorf("nothing is removed from this directory: %w", err)
+	}
 	keepDirs := map[string]bool{}
 	for _, r := range keep {
 		keepDirs[m.installDir(r)] = true

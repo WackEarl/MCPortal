@@ -263,3 +263,41 @@ func TestRemoveTakesTheMarkerFirst(t *testing.T) {
 		t.Error("Installed = true for a half deleted install")
 	}
 }
+
+func TestLockFileHasALimit(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(t))
+	if _, err := ensure(t, m, npmRef("tool", "1.0.0", "")); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(m.lockPath)
+	must(t, err)
+	size := int(fi.Size())
+
+	read := func(limit int) error {
+		m.cached, m.maxLock = nil, limit
+		_, err := m.readLock()
+		return err
+	}
+	if err := read(size); err != nil {
+		t.Errorf("readLock at the limit error = %v", err)
+	}
+	if err := read(size - 1); !errors.Is(err, ErrLock) || !errors.Is(err, errTooLarge) {
+		t.Errorf("readLock over the limit error = %v, want ErrLock and errTooLarge", err)
+	}
+
+	// A lock that could not be read again is not written.
+	m.maxLock = size + 10
+	if _, err := ensure(t, m, npmRef("tool", "2.0.0", "")); !errors.Is(err, errTooLarge) {
+		t.Errorf("Ensure with a full lock error = %v, want errTooLarge", err)
+	}
+	if err := read(size); err != nil || !m.Installed(npmRef("tool", "1.0.0", "")) {
+		t.Errorf("the lock changed: %v", err)
+	}
+}
+
+func TestCheckDirsWithRootAsTheServersUser(t *testing.T) {
+	err := CheckDirs(t.TempDir(), 0, 0, 0)
+	if err == nil || !strings.Contains(err.Error(), "set MCPORTAL_CHILD_UID to a non-root user") || strings.Contains(err.Error(), "chown") {
+		t.Errorf("CheckDirs error = %v, want the setting to change", err)
+	}
+}

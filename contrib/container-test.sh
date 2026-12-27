@@ -291,13 +291,28 @@ step "packages: nothing is installed into a directory that the servers can write
 in_pk chmod 0777 /packages
 in_pk mcportal packages install # already there: starts as before
 in_pk mcportal doctor | tee "$work/doctor-open" || true
-grep -q '^warn  packages directory: /packages is writable for the servers.*chmod 0755.*nothing is installed' "$work/doctor-open"
+grep -q '^warn  packages directory: /packages is writable for the servers.*chmod 0755.*nothing is installed or pruned' "$work/doctor-open"
 sed 's/server-everything@2.4.1/server-memory@2026.8.31/' "$box/mcp.json" >"$box/other.json"
 chmod 0644 "$box/other.json"
 if in_pk mcportal packages install --config /test/other.json | tee "$work/refused"; then
   echo "installed into a writable directory"; exit 1
 fi
 grep -q '/packages is writable for the servers' "$work/refused"
+# The same for prune, also when a level leads somewhere else.
+tree() { in_pk sh -c 'find /packages /data -printf "%p %m %s\n" | sort'; }
+prune_refused() {
+  tree >"$work/tree"
+  if in_pk mcportal packages prune --config /test/empty.json >"$work/prune" 2>&1; then
+    cat "$work/prune"; echo "prune was not refused"; exit 1
+  fi
+  cat "$work/prune"
+  grep -q 'nothing is removed from this directory' "$work/prune"
+  tree | diff "$work/tree" -
+}
+prune_refused
+in_pk sh -c 'mv /packages/npm /packages/npm.away && ln -s /data /packages/npm'
+prune_refused
+in_pk sh -c 'rm /packages/npm && mv /packages/npm.away /packages/npm'
 in_pk chmod 0755 /packages
 
 echo

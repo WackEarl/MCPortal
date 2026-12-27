@@ -231,7 +231,7 @@ mcportal packages prune --dry-run     # install directories that no server uses 
 
 **Updating and going back.** `mcportal update` never edits `mcp.json`. It prints, per package, `update  npm:x@1.2.3 -> 1.4.0` and the `"package": "npm:x@1.4.0"` line. With `--install` the new version is installed first (and recorded in the lock file), so switching is one edited line, the reload restarts the server on files that are already there, and nothing is downloaded at that moment. Going back is the same edit in the other direction: the old version stays installed until `mcportal packages prune`, and even after a prune it is installed again from the lock, with the same hashes.
 
-**Permissions.** `/packages` must belong to MCPortal (root in the image) and must not be writable for the servers' UID, their GID or everyone. Otherwise MCPortal installs nothing into it, and the error names the path, its owner and mode and the command that corrects it, for example:
+**Permissions.** `/packages` must belong to MCPortal (root in the image) and must not be writable for the servers' UID, their GID or everyone. Otherwise MCPortal installs nothing into it and `packages prune` removes nothing (`--dry-run` still lists), and the error names the path, its owner and mode and the command that corrects it, for example:
 
 ```sh
 chown 0:0 /packages && chmod 0755 /packages
@@ -241,7 +241,7 @@ Packages that are already installed still start, and servers without `package` a
 
 **Going back to 1.2.0.** 1.2.0 does not know the marker in `/packages/.mcportal` and installs the packages again from the lock file. Its first try can fail while it deletes the existing install; the next one works. After the upgrade these installs are used as they are.
 
-**Checks.** `mcportal doctor` reports the packages directory: it must be writable for MCPortal and readable but not writable for the servers' UID; it prints the same message as a refused install. `mcportal validate` reports an invalid `package`, `bin` or `python` as the error of the server.
+**Checks.** `mcportal doctor` reports the packages directory: it must be writable for MCPortal and readable but not writable for the servers' UID; it prints the same message as a refused install or `prune`. `mcportal validate` reports an invalid `package`, `bin` or `python` as the error of the server.
 
 ## Container wake
 

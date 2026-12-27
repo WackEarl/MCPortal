@@ -252,7 +252,7 @@ func TestPackagesDirectory(t *testing.T) {
 		rs := Run(t.Context(), env)
 		wantLevel(t, rs, "packages directory", Warn, "writable for the servers")
 		wantLevel(t, rs, "packages directory", Warn, "chmod 0755")
-		wantLevel(t, rs, "packages directory", Warn, "nothing is installed, installed packages still start")
+		wantLevel(t, rs, "packages directory", Warn, "nothing is installed or pruned, installed packages still start")
 	})
 	t.Run("owned by the servers", func(t *testing.T) {
 		env := baseEnv(t)

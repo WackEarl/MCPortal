@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -531,5 +533,103 @@ func TestPruneRemovesMCPortalsOwnFilesToo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(meta(keep), "installed.json")); err != nil || !m.Installed(keep) {
 		t.Errorf("the package in use lost its files: %v", err)
+	}
+}
+
+// Prune makes the same check as an install: it deletes nothing when the servers
+// can write to the packages directory, or when a level of it is not a directory.
+func TestPruneNeedsAClosedPackagesDir(t *testing.T) {
+	uid, gid := uint32(10001), uint32(10001)
+	ref := npmRef("tool", "1.0.0", "")
+	for _, level := range []string{"", "npm", ".mcportal", ".mcportal/npm"} {
+		t.Run("level "+level, func(t *testing.T) {
+			f := newFakeRunner(t)
+			m := newTestManager(t, f)
+			if _, err := ensure(t, m, ref); err != nil {
+				t.Fatal(err)
+			}
+			// Something else, with the names that a prune deletes.
+			other := t.TempDir()
+			name := filepath.Base(m.Dir(ref))
+			for _, dir := range []string{name, filepath.Join("npm", name)} {
+				must(t, os.MkdirAll(filepath.Join(other, dir), 0o750))
+				must(t, os.WriteFile(filepath.Join(other, dir, "file"), []byte("keep"), 0o600))
+			}
+			if level == "" {
+				must(t, os.Chmod(m.dir, 0o777))
+			} else {
+				place(t, symlink, filepath.Join(m.dir, level), other)
+			}
+			before := snapshot(t, m.dir) + snapshot(t, other)
+			m2 := New(t.Context(), Options{Dir: m.dir, Runner: f, ChildUID: &uid, ChildGID: &gid})
+			t.Cleanup(m2.Close)
+
+			if _, err := m2.Prune(t.Context(), nil, true); err != nil {
+				t.Errorf("Prune dry run error = %v, want the list", err)
+			}
+			removed, err := m2.Prune(t.Context(), nil, false)
+			if err == nil || !strings.Contains(err.Error(), "nothing is removed") || len(removed) != 0 {
+				t.Errorf("Prune = %v, %v; want it refused", removed, err)
+			}
+			if level == "" {
+				if err == nil || !strings.Contains(err.Error(), "chmod 0755 '"+m.dir+"'") {
+					t.Errorf("Prune error = %v, want the command that corrects it", err)
+				}
+				if !m2.Installed(ref) {
+					t.Error("the package is not installed any more")
+				}
+			}
+			if after := snapshot(t, m.dir) + snapshot(t, other); after != before {
+				t.Errorf("Prune changed files:\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+}
+
+// snapshot lists everything below dir with its mode, and the content of files.
+func snapshot(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	must(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		var content []byte
+		if fi.Mode().IsRegular() {
+			if content, err = os.ReadFile(path); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(&b, "%s %s %q\n", fi.Mode(), path, content)
+		return nil
+	}))
+	return b.String()
+}
+
+// Every start of a package reads the lock, so it must never wait for it.
+func TestLockFileMustBeARegularFile(t *testing.T) {
+	ref := npmRef("tool", "1.0.0", "")
+	m := newTestManager(t, newFakeRunner(t))
+	if _, err := ensure(t, m, ref); err != nil {
+		t.Fatal(err)
+	}
+	// A link of the operator is fine.
+	target := filepath.Join(t.TempDir(), "packages.lock.json")
+	b, err := os.ReadFile(m.lockPath)
+	must(t, err)
+	must(t, os.WriteFile(target, b, 0o644))
+	place(t, symlink, m.lockPath, target)
+	if _, err := ensure(t, m, ref); err != nil || !m.Installed(ref) {
+		t.Errorf("Ensure with a link to the lock file error = %v", err)
+	}
+	place(t, fifo, m.lockPath, "")
+	for range 2 { // the first call must not block the next one
+		if _, err := ensure(t, m, ref); !errors.Is(err, ErrLock) || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("Ensure with a named pipe as the lock file error = %v, want ErrLock", err)
+		}
 	}
 }

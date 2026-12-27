@@ -17,6 +17,10 @@ import (
 // lockVersion is the format version of the lock file.
 const lockVersion = 1
 
+// maxLockFile bounds the lock file. It holds the resolved trees of all packages
+// that were ever installed, each up to maxRead.
+const maxLockFile = 256 << 20
+
 // ErrLock is returned when the lock file cannot be used: unreadable, of an
 // unknown version, or an entry does not match its checksum.
 var ErrLock = errors.New("package lock")
@@ -51,21 +55,31 @@ func (m *Manager) lockKey(ref Ref) string {
 }
 
 // readLock reads the lock file; a missing file is an empty lock. The parsed
-// file is cached until its size or modification time changes.
+// file is cached until its size or modification time changes. The path may be a
+// link of the operator, but it must lead to a regular file: reading never waits,
+// because every start of a package needs the lock.
 func (m *Manager) readLock() (*lockFile, error) {
-	fi, err := os.Stat(m.lockPath)
+	f, err := os.OpenFile(m.lockPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &lockFile{Version: lockVersion, Packages: map[string]lockEntry{}}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLock, err)
 	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLock, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s: %w", ErrLock, m.lockPath, errNotRegular)
+	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	if m.cached != nil && m.cachedSize == fi.Size() && m.cachedMod.Equal(fi.ModTime()) {
 		return m.cached, nil
 	}
-	b, err := os.ReadFile(m.lockPath)
+	b, err := readLimited(f, m.lockPath, m.maxLock)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLock, err)
 	}
@@ -105,7 +119,11 @@ func (m *Manager) putLock(key string, e lockEntry) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrLock, err)
 	}
-	if err := writeFileAtomic(m.lockPath, append(b, '\n'), 0o644); err != nil {
+	b = append(b, '\n')
+	if len(b) > m.maxLock { // it could not be read again
+		return fmt.Errorf("%w: %s would be %w with %s: larger than %d MiB", ErrLock, m.lockPath, errTooLarge, key, m.maxLock>>20)
+	}
+	if err := writeFileAtomic(m.lockPath, b, 0o644); err != nil {
 		return fmt.Errorf("%w: %w", ErrLock, err)
 	}
 	return nil
