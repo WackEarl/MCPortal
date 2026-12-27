@@ -16,7 +16,7 @@ cleanup() {
     echo "== container log (the test failed)"
     docker logs "$name" 2>&1 | tail -n 80 || true
   fi
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f -v "$name" "$name-packages" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -156,6 +156,149 @@ docker stop "$name" >/dev/null
 code="$(docker inspect -f '{{.State.ExitCode}}' "$name")"
 echo "exit code $code after $(( $(date +%s) - start ))s"
 [ "$code" = "0" ]
+
+# --- fixed packages: the layout of /packages ---------------------------------
+# A container that only waits; every step runs the command line in it, with the
+# capabilities of the recommended setup.
+pk="$name-packages"
+box="$work/box"
+mkdir -p "$box/bin"
+chmod 0755 "$box" "$box/bin"
+cp "$work/mcp.json" "$box/mcp.json"
+echo '{"mcpServers": {}}' >"$box/empty.json"
+# An npm and uv that put other things at the names of the install directory,
+# before and after the real program. What and where: /tmp/kind and /tmp/names.
+cat >"$box/bin/npm" <<'SH'
+#!/bin/sh
+place() {
+  while read -r n; do
+    rm -rf -- "$n"
+    case "$(cat /tmp/kind)" in
+      link) ln -s /data/sentinel "$n" ;;
+      pipe) mkfifo "$n" ;;
+    esac
+  done </tmp/names
+}
+place
+timeout -k 1 20 "/usr/local/bin/$(basename "$0")" "$@"
+place
+exit 0
+SH
+cp "$box/bin/npm" "$box/bin/uv"
+# A process of another server that does the same all the time.
+cat >"$box/neighbour" <<'SH'
+#!/bin/sh
+while :; do
+  for dir in /packages/npm/* /packages/pypi/*; do
+    while read -r n; do
+      ln -sf /data/sentinel "$dir/$n" 2>/dev/null && echo "$dir/$n" >/tmp/placed
+    done </tmp/names
+  done
+done
+SH
+# Watches the modes while an install runs.
+cat >"$box/watch" <<'SH'
+#!/bin/sh
+while [ ! -e /tmp/stop ]; do
+  find /packages -user 0 -perm -0002 ! -type l 2>/dev/null >>/tmp/open
+  find /packages -mindepth 2 -maxdepth 2 -user 0 -group 10001 -perm 0775 2>/dev/null >>/tmp/during
+done
+SH
+chmod 0755 "$box"/bin/* "$box/neighbour" "$box/watch"
+chmod 0644 "$box"/*.json
+docker run -d --name "$pk" -v "$box:/test:ro" -e MCPORTAL_CONFIG=/test/mcp.json \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+  --security-opt no-new-privileges:true --entrypoint sleep "$image" infinity >/dev/null
+in_pk() { docker exec "$pk" "$@"; }
+nothing_open() {
+  in_pk find /packages -user 0 -perm -0002 ! -type l >"$work/open"
+  if [ -s "$work/open" ]; then echo "writable for everyone:"; cat "$work/open"; exit 1; fi
+}
+nothing_left() {
+  in_pk sh -c 'ls -A /packages/npm /packages/pypi /packages/.mcportal/npm /packages/.mcportal/pypi' | tee "$work/left"
+  if grep -q '[@=]' "$work/left"; then echo "prune left something"; exit 1; fi
+}
+
+step "packages: a fresh install, modes during and after it"
+docker exec -d "$pk" /test/watch
+in_pk mcportal packages install
+in_pk touch /tmp/stop
+in_pk sh -c 'sort -u /tmp/during; if [ -s /tmp/open ]; then sort -u /tmp/open; exit 1; fi; test -s /tmp/during'
+nothing_open
+in_pk sh -c 'stat -c "%u:%g %a %n" /packages /packages/* /packages/npm/* /packages/pypi/* /packages/.mcportal /packages/.mcportal/* /packages/.mcportal/*/* /packages/.mcportal/*/*/*' | tee "$work/layout"
+if grep -v '^0:0 [67][45][45] ' "$work/layout" | grep -v '^0:10001 755 /packages/[a-z]*/' | grep -v '^0:0 600 /packages/.install.lock'; then
+  echo "unexpected owner or mode"; exit 1
+fi
+[ "$(grep -c '^0:10001 755 ' "$work/layout")" = "2" ]
+[ "$(grep -c '^0:0 644 .*/installed.json$' "$work/layout")" = "2" ]
+
+step "packages: a restart installs nothing again"
+docker restart -t 1 "$pk" >/dev/null
+in_pk mcportal packages install 2>&1 | tee "$work/again"
+[ "$(grep -c '^installed ' "$work/again")" = "2" ]
+if grep -q 'installing package' "$work/again"; then echo "installed again"; exit 1; fi
+
+step "packages: one prune removes the installs with MCPortal's files, and they install again"
+in_pk mcportal packages prune --config /test/empty.json
+nothing_left
+in_pk mcportal packages install
+nothing_open
+
+step "packages: other things at the names of the install directory"
+in_pk cp /packages/lock.json /tmp/lock.json
+in_pk sh -c 'umask 077; echo keep >/data/sentinel'
+sentinel() { in_pk sh -c 'stat -c "%u:%g %a" /data/sentinel; sha256sum /data/sentinel'; }
+sentinel | tee "$work/sentinel"
+round() { # <link|pipe> <with|without> the lock; the names come from stdin
+  echo "-- $1, $2 the lock"
+  docker exec -i "$pk" sh -c 'cat >/tmp/names'
+  in_pk sh -c "echo $1 >/tmp/kind"
+  in_pk mcportal packages prune --config /test/empty.json
+  nothing_left
+  [ "$2" = "with" ] || in_pk rm -f /packages/lock.json
+  code=0
+  timeout 240 docker exec -e PATH=/test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$pk" \
+    mcportal packages install >"$work/round" 2>&1 || code=$?
+  tail -n 25 "$work/round" | cut -c1-300
+  if [ "$code" != "0" ] && [ "$code" != "1" ]; then echo "packages install ended with $code"; exit 1; fi
+  sentinel | diff "$work/sentinel" -
+  nothing_open
+}
+# The names of the markers: they do not get in the way of an install.
+for kind in link pipe; do
+  for lock in with without; do
+    printf '%s\n' .mcportal-installed installed.json | round "$kind" "$lock"
+    [ "$(grep -c '^installed ' "$work/round")" = "2" ]
+  done
+done
+# All names, with the other process running: an install may fail, but it ends
+# and changes nothing else.
+docker exec -d -u "$child" "$pk" /test/neighbour
+for kind in link pipe; do
+  for lock in without with; do
+    printf '%s\n' .mcportal-installed installed.json package.json package-lock.json requirements.in requirements.txt | round "$kind" "$lock"
+    # The next round needs a lock again.
+    [ "$lock" = "with" ] || in_pk sh -c 'test -e /packages/lock.json || cp /tmp/lock.json /packages/lock.json'
+  done
+done
+in_pk test -s /tmp/placed
+docker restart -t 1 "$pk" >/dev/null # ends the other process
+in_pk mcportal packages install
+[ "$(in_pk mcportal packages list | grep -c ' installed$')" = "2" ]
+sentinel | diff "$work/sentinel" -
+
+step "packages: nothing is installed into a directory that the servers can write to"
+in_pk chmod 0777 /packages
+in_pk mcportal packages install # already there: starts as before
+in_pk mcportal doctor | tee "$work/doctor-open" || true
+grep -q '^warn  packages directory: /packages is writable for the servers.*chmod 0755.*nothing is installed' "$work/doctor-open"
+sed 's/server-everything@2.4.1/server-memory@2026.8.31/' "$box/mcp.json" >"$box/other.json"
+chmod 0644 "$box/other.json"
+if in_pk mcportal packages install --config /test/other.json | tee "$work/refused"; then
+  echo "installed into a writable directory"; exit 1
+fi
+grep -q '/packages is writable for the servers' "$work/refused"
+in_pk chmod 0755 /packages
 
 echo
 echo "container test passed"
