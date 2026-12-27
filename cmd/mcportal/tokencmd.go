@@ -18,11 +18,16 @@ const tokenUsage = `usage:
   mcportal token list         list the bots
   mcportal token rotate BOT   replace the token of a bot and print it once
   mcportal token revoke BOT   disable a bot
+  mcportal token rename OLD NEW [--config FILE] [--yes]
+                              give a bot a new name; the token stays
 `
 
 // tokenCmd manages the bots' Bearer tokens. Only their SHA-256 is stored;
 // a token is shown once, when it is created or rotated.
 func tokenCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) > 0 && args[0] == "rename" {
+		return tokenRenameCmd(ctx, args[1:], stdout, stderr, getenv)
+	}
 	var sub, bot string
 	switch {
 	case len(args) == 1 && args[0] == "list":
