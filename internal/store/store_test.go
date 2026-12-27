@@ -22,6 +22,20 @@ func openTest(t *testing.T) (*Store, string) {
 	return s, dir
 }
 
+// A consumed single-call grant must survive power loss, so every commit has to
+// be synced to disk (FULL = 2); in WAL mode NORMAL (1) does not sync the commit.
+func TestSynchronousIsFull(t *testing.T) {
+	s, _ := openTest(t)
+	level, err := s.Synchronous(t.Context())
+	if err != nil || level != 2 {
+		t.Errorf("Synchronous() = %d, %v, want 2 (FULL)", level, err)
+	}
+	mode, err := s.JournalMode(t.Context())
+	if err != nil || mode != "wal" {
+		t.Errorf("JournalMode() = %q, %v, want wal", mode, err)
+	}
+}
+
 func TestOpenWALAndPermissions(t *testing.T) {
 	s, dir := openTest(t)
 	mode, err := s.JournalMode(t.Context())
