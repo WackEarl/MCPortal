@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -41,6 +42,7 @@ func (nopCloser) Close() error { return nil }
 
 // Container is the state of a fake container.
 type Container struct {
+	ID      string
 	Name    string
 	Labels  map[string]string
 	Body    map[string]any // the create request
@@ -56,10 +58,24 @@ type container struct {
 	cancel context.CancelFunc
 }
 
-func newContainer(name string, labels map[string]string, body map[string]any) *container {
+// put adds a container with a new ID. The caller holds s.mu.
+func (s *Server) put(name string, labels map[string]string, body map[string]any) *container {
+	s.lastID++
 	c := &container{cancel: func() {}}
-	c.Name, c.Labels, c.Body = name, labels, body
+	c.ID, c.Name, c.Labels, c.Body = fmt.Sprintf("%064x", s.lastID), name, labels, body
+	s.containers[name] = c
 	return c
+}
+
+// find returns the container with this ID or name, nil if there is none. The
+// caller holds s.mu.
+func (s *Server) find(ref string) *container {
+	for _, c := range s.containers {
+		if c.ID == ref {
+			return c
+		}
+	}
+	return s.containers[ref]
 }
 
 // Server is the fake daemon. The exported fields may be set before the
@@ -75,11 +91,14 @@ type Server struct {
 	// AttachStatus, StartStatus and RemoveStatus make that call fail with the
 	// status (and a Docker style message) instead of doing its work.
 	AttachStatus, StartStatus, RemoveStatus int
+	// RemoveDelay is how long a remove takes before it has any effect.
+	RemoveDelay time.Duration
 
 	t          testing.TB
 	mu         sync.Mutex
 	images     map[string]bool
 	containers map[string]*container
+	lastID     int
 	calls      []string
 	removed    []Container
 	wg         sync.WaitGroup
@@ -134,7 +153,7 @@ func (s *Server) AddImage(ref string) {
 func (s *Server) AddContainer(name string, labels map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.containers[name] = newContainer(name, labels, nil)
+	s.put(name, labels, nil)
 }
 
 // Calls returns "METHOD /path" of every request, in order.
@@ -201,13 +220,12 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			labels[k], _ = v.(string)
 		}
 	}
-	s.containers[name] = newContainer(name, labels, body)
-	reply(w, http.StatusCreated, map[string]string{"Id": name})
+	reply(w, http.StatusCreated, map[string]string{"Id": s.put(name, labels, body).ID})
 }
 
 func (s *Server) lookup(w http.ResponseWriter, name string) *container {
-	c, ok := s.containers[name]
-	if !ok {
+	c := s.find(name)
+	if c == nil {
 		msg(w, http.StatusNotFound, "No such container: %s", name)
 		return nil
 	}
@@ -222,6 +240,7 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, map[string]any{
+		"Id":     c.ID,
 		"State":  map[string]any{"Running": c.Running},
 		"Config": map[string]any{"Labels": c.Labels},
 	})
@@ -316,11 +335,11 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		msg(w, s.RemoveStatus, "remove failed on purpose")
 		return
 	}
+	time.Sleep(s.RemoveDelay)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.containers[r.PathValue("name")]
-	if !ok {
-		msg(w, http.StatusNotFound, "No such container: %s", r.PathValue("name"))
+	c := s.lookup(w, r.PathValue("name"))
+	if c == nil {
 		return
 	}
 	c.cancel()

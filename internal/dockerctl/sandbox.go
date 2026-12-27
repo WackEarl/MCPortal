@@ -109,25 +109,33 @@ func (s SandboxSpec) createBody() map[string]any {
 	return body
 }
 
-// CreateSandbox creates (does not start) the container.
-func (c *Client) CreateSandbox(ctx context.Context, spec SandboxSpec) error {
+// CreateSandbox creates (does not start) the container and returns its ID.
+// The other calls take the ID as well as a name; only the ID is sure to mean
+// this container and not a later one of the same name.
+func (c *Client) CreateSandbox(ctx context.Context, spec SandboxSpec) (id string, err error) {
 	payload, err := json.Marshal(spec.createBody())
 	if err != nil {
-		return fmt.Errorf("docker create %q: %w", spec.Name, err)
+		return "", fmt.Errorf("docker create %q: %w", spec.Name, err)
 	}
 	r, err := c.send(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(spec.Name), "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return "", err
 	}
 	switch r.code {
 	case http.StatusCreated:
-		return nil
+		var created struct {
+			ID string `json:"Id"`
+		}
+		if err := json.Unmarshal(r.body, &created); err != nil || created.ID == "" {
+			return "", fmt.Errorf("docker create %q: malformed answer", spec.Name)
+		}
+		return created.ID, nil
 	case http.StatusNotFound:
-		return fmt.Errorf("docker create %q: %w", spec.Name, ErrNoSuchImage)
+		return "", fmt.Errorf("docker create %q: %w", spec.Name, ErrNoSuchImage)
 	case http.StatusConflict:
-		return fmt.Errorf("docker create %q: %w", spec.Name, ErrNameInUse)
+		return "", fmt.Errorf("docker create %q: %w", spec.Name, ErrNameInUse)
 	default:
-		return apiError("create", spec.Name, r)
+		return "", apiError("create", spec.Name, r)
 	}
 }
 
@@ -143,24 +151,26 @@ func (c *Client) send(ctx context.Context, method, path, contentType string, bod
 	return c.roundTrip(req)
 }
 
-// Labels returns the labels of the container, or ErrNoSuchContainer.
-func (c *Client) Labels(ctx context.Context, name string) (map[string]string, error) {
+// Labels returns the ID and the labels of the container, or
+// ErrNoSuchContainer.
+func (c *Client) Labels(ctx context.Context, name string) (id string, labels map[string]string, err error) {
 	r, err := c.do(ctx, http.MethodGet, containerPath(name)+"/json")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if r.code != http.StatusOK {
-		return nil, apiError("inspect", name, r)
+		return "", nil, apiError("inspect", name, r)
 	}
 	var info struct {
+		ID     string `json:"Id"`
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
 	}
-	if err := json.Unmarshal(r.body, &info); err != nil {
-		return nil, fmt.Errorf("docker inspect %q: malformed answer", name)
+	if err := json.Unmarshal(r.body, &info); err != nil || info.ID == "" {
+		return "", nil, fmt.Errorf("docker inspect %q: malformed answer", name)
 	}
-	return info.Config.Labels, nil
+	return info.ID, info.Config.Labels, nil
 }
 
 // Remove force-removes the container with its anonymous volumes. A missing

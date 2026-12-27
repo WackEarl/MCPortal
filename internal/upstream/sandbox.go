@@ -30,7 +30,8 @@ const cleanupTimeout = 15 * time.Second
 // attached standard streams of the container.
 type sandbox struct {
 	client *dockerctl.Client
-	name   string
+	name   string // for the log only
+	id     string // what every request uses: the name may belong to a later container
 	stream *dockerctl.Stream
 	grace  time.Duration
 	stderr *ringBuffer
@@ -79,46 +80,46 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 
 	// A container of an earlier run (crash, kill -9) is removed, but only a
 	// container that MCPortal itself created for this server.
-	labels, err := client.Labels(ctx, spec.Name)
+	leftover, labels, err := client.Labels(ctx, spec.Name)
 	switch {
 	case err == nil:
 		if labels[dockerctl.LabelSandbox] != srv.Name {
 			return nil, nil, fmt.Errorf("container %q exists and is not the sandbox of server %q; remove or rename it", spec.Name, srv.Name)
 		}
 		log.Warn("removing a sandbox container left over from an earlier run", "container", spec.Name)
-		if err := client.Remove(ctx, spec.Name); err != nil {
+		if err := client.Remove(ctx, leftover); err != nil {
 			return nil, nil, err
 		}
 	case !errors.Is(err, dockerctl.ErrNoSuchContainer):
 		return nil, nil, err
 	}
 
-	err = client.CreateSandbox(ctx, spec)
+	id, err := client.CreateSandbox(ctx, spec)
 	if errors.Is(err, dockerctl.ErrNoSuchImage) {
 		log.Info("pulling the sandbox image", "image", spec.Image)
 		if perr := client.PullImage(ctx, spec.Image); perr != nil {
 			return nil, nil, fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", spec.Image, perr)
 		}
-		err = client.CreateSandbox(ctx, spec)
+		id, err = client.CreateSandbox(ctx, spec)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 
 	sb := &sandbox{
-		client: client, name: spec.Name, grace: opts.Grace, log: log,
+		client: client, name: spec.Name, id: id, grace: opts.Grace, log: log,
 		stderr: newRingBuffer(stderrLimit), stopped: make(chan struct{}),
 	}
 	// Attach before start, so that nothing the container writes is lost.
-	sb.stream, err = client.Attach(ctx, spec.Name, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
+	sb.stream, err = client.Attach(ctx, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
 	if err != nil {
 		sb.removeNow(ctx)
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
 	}
-	if _, err := client.Start(ctx, spec.Name); err != nil {
+	if _, err := client.Start(ctx, id); err != nil {
 		_ = sb.stream.Close()
 		sb.removeNow(ctx)
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
 	}
 	// The container lives as long as ctx.
 	go func() {
@@ -148,7 +149,7 @@ func (w sandboxWriter) Close() error                { return w.s.CloseWrite() }
 func (s *sandbox) removeNow(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := s.client.Remove(cctx, s.name); err != nil {
+	if err := s.client.Remove(cctx, s.id); err != nil {
 		s.log.Warn("removing the sandbox container failed", "container", s.name, "error", err.Error())
 	}
 }
@@ -180,13 +181,13 @@ func (s *sandbox) shutdown(ctx context.Context) {
 			select {
 			case <-s.stream.Done():
 			default:
-				if err := s.client.Stop(cctx, s.name, max(grace, time.Second)); err != nil {
+				if err := s.client.Stop(cctx, s.id, max(grace, time.Second)); err != nil {
 					s.log.Warn("stopping the sandbox container failed", "container", s.name, "error", err.Error())
 				}
 			}
 		}
 		_ = s.stream.Close()
-		if err := s.client.Remove(cctx, s.name); err != nil {
+		if err := s.client.Remove(cctx, s.id); err != nil {
 			s.log.Warn("removing the sandbox container failed", "container", s.name, "error", err.Error())
 		}
 	})

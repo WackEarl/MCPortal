@@ -217,6 +217,9 @@ type Supervisor struct {
 
 	cpu *procmem.CPUMeter
 
+	// containers knows which sessions use the containers of "wake".
+	containers *containerUse
+
 	// The templates (servers with bot variables) and their instances, see
 	// instances.go. instMu guards all of them; it is taken before mu.
 	instMu      sync.Mutex
@@ -234,6 +237,7 @@ func New(opts Options) *Supervisor {
 	opts.defaults()
 	return &Supervisor{
 		cpu:         procmem.NewCPUMeter(),
+		containers:  newContainerUse(),
 		tmpls:       map[string]*template{},
 		insts:       map[string]*instance{},
 		failedFiles: map[string][]config.SecretFile{},

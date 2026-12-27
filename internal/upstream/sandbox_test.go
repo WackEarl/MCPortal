@@ -157,6 +157,104 @@ func TestSandboxRefusesForeignContainer(t *testing.T) {
 	}
 }
 
+// A session only ever touches the container it created: ending it leaves a
+// newer container of the same name alone, however it ends.
+func TestSandboxOwnership(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, s *Session, cancel context.CancelFunc){
+		"close": func(t *testing.T, s *Session, _ context.CancelFunc) {
+			t.Helper()
+			if err := s.Close(t.Context()); err != nil {
+				t.Errorf("Close() error = %v", err)
+			}
+		},
+		"context": func(t *testing.T, s *Session, cancel context.CancelFunc) {
+			t.Helper()
+			cancel()
+			s.kid.shutdown(t.Context()) // waits for the shutdown the context started
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := fakedocker.New(t)
+			d.AddImage(sandboxImage)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			oldS := connect(ctx, t, sandboxServer(), sandboxOpts(d))
+			// The upstream package does not coordinate sessions (the supervisor
+			// does): the second one takes the first for a left-over.
+			newS := connect(t.Context(), t, sandboxServer(), sandboxOpts(d))
+			cur, ok := d.Container(SandboxName("box"))
+			if !ok {
+				t.Fatal("no container")
+			}
+			end(t, oldS, cancel)
+			if got, ok := d.Container(SandboxName("box")); !ok || got.ID != cur.ID || !got.Running {
+				t.Fatalf("container after the old session ended = %+v, %v; want %s running", got, ok, cur.ID)
+			}
+			res, err := newS.Call(t.Context(), "echo", map[string]any{"text": "hi"}, 5*time.Second)
+			if err != nil || resultText(t, res) != "hi" {
+				t.Errorf("Call() on the new session = %v, %v", res, err)
+			}
+		})
+	}
+}
+
+// Every request about a container carries its ID; the name is only used to
+// create it and to look for a left-over.
+func TestSandboxOwnershipRequestsUseTheID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup   func(*fakedocker.Server)
+		wantErr bool
+		want    []string // the requests about the created container
+	}{
+		"stubborn server": {
+			setup: func(d *fakedocker.Server) {
+				d.Program = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) {
+					fakedocker.MCPProgram(ctx, stdin, stdout, stderr)
+					<-ctx.Done() // ignores the end of stdin
+				}
+			},
+			want: []string{"POST attach", "GET json", "POST start", "POST stop", "DELETE"},
+		},
+		"failed attach": {
+			setup:   func(d *fakedocker.Server) { d.AttachStatus = 500 },
+			wantErr: true,
+			want:    []string{"POST attach", "DELETE"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := fakedocker.New(t)
+			d.AddImage(sandboxImage)
+			d.AddContainer(SandboxName("box"), map[string]string{dockerctl.LabelSandbox: "box"})
+			leftover, _ := d.Container(SandboxName("box"))
+			tc.setup(d)
+			opts := sandboxOpts(d)
+			opts.Grace = 50 * time.Millisecond
+			s, err := NewConnector(opts).Connect(t.Context(), sandboxServer(), 5*time.Second)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			if s != nil {
+				_ = s.Close(t.Context()) // the server had to be stopped; only the requests matter
+			}
+			removed := d.Removed()
+			if len(removed) != 2 || removed[0].ID != leftover.ID {
+				t.Fatalf("removed = %+v, want the left-over and the container", removed)
+			}
+			var got []string
+			for _, c := range d.Calls() {
+				if method, op, ok := strings.Cut(c, " /containers/"+removed[1].ID); ok {
+					got = append(got, method+strings.Replace(op, "/", " ", 1))
+				} else if strings.Contains(c, SandboxName("box")) && c != "GET /containers/"+SandboxName("box")+"/json" {
+					t.Errorf("request by name: %s", c)
+				}
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("requests with the ID (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestSandboxPullsAMissingImage(t *testing.T) {
 	d := fakedocker.New(t)
 	s := connect(t.Context(), t, sandboxServer(), sandboxOpts(d))

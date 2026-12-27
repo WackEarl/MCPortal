@@ -98,32 +98,36 @@ func TestSandboxLifecycleAgainstTheFake(t *testing.T) {
 	c := New(d.URL, nil)
 	ctx := t.Context()
 
-	if err := c.CreateSandbox(ctx, testSpec()); err != nil {
+	id, err := c.CreateSandbox(ctx, testSpec())
+	if err != nil {
 		t.Fatalf("CreateSandbox() error = %v", err)
 	}
-	if err := c.CreateSandbox(ctx, testSpec()); !errors.Is(err, ErrNameInUse) {
+	if got, ok := d.Container("mcportal-sandbox-demo"); !ok || id == "" || id != got.ID {
+		t.Errorf("CreateSandbox() = %q, want the ID of the container (%q)", id, got.ID)
+	}
+	if _, err := c.CreateSandbox(ctx, testSpec()); !errors.Is(err, ErrNameInUse) {
 		t.Errorf("second CreateSandbox() error = %v, want ErrNameInUse", err)
 	}
-	labels, err := c.Labels(ctx, "mcportal-sandbox-demo")
-	if err != nil || labels[LabelSandbox] != "demo" {
-		t.Errorf("Labels() = %v, %v", labels, err)
+	gotID, labels, err := c.Labels(ctx, "mcportal-sandbox-demo")
+	if err != nil || gotID != id || labels[LabelSandbox] != "demo" {
+		t.Errorf("Labels() = %q, %v, %v; want the ID %q", gotID, labels, err, id)
 	}
-	if _, err := c.Labels(ctx, "nope"); !errors.Is(err, ErrNoSuchContainer) {
+	if _, _, err := c.Labels(ctx, "nope"); !errors.Is(err, ErrNoSuchContainer) {
 		t.Errorf("Labels(nope) error = %v, want ErrNoSuchContainer", err)
 	}
 	spec := testSpec()
 	spec.Name, spec.Image = "other", "example/missing@sha256:"+strings.Repeat("a", 64)
-	if err := c.CreateSandbox(ctx, spec); !errors.Is(err, ErrNoSuchImage) {
+	if _, err := c.CreateSandbox(ctx, spec); !errors.Is(err, ErrNoSuchImage) {
 		t.Errorf("CreateSandbox(missing image) error = %v, want ErrNoSuchImage", err)
 	}
 
 	var stderr bytes.Buffer
-	st, err := c.Attach(ctx, "mcportal-sandbox-demo", &stderr)
+	st, err := c.Attach(ctx, id, &stderr)
 	if err != nil {
 		t.Fatalf("Attach() error = %v", err)
 	}
 	defer st.Close()
-	if started, err := c.Start(ctx, "mcportal-sandbox-demo"); err != nil || !started {
+	if started, err := c.Start(ctx, id); err != nil || !started {
 		t.Fatalf("Start() = %v, %v", started, err)
 	}
 	// The fake server speaks MCP: an initialize request gets an answer on
@@ -156,10 +160,10 @@ func TestSandboxLifecycleAgainstTheFake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream did not end after stdin was closed")
 	}
-	if err := c.Remove(ctx, "mcportal-sandbox-demo"); err != nil {
+	if err := c.Remove(ctx, id); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
-	if err := c.Remove(ctx, "mcportal-sandbox-demo"); err != nil {
+	if err := c.Remove(ctx, id); err != nil {
 		t.Errorf("Remove() of a missing container error = %v, want nil", err)
 	}
 	removed := d.Removed()
@@ -174,7 +178,7 @@ func TestPullImage(t *testing.T) {
 	if err := c.PullImage(t.Context(), testImage); err != nil {
 		t.Fatalf("PullImage() error = %v", err)
 	}
-	if err := c.CreateSandbox(t.Context(), testSpec()); err != nil {
+	if _, err := c.CreateSandbox(t.Context(), testSpec()); err != nil {
 		t.Errorf("CreateSandbox() after the pull error = %v", err)
 	}
 
