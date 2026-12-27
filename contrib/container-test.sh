@@ -310,10 +310,11 @@ prune_refused() {
   tree | diff "$work/tree" -
 }
 prune_refused
+in_pk chmod 0755 /packages
 in_pk sh -c 'mv /packages/npm /packages/npm.away && ln -s /data /packages/npm'
 prune_refused
+grep -q 'directory: /packages/npm ' "$work/prune"
 in_pk sh -c 'rm /packages/npm && mv /packages/npm.away /packages/npm'
-in_pk chmod 0755 /packages
 
 echo
 echo "container test passed"
