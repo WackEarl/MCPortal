@@ -405,7 +405,7 @@ By default every bot reaches every server. The optional top-level object `bots` 
 
 **Hot reload:** the lists are part of `mcp.json` and follow the file's reload; they take effect for the next request, also on sessions that are already open, and before the servers of the new config are started or stopped.
 
-### 12.3a Roles (unreleased)
+### 12.3a Roles (in v1.2)
 A role says which servers and tools a bot sees; bots get a role instead of a list each. The optional top-level fields `roles` and `defaultRole`, and the role format of an entry in `bots`, come on top of 12.3, which stays as it is (the legacy format).
 
 ```json
@@ -453,7 +453,7 @@ What a bot sends never takes part: not an argument, a header, a query parameter 
 
 Not part of this stage (variables and labels came with 12.3b): an unlock or `rateLimit` overlay per role, a limit of the meta-tools per role, and splitting the config into several files.
 
-### 12.3b Bot variables and per-bot instances (unreleased)
+### 12.3b Bot variables and per-bot instances (in v1.2)
 A server can be written once for all bots and still connect with the identity of each bot (`vikunja` instead of `vikunja-gary`, `vikunja-cody`, …). Stage C of the roles (#515), part 1: the config. A server that uses a bot variable is a **template** (`perBot: true` in `list_servers`).
 
 **Instances per bot (part 2).** The supervisor keeps one *instance* per template and bot, resolved with `Server.ForBot` from the role and labels of the bot in the current config. Instances are lazy: nothing is started at load, an instance connects on the first call (or `wake_server`) of a bot that may use the server, and has its own idle sleep (`idleMinutes`); there is no background reconnect and no status callback. The bot is always the authenticated bot of the request (`auth.Bot`), never a header, query, argument or meta field. Bots whose resolved server is identical (same URL, headers and file contents) share one instance, so `sleep_server` of one of them also ends the session of all of these bots, as for a server without bot variables, which has one session for all bots. A bot without the server in its role gets `unknown_server` and no instance is created. The template itself stays as a *shell*: a server with the `config_error` `bot variables: the server is resolved per bot and has no instance without one` for callers that have no bot (internal lists); `list_servers` shows the status of the instance of the caller. At most `MCPORTAL_MAX_BOT_INSTANCES` instances (default 64, 1 to 4096) exist at once; a bot that would exceed it gets the error `config_error` (`server "<name>" has too many instances for bots and none is free for this one; tell the operator`), which does not name the setting, and the operator log has the warning `bot instance limit reached; raise MCPORTAL_MAX_BOT_INSTANCES`. At every load and reload all bound bots are resolved again: an instance whose resolved server changed is replaced, one that no bot needs is closed, a bot whose file is missing or whose value is invalid gets a `config_error` naming the field or the variable, never a value. The files that instances read (`${file:…}`, also missing ones) are watched, and a change triggers a reload. Tool pins and the tools snapshot belong to the logical server (the hash of the template), not to the instance.
@@ -476,7 +476,7 @@ A server can be written once for all bots and still connect with the identity of
 
 **Dry run.** `mcportal validate` prints a template as `ok <server> (http, template)` and the note `server "X" is a template: N bots resolve to M instances` (the bots with an entry in the config that may use it).
 
-### 12.3c Changes to a bot without a new token (unreleased)
+### 12.3c Changes to a bot without a new token (in v1.2)
 
 A new token is only ever the result of `token create` and `token rotate`. Everything else about an existing bot changes without one:
 
