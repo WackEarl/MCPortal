@@ -657,7 +657,7 @@ func (sv *Supervisor) Wake(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if cfg := s.info().Config; cfg.Kind == config.KindHTTP && cfg.Wake == nil && !s.lazy {
+	if alwaysConnected(s.info().Config, s.lazy) {
 		return ErrAlwaysRunning
 	}
 	r, err := s.acquire(ctx)
@@ -678,6 +678,11 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 	if s == nil {
 		return nil // a template without an instance of the bot sleeps
 	}
+	return sleepServer(ctx, s)
+}
+
+// sleepServer tells the actor of s to sleep and waits until it does.
+func sleepServer(ctx context.Context, s *server) error {
 	reply := make(chan error, 1)
 	if err := s.send(ctx, sleepCmd{reply: reply}); err != nil {
 		return err
@@ -690,6 +695,43 @@ func (sv *Supervisor) Sleep(ctx context.Context, name string) error {
 	case <-s.done:
 		return ErrStopped
 	}
+}
+
+// SleepAfterUnlock puts to sleep what nobody has a use for after grants of
+// the server name ended: ended are the bots that lost one, holders those that
+// hold one now. An on-demand server sleeps once there is no holder; a server
+// that stays connected is left alone. Of a template only the instances of the
+// ended bots sleep, each unless one of its bots is a holder. A server that is
+// gone and a supervisor that has stopped are no error.
+func (sv *Supervisor) SleepAfterUnlock(ctx context.Context, name string, ended, holders []string) error {
+	idle, template := sv.idleInstances(name, ended, holders)
+	if !template {
+		if len(holders) > 0 {
+			return nil
+		}
+		s, err := sv.lookup(name)
+		if err == nil && !alwaysConnected(s.info().Config, s.lazy) {
+			err = sv.Sleep(ctx, name)
+		}
+		return sleepFailure(ctx, err)
+	}
+	// Sleeping waits for running calls: without instMu, and all at once.
+	errs := make([]error, len(idle))
+	var wg sync.WaitGroup
+	for i, s := range idle {
+		wg.Go(func() { errs[i] = sleepFailure(ctx, sleepServer(ctx, s)) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// sleepFailure drops the errors that only say that there is nothing left to
+// put to sleep.
+func sleepFailure(ctx context.Context, err error) error {
+	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // Call calls a tool, waking or reconnecting the server first. If the

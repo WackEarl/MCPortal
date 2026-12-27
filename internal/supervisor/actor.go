@@ -184,7 +184,13 @@ func (a *actor) onDemand() bool {
 // alwaysConnected reports whether the server is connected from the start
 // and reconnected in the background.
 func (a *actor) alwaysConnected() bool {
-	return !a.s.lazy && a.cfg.Kind == config.KindHTTP && a.cfg.Wake == nil
+	return alwaysConnected(a.cfg, a.s.lazy)
+}
+
+// alwaysConnected reports whether a server is not on demand: an HTTP server
+// without "wake" keeps its connection. The instances of a template are lazy.
+func alwaysConnected(cfg *config.Server, lazy bool) bool {
+	return !lazy && cfg.Kind == config.KindHTTP && cfg.Wake == nil
 }
 
 func (a *actor) handle(ctx context.Context, cmd any) {

@@ -232,6 +232,31 @@ func (sv *Supervisor) release(bot string, b *binding) {
 	}()
 }
 
+// idleInstances reports whether name is a template and returns the instances
+// of the bots ended that no holder shares, each once. A bot without an
+// instance gets none.
+func (sv *Supervisor) idleInstances(name string, ended, holders []string) ([]*server, bool) {
+	sv.instMu.Lock()
+	defer sv.instMu.Unlock()
+	t := sv.tmpls[name]
+	if t == nil {
+		return nil, false
+	}
+	var idle []*server
+	for _, bot := range ended {
+		b := t.bots[bot]
+		if b == nil {
+			continue
+		}
+		in := sv.insts[b.key]
+		held := slices.ContainsFunc(holders, func(h string) bool { _, ok := in.bots[h]; return ok })
+		if !held && !slices.Contains(idle, in.srv) {
+			idle = append(idle, in.srv)
+		}
+	}
+	return idle, true
+}
+
 // syncTemplates makes the templates follow cfg after a reload: a server that
 // is gone or no template any more loses its instances, and every bound bot is
 // resolved again, so that a changed secret file, label or role takes effect,
