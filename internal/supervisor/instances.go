@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -236,11 +235,17 @@ func (sv *Supervisor) release(bot string, b *binding) {
 // syncTemplates makes the templates follow cfg after a reload: a server that
 // is gone or no template any more loses its instances, and every bound bot is
 // resolved again, so that a changed secret file, label or role takes effect,
-// and only an instance whose resolved parameters changed is replaced.
+// and only an instance whose resolved parameters changed is replaced. A bot
+// that may no longer use the server loses its instance.
 func (sv *Supervisor) syncTemplates(cfg *config.Config) {
 	sv.instMu.Lock()
 	defer sv.instMu.Unlock()
 	sv.cur = cfg
+	// Forget the files of failed resolutions: a bot without an instance is
+	// resolved again at its next call, so an old state would only make the
+	// watcher reload at every poll. A bound bot that fails below is recorded
+	// again, in the state of now.
+	clear(sv.failedFiles)
 	for name, t := range sv.tmpls {
 		next := cfg.Servers[name]
 		if next == nil || !next.PerBot || next.Error != "" {
@@ -248,14 +253,19 @@ func (sv *Supervisor) syncTemplates(cfg *config.Config) {
 				sv.release(bot, b)
 			}
 			delete(sv.tmpls, name)
-			for k := range sv.failedFiles {
-				if strings.HasPrefix(k, name+"\x00") {
-					delete(sv.failedFiles, k)
-				}
-			}
 			continue
 		}
 		t.cfg = next
+		for _, bot := range slices.Sorted(maps.Keys(t.bots)) {
+			if !cfg.Access.Allows(bot, name) {
+				sv.opts.Logger.Info("bot instance released: the bot may no longer use the server", "server", name, "bot", bot)
+				sv.release(bot, t.bots[bot])
+				delete(t.bots, bot)
+			}
+		}
+	}
+	// Only now, when every place that became free is free: resolve the rest.
+	for name, t := range sv.tmpls {
 		for _, bot := range slices.Sorted(maps.Keys(t.bots)) {
 			if err := sv.bind(name, t, bot); err != nil {
 				sv.opts.Logger.Warn("bot instance not kept after a reload", "server", name, "bot", bot, "error", err.Error())
@@ -311,7 +321,9 @@ func (sv *Supervisor) infoFor(bot, name string) (Info, error) {
 	sv.instMu.Lock()
 	t := sv.tmpls[name]
 	var in *server
+	var cfg *config.Server // a reload replaces t.cfg
 	if t != nil {
+		cfg = t.cfg
 		if b := t.bots[bot]; b != nil {
 			in = sv.insts[b.key].srv
 		}
@@ -320,12 +332,12 @@ func (sv *Supervisor) infoFor(bot, name string) (Info, error) {
 	if t == nil || bot == "" {
 		return sv.withPins(s.info()), nil
 	}
-	info := Info{Name: name, Config: t.cfg, Status: StatusSleeping}
+	info := Info{Name: name, Config: cfg, Status: StatusSleeping}
 	if in != nil {
 		info = in.info()
-		info.Config = t.cfg
+		info.Config = cfg
 		_, info.Since, info.LastError = in.state()
-	} else if tools, ok := sv.snapshotTools(name, t.cfg); ok {
+	} else if tools, ok := sv.snapshotTools(name, cfg); ok {
 		info.Tools, info.ToolsKnown = tools, true
 	}
 	return sv.withPins(info), nil
@@ -336,10 +348,13 @@ func (sv *Supervisor) snapshotTools(name string, cfg *config.Server) ([]*mcp.Too
 	if sv.opts.Store == nil {
 		return nil, false
 	}
-	if sv.runCtx == nil {
+	sv.instMu.Lock()
+	runCtx := sv.runCtx
+	sv.instMu.Unlock()
+	if runCtx == nil {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(sv.runCtx, snapshotReadTimeout)
+	ctx, cancel := context.WithTimeout(runCtx, snapshotReadTimeout)
 	defer cancel()
 	snap, err := sv.opts.Store.LoadSnapshot(ctx, name, cfg.SnapshotHash())
 	if err != nil {
