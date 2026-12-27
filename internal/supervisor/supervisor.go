@@ -713,13 +713,13 @@ func (sv *Supervisor) SleepAfterUnlock(ctx context.Context, name string, ended, 
 		if err == nil && !alwaysConnected(s.info().Config, s.lazy) {
 			err = sv.Sleep(ctx, name)
 		}
-		return sleepFailure(ctx, err)
+		return sleepFailure(err)
 	}
 	// Sleeping waits for running calls: without instMu, and all at once.
 	errs := make([]error, len(idle))
 	var wg sync.WaitGroup
 	for i, s := range idle {
-		wg.Go(func() { errs[i] = sleepFailure(ctx, sleepServer(ctx, s)) })
+		wg.Go(func() { errs[i] = sleepFailure(sleepServer(ctx, s)) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)
@@ -727,8 +727,8 @@ func (sv *Supervisor) SleepAfterUnlock(ctx context.Context, name string, ended, 
 
 // sleepFailure drops the errors that only say that there is nothing left to
 // put to sleep.
-func sleepFailure(ctx context.Context, err error) error {
-	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || ctx.Err() != nil {
+func sleepFailure(err error) error {
+	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
