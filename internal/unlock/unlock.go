@@ -177,9 +177,11 @@ type Options struct {
 	// ToolLocked says whether a tool of a server is locked. A time window
 	// is refused for a tool that is not. nil accepts any tool name.
 	ToolLocked func(server, tool string) bool
-	// OnGrantsEnded is called (in its own goroutine) when the last grant of
-	// a server expired, so that the server can be put to sleep.
-	OnGrantsEnded func(ctx context.Context, server string)
+	// OnGrantsEnded is called (in its own goroutine, once per server and
+	// tick) when grants of a server expired or were ended by a lowered limit,
+	// so that it can be put to sleep. ended are the bots that lost a grant,
+	// holders those that hold an active one now.
+	OnGrantsEnded func(ctx context.Context, server string, ended, holders []string)
 
 	RequestTTL      time.Duration // 10 min, validity of a pending request
 	OnceTTL         time.Duration // 10 min, validity of a single-call grant
@@ -763,32 +765,30 @@ func (s *Service) windowUntil(ctx context.Context, bot, server, tool string) (ti
 
 // clampWindows applies the current limits to the stored windows, so that the
 // overview shows what is allowed and the sweeper's expiry fires at the right
-// time. It returns the servers that lost a window.
-func (s *Service) clampWindows(ctx context.Context) []string {
+// time. It returns whose windows ended.
+func (s *Service) clampWindows(ctx context.Context) []store.BotServer {
 	grants, err := s.opts.Store.ListGrants(ctx)
 	if err != nil {
 		s.log.Error("listing grants to apply the limits failed", "error", err.Error())
 		return nil
 	}
 	seen := map[string]bool{}
-	var ended []string
+	var ended []store.BotServer
 	for _, g := range grants {
 		if g.Kind != store.KindWindow || seen[g.Server] {
 			continue
 		}
 		seen[g.Server] = true
 		limit := s.windowLimit(g.Server)
-		n, shortened, err := s.opts.Store.ClampWindows(ctx, g.Server, limit)
+		gone, shortened, err := s.opts.Store.ClampWindows(ctx, g.Server, limit)
 		if err != nil {
 			s.log.Error("applying the limit of a server to its time windows failed", "server", g.Server, "error", err.Error())
 			continue
 		}
-		if n+shortened > 0 {
-			s.log.Info("time windows cut to the current limit of the server", "server", g.Server, "ended", n, "shortened", shortened, "maxMinutes", int(limit/time.Minute))
+		if len(gone)+shortened > 0 {
+			s.log.Info("time windows cut to the current limit of the server", "server", g.Server, "botsEnded", len(gone), "shortened", shortened, "maxMinutes", int(limit/time.Minute))
 		}
-		if n > 0 {
-			ended = append(ended, g.Server)
-		}
+		ended = append(ended, gone...)
 	}
 	return ended
 }
@@ -1059,25 +1059,33 @@ func (s *Service) warnCancelUnauthorized(requestID string, err error) {
 	}
 }
 
-func (s *Service) grantsEnded(ctx context.Context, servers []string) {
-	if s.opts.OnGrantsEnded == nil {
-		return
-	}
-	for _, server := range servers {
-		if has, err := s.opts.Store.HasGrants(ctx, server); err == nil && !has {
-			s.opts.OnGrantsEnded(ctx, server)
+// grantsEnded tells OnGrantsEnded, once per server, which bots lost a grant
+// and which still hold one.
+func (s *Service) grantsEnded(ctx context.Context, ended []store.BotServer) {
+	bots := map[string][]string{}
+	for _, p := range ended {
+		if !slices.Contains(bots[p.Server], p.Bot) {
+			bots[p.Server] = append(bots[p.Server], p.Bot)
 		}
+	}
+	for _, server := range slices.Sorted(maps.Keys(bots)) {
+		holders, err := s.opts.Store.GrantHolders(ctx, server)
+		if err != nil {
+			s.log.Error("reading the grants of a server after an unlock ended failed", "server", server, "error", err.Error())
+			continue
+		}
+		s.opts.OnGrantsEnded(ctx, server, bots[server], holders)
 	}
 }
 
-func (s *Service) grantsEndedAsync(ctx context.Context, wg *sync.WaitGroup, servers []string) {
-	if s.opts.OnGrantsEnded == nil || len(servers) == 0 {
+func (s *Service) grantsEndedAsync(ctx context.Context, wg *sync.WaitGroup, ended []store.BotServer) {
+	if s.opts.OnGrantsEnded == nil || len(ended) == 0 {
 		return
 	}
 	// Putting a server to sleep waits for its running calls; the sweeper
 	// must not wait for that. The goroutine ends with OnGrantsEnded, which
 	// ends with ctx.
-	wg.Go(func() { s.grantsEnded(ctx, servers) })
+	wg.Go(func() { s.grantsEnded(ctx, ended) })
 }
 
 func (s *Service) audit(ctx context.Context, e store.AuditEntry) {

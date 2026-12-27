@@ -112,8 +112,8 @@ func TestWindowGrantAndExpiry(t *testing.T) {
 		t.Error("grant still active at its expiry")
 	}
 	ended, err := s.Sweep(ctx)
-	if err != nil || len(ended) != 1 || ended[0] != "mail" {
-		t.Errorf("Sweep() = %v, %v, want [mail]", ended, err)
+	if err != nil || len(ended) != 1 || ended[0] != (BotServer{"alpha", "mail"}) {
+		t.Errorf("Sweep() = %v, %v, want alpha on mail", ended, err)
 	}
 	if ended, _ := s.Sweep(ctx); len(ended) != 0 {
 		t.Errorf("second Sweep() = %v, want none", ended)
@@ -222,8 +222,8 @@ func TestRevokeDenialAndDeliveries(t *testing.T) {
 	if _, err := s.GrantWindow(ctx, "g1", "alpha", "mail", "send", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if has, _ := s.HasGrants(ctx, "mail"); !has {
-		t.Error("HasGrants() = false after GrantWindow")
+	if holders, _ := s.GrantHolders(ctx, "mail"); len(holders) == 0 {
+		t.Error("GrantHolders() is empty after GrantWindow")
 	}
 	if n, err := s.RevokeGrants(ctx, "alpha", "mail", "alpha"); err != nil || n != 1 {
 		t.Errorf("RevokeGrants() = %d, %v, want 1", n, err)
@@ -647,5 +647,31 @@ func TestRequestKeepsItsReason(t *testing.T) {
 	}
 	if got, err := s.GetRequest(ctx, "r3"); err != nil || got.Reason != "" {
 		t.Errorf("GetRequest(r3) = %q, %v, want no reason", got.Reason, err)
+	}
+}
+
+// Sweep and ClampWindows name each bot and server once, however many grants
+// of the pair ended.
+func TestSweepAndClampReportEachPairOnce(t *testing.T) {
+	s, clk := openFake(t)
+	ctx := t.Context()
+	grant := func(id, bot, tool string, d time.Duration) {
+		t.Helper()
+		if _, err := s.GrantWindow(ctx, id, bot, "mail", tool, d, "cli", "cli"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("g1", "alpha", "send", time.Minute)
+	grant("g2", "alpha", "delete", time.Minute)
+	clk.Advance(2 * time.Minute)
+	if got, err := s.Sweep(ctx); err != nil || !slices.Equal(got, []BotServer{{"alpha", "mail"}}) {
+		t.Errorf("Sweep() = %v, %v, want alpha on mail once", got, err)
+	}
+	grant("g3", "beta", "send", time.Hour)
+	grant("g4", "beta", "delete", time.Hour)
+	clk.Advance(10 * time.Minute)
+	got, shortened, err := s.ClampWindows(ctx, "mail", 5*time.Minute)
+	if err != nil || shortened != 0 || !slices.Equal(got, []BotServer{{"beta", "mail"}}) {
+		t.Errorf("ClampWindows() = %v, %d, %v, want beta on mail once", got, shortened, err)
 	}
 }

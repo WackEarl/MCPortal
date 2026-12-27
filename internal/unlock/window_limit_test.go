@@ -39,7 +39,7 @@ func newLimitEnv(t *testing.T) *limitEnv {
 	e.locked.Store(true)
 	e.svc = New(Options{Store: st, Clock: e.clk,
 		Limits:        func(server string) (int, bool) { return int(e.max.Load()), server == "mail" && e.locked.Load() },
-		OnGrantsEnded: func(_ context.Context, server string) { e.ended <- server },
+		OnGrantsEnded: func(_ context.Context, server string, _, _ []string) { e.ended <- server },
 	})
 	if _, err := e.svc.GrantInAdvance(t.Context(), "alpha", "mail", "delete_mail", 60, "cli", "cli"); err != nil {
 		t.Fatalf("GrantInAdvance(60 min) = %v", err)

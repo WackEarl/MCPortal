@@ -206,8 +206,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	us := unlock.New(unlock.Options{
 		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), ToolLocked: toolLockedOf(sv),
-		OnGrantsEnded: func(ctx context.Context, server string) {
+		OnGrantsEnded: func(ctx context.Context, server string, _, holders []string) {
 			// On-demand servers sleep when their last unlock ended.
+			if len(holders) > 0 {
+				return
+			}
 			if err := sv.Sleep(ctx, server); err != nil && !errors.Is(err, supervisor.ErrAlwaysRunning) && !errors.Is(err, supervisor.ErrUnknownServer) {
 				log.Warn("putting the server to sleep after its last unlock failed", "server", server, "error", err.Error())
 			}
