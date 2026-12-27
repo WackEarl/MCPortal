@@ -52,6 +52,20 @@ in_image "$image" mcportal doctor | tee "$work/doctor"
 grep -q '^ok    child separation: stdio servers run as 10001:10001' "$work/doctor"
 grep -q '^ok    data directory: /data is private' "$work/doctor"
 
+step "a directory for the servers' group, with the recommended capabilities only"
+# MCPortal has no CAP_CHOWN: a helper with MCPortal's UID and the servers' GID
+# creates the directory, so that it belongs to MCPortal and to that group.
+in_image --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+  --security-opt no-new-privileges:true "$image" sh -euc '
+  grep ^CapEff: /proc/self/status
+  setpriv --reuid 0 --regid 10001 --clear-groups mkdir -m 0775 /packages/probe
+  stat -c "%u:%g %a %F" /packages/probe
+  [ "$(stat -c "%u:%g %a %F" /packages/probe)" = "0:10001 775 directory" ]
+  setpriv --reuid 10001 --regid 10001 --clear-groups touch /packages/probe/file
+  chmod 0755 /packages/probe
+  ! setpriv --reuid 10001 --regid 10001 --clear-groups touch /packages/probe/late
+  echo "group directory ok"'
+
 step "serve with the recommended hardening and the health check"
 cat >"$work/mcp.json" <<'JSON'
 {"mcpServers": {
