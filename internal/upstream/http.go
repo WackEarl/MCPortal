@@ -24,7 +24,15 @@ func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	for k, v := range h.headers {
 		req.Header.Set(k, v)
 	}
-	return h.base.RoundTrip(req)
+	res, err := h.base.RoundTrip(req)
+	// A 404 to a request with a session ID means that the server has ended
+	// the session (MCP specification). The SDK would prefer a JSON-RPC error
+	// in the body over that and keep the dead session, so the body is dropped.
+	if err == nil && res.StatusCode == http.StatusNotFound && req.Header.Get("Mcp-Session-Id") != "" {
+		_ = res.Body.Close()
+		res.Body = http.NoBody
+	}
+	return res, err
 }
 
 // maxRedirects is the limit of hops that net/http applies by default; an own
