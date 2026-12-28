@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The process is hardened before the first installer command of a package installation, as before the first stdio server.
 - A reload switches access lists and server settings together: what a bot loses is gone at once, what it gains follows when every server has its new settings, and a server that ends slowly delays neither. SPEC 3.4.
 - A read-only call that is repeated after a broken connection is checked again before it is sent. SPEC 4.3.
+- MCPortal ends within 8 s of SIGTERM also when a call, approk and an event receiver hang at the same time: all steps of the shutdown share one deadline. Before, it could take longer than the 10 s after which Docker kills the container (exit code 137). Queued events get what is left of that time, at most 5 s. SPEC 4.3, 12.5.
+- When the HTTP listener fails, MCPortal logs the cause and exits with code 1. Before, the process stayed without a port and without a log line. SPEC 4.3.
 
 ## [1.2.1] - 2026-12-27
 
