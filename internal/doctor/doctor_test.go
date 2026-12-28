@@ -3,10 +3,12 @@ package doctor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,8 +62,8 @@ func baseEnv(t *testing.T) Env {
 		SysRoot:      fakeSys(t, "lockdown,capability,landlock,yama,apparmor\n"),
 		DockerSocket: filepath.Join(t.TempDir(), "docker.sock"),
 		LookPath:     func(name string) (string, error) { return "/usr/bin/" + name, nil },
-		Command: func(_ context.Context, _ string, args ...string) (string, error) {
-			return "/opt/uv-python/cpython-" + args[len(args)-1] + "/bin/python3", nil
+		FindPython: func(_ context.Context, version string) (string, error) {
+			return "/opt/uv-python/cpython-" + version + "/bin/python3", nil
 		},
 	}
 }
@@ -342,10 +344,57 @@ func TestMissingRuntimes(t *testing.T) {
 	if len(find(rs, "python 3.12")) != 0 {
 		t.Error("python checked without uv")
 	}
+}
 
+func TestPythonVersions(t *testing.T) {
+	exit := exec.CommandContext(t.Context(), "sh", "-c", "exit 2").Run()
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		level  Level
+		detail string
+	}{
+		{"found", t.Context(), nil, OK, "/opt/uv-python/cpython-3.13/bin/python3"},
+		{"not found", t.Context(), fmt.Errorf("uv: %w", exit), Warn, "not installed for uv: servers with --python 3.13 download it or fail"},
+		{"not started", t.Context(), errors.New("operation not permitted"), Warn, "could not be checked: operation not permitted"},
+		{"ended", ended, fmt.Errorf("uv: %w", exit), Warn, "could not be checked: context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := baseEnv(t)
+			found := env.FindPython
+			env.FindPython = func(ctx context.Context, version string) (string, error) {
+				if tc.err != nil {
+					return "", tc.err
+				}
+				return found(ctx, version)
+			}
+			wantLevel(t, Run(tc.ctx, env), "python 3.13", tc.level, tc.detail)
+		})
+	}
+}
+
+// Without FindPython the uv in PATH runs, with the ids of the settings.
+func TestPythonDefault(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "uv"), []byte("#!/bin/sh\necho /opt/x/python3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	env := baseEnv(t)
+	env.FindPython = nil
+	env.Settings.ChildUID, env.Settings.ChildGID = nil, nil
+	wantLevel(t, Run(t.Context(), env), "python 3.12", OK, "/opt/x/python3")
+
+	if os.Geteuid() == 0 {
+		return // root can switch to any user
+	}
 	env = baseEnv(t)
-	env.Command = func(context.Context, string, ...string) (string, error) { return "", errors.New("exit status 2") }
-	wantLevel(t, Run(t.Context(), env), "python 3.13", Warn, "not installed")
+	env.FindPython = nil
+	wantLevel(t, Run(t.Context(), env), "python 3.12", Warn, "could not be checked")
 }
 
 func TestDocker(t *testing.T) {
