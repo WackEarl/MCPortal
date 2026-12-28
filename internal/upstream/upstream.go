@@ -53,7 +53,7 @@ const sdkLineSlack = 1 << 20
 
 // childTransport is the transport of a stdio or docker server.
 func childTransport(r io.ReadCloser, w io.WriteCloser, limit int64) *mcp.IOTransport {
-	return &mcp.IOTransport{Reader: r, Writer: w, MaxLineLength: int(limit) + sdkLineSlack}
+	return &mcp.IOTransport{Reader: &lineLimitReader{r: r, limit: limit}, Writer: w, MaxLineLength: int(limit) + sdkLineSlack}
 }
 
 // discoverProtocol is the first protocol version without ping, which

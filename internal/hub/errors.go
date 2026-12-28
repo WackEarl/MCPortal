@@ -92,6 +92,12 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 		return errorf(CodeWakeTimeout, "server %q did not start in time; try again in a minute", server)
 	case errors.Is(err, supervisor.ErrToolsChanged) && !errors.Is(err, supervisor.ErrCallInterrupted):
 		return errorf(CodeToolsChanged, "the tools of server %q changed while it started, so the call was not sent; call it again and it is checked against the new list", server)
+	case errors.Is(err, supervisor.ErrCallInterrupted) && errors.Is(err, upstream.ErrResultTooLarge):
+		var limit int64
+		if tl, ok := errors.AsType[*upstream.ResultTooLargeError](err); ok {
+			limit = tl.Limit
+		}
+		return errorf(CodeUpstreamError, "server %q sent an answer that is larger than MCPortal accepts (%d MiB), so the connection was closed; the call may have run; ask for less data", server, limit>>20)
 	case errors.Is(err, supervisor.ErrCallInterrupted):
 		return errorf(CodeUpstreamError, "the connection to server %q failed during the call, so it may or may not have run; check its effect before repeating it (the server reconnects in the background)", server)
 	case errors.Is(err, upstream.ErrCallTimeout):
