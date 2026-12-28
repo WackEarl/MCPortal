@@ -786,18 +786,19 @@ func TestReloadPublishesTheConfigBeforeTheActorTakesTheCommand(t *testing.T) {
 }
 
 // The function of WithBeforeSend runs after the server is ready and before
-// the call is sent, and only once, also when a read-only call is repeated.
-func TestBeforeSendRunsOnceBetweenStartAndSend(t *testing.T) {
+// the call is sent, every time: also before a read-only call is repeated.
+func TestBeforeSendRunsBetweenStartAndEverySend(t *testing.T) {
 	h := newHarness(t, stdioCfg)
 	var started, sent, ran atomic.Int32
 	h.conn.setConnect(func(context.Context, *config.Server) (*fakeConn, error) {
 		started.Add(1)
 		c := newFakeConn()
 		c.call = func(context.Context, string) (*mcp.CallToolResult, error) {
-			if ran.Load() != 1 {
-				t.Errorf("sent with the function run %d times, want once before sending", ran.Load())
+			n := sent.Add(1)
+			if ran.Load() != n {
+				t.Errorf("attempt %d sent with the function run %d times, want once before each", n, ran.Load())
 			}
-			if sent.Add(1) == 1 {
+			if n == 1 {
 				return nil, transportErr()
 			}
 			return &mcp.CallToolResult{}, nil
@@ -805,17 +806,16 @@ func TestBeforeSendRunsOnceBetweenStartAndSend(t *testing.T) {
 		return c, nil
 	})
 	ctx := WithBeforeSend(t.Context(), func(context.Context) error {
-		if started.Load() != 1 {
-			t.Errorf("function ran with %d starts, want the server started once", started.Load())
+		if n := ran.Add(1); started.Load() != n {
+			t.Errorf("function ran for the %d. time with %d starts, want the server started for each attempt", n, started.Load())
 		}
-		ran.Add(1)
 		return nil
 	})
 	if _, err := h.sv.Call(ctx, "s", "read", nil); err != nil {
 		t.Fatalf("Call(read) = %v", err)
 	}
-	if ran.Load() != 1 || sent.Load() != 2 {
-		t.Errorf("function ran %d times, call sent %d times, want 1 and 2", ran.Load(), sent.Load())
+	if ran.Load() != 2 || sent.Load() != 2 {
+		t.Errorf("function ran %d times, call sent %d times, want 2 and 2", ran.Load(), sent.Load())
 	}
 }
 

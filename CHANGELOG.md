@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
 - The process is hardened before the first installer command of a package installation, as before the first stdio server.
+- A reload switches access lists and server settings together: what a bot loses is gone at once, what it gains follows when every server has its new settings, and a server that ends slowly delays neither. SPEC 3.4.
+- A read-only call that is repeated after a broken connection is checked again before it is sent. SPEC 4.3.
 
 ## [1.2.1] - 2026-12-27
 

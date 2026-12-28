@@ -81,9 +81,11 @@ func (s *server) setTools(tools []*mcp.Tool, known bool) {
 	s.tools, s.toolsKnown = tools, known
 }
 
-// setConfig publishes the config that Info returns. Only Supervisor.apply
-// calls it, before it sends the reloadCmd, never the actor: the actor would
-// publish it too late (see apply).
+// setConfig publishes the config that Info returns. For a change without a
+// restart Supervisor.apply (for an instance: Supervisor.update) calls it before
+// it sends the reloadCmd, so that it does not wait for a busy actor. For a
+// restart the actor calls it when it takes the reloadCmd: the config and the
+// session change together (see apply).
 func (s *server) setConfig(cfg *config.Server) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,6 +122,9 @@ type (
 	reloadCmd  struct {
 		cfg     *config.Server
 		restart bool
+		// done is set for a restart: the actor publishes cfg and closes done
+		// once the old session is out of service (it may still be ending).
+		done chan struct{}
 	}
 )
 

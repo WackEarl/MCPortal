@@ -308,17 +308,15 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
-			// Access lists first: a tightened list must not wait for servers
-			// that are being stopped.
-			hb.SetAccess(c.Access)
-			// The rights are applied; a failed audit entry is retried at the next check.
-			reconcileAccess(ctx, log, c, db)
 			pe.setReceivers(c.Events) //nolint:contextcheck // as above
 			logConfig(log, c, docker)
 			warnUnknownBots(ctx, log, db, c.Access)
-			if _, err := sv.Reload(ctx, c); err != nil {
+			if err := switchConfig(ctx, hb, sv, c); err != nil {
 				log.Warn("config reload interrupted", "error", err.Error())
 			}
+			// After the switch: the audit log records what is in force. A failed
+			// entry is retried at the next check.
+			reconcileAccess(ctx, log, c, db)
 			installs.Go(func() { preinstall(supCtx, log, pkgs, c) })
 			hb.SetUnlockVisible(c.HasUnlock())
 		}, func(_ context.Context, err error) {
@@ -377,6 +375,18 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// switchConfig puts the access lists and the servers of c in force together: a
+// call is decided on the previous config or on c, never on the lists of one and
+// the server settings of the other. Until every server has its new settings a bot
+// may use what both configs allow, so what c takes away is gone at once. A
+// removed server that ends slowly delays neither; switchConfig returns when it
+// has ended. On an error (only on shutdown) the lists stay narrowed.
+func switchConfig(ctx context.Context, hb *hub.Hub, sv *supervisor.Supervisor, c *config.Config) error {
+	hb.NarrowAccess(c.Access)
+	_, err := sv.ReloadWith(ctx, c, func() { hb.SetAccess(c.Access) })
+	return err
 }
 
 // followInstanceFiles makes the watcher reload when a secret file of an
