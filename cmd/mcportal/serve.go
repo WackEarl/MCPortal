@@ -26,6 +26,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/doctor"
 	"github.com/WackEarl/mcportal/internal/hub"
 	"github.com/WackEarl/mcportal/internal/logging"
+	"github.com/WackEarl/mcportal/internal/packages"
 	"github.com/WackEarl/mcportal/internal/provision"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
@@ -174,12 +175,8 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	defer budget.wait("package installs", pkgs.Close)
 	pw := newPinWatch(db, log, pe.d.Emit)
 	sv := supervisor.New(supervisor.Options{
-		Containers: containers,
-		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
-			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
-			Sandbox: sandbox, Packages: pkgs,
-			MaxResultBytes: maxResultBytes(settings.MaxBodyMB),
-		})),
+		Containers:      containers,
+		Connector:       supervisor.Upstream(upstream.NewConnector(connectorOptions(log, settings, sandbox, pkgs))),
 		Store:           db,
 		Pins:            db,
 		MaxBotInstances: settings.MaxBotInstances,
@@ -685,6 +682,15 @@ func seedConfig(log *slog.Logger, path string, content []byte) {
 			perm = fmt.Sprintf("%04o", fi.Mode().Perm())
 		}
 		log.Info("no config yet: wrote the example servers as the default config; edit it to your needs, it reloads when it changes", "path", path, "action", string(mode), "mode", perm, "bytes", len(content))
+	}
+}
+
+// connectorOptions are the settings of the connections to the servers.
+func connectorOptions(log *slog.Logger, settings *config.Settings, sandbox *dockerctl.Client, pkgs *packages.Manager) upstream.Options {
+	return upstream.Options{
+		Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
+		Sandbox: sandbox, Packages: pkgs,
+		MaxResultBytes: maxResultBytes(settings.MaxBodyMB),
 	}
 }
 

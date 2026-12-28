@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On the request page, Deny no longer asks for a duration. Before, a request whose arguments are too large for a single call could only be denied after choosing one, and with `maxMinutes: 0` not at all.
+- The box of the arguments on the request page can be reached and scrolled with the keyboard, and a note above it says when an open request has more than fits into it.
+- "Not signed in", "Form expired" and "Sign-in cookie missing" link to the way on.
+- "Too many attempts" says the pause in words ("2 minutes" instead of "1m4s"), rounded up.
 - A stdio or docker server may answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB) instead of 16 MiB. A larger answer gives the bot an error that says so, and the call is not repeated, also for a read-only tool. Before, the bot only read that the connection had failed. SPEC 3.3, 4.3.
 - `mcportal doctor` looks for the Python versions as the servers' user and with the environment of the installers. A version that it cannot check is reported as such, not as missing. SPEC 12.7.
 - `mcportal packages prune` goes on when a path cannot be removed and lists only what is gone, waits for a running install, removes files in `.mcportal` that have no install directory, and keeps the packages of servers with a config error. SPEC 12.7.

@@ -2,16 +2,19 @@
 // the status page on a desktop (1280 px) and a phone (390 px). Called by
 // TestStatusPageBrowser:
 //   node ui.mjs <base url> status
+// and by TestAccessibilityAxe, with a request whose duration is required:
+//   node ui.mjs <base url> deny <path of the request>
 // Needs MCPORTAL_UI_PASSWORD: the pages are behind the sign-in.
 // Exit code 1 when a check fails. Screenshots go to MCPORTAL_UI_SHOTS when set.
 import { chromium } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { newContext } from "./signin.mjs";
 
-const [base, suite] = process.argv.slice(2);
-if (!base || suite !== "status") {
-  console.error("usage: node ui.mjs <base url> status");
+const [base, suite, requestPath] = process.argv.slice(2);
+if (!base || !(suite === "status" || (suite === "deny" && requestPath))) {
+  console.error("usage: node ui.mjs <base url> status | deny <request path>");
   process.exit(2);
 }
 if (!process.env.MCPORTAL_UI_PASSWORD) {
@@ -92,7 +95,42 @@ async function statusSuite() {
   }
 }
 
-await statusSuite();
+// Deny sends the form although no duration is chosen.
+async function denySuite() {
+  const ctx = await newContext(browser, base, { viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  await page.goto(base + requestPath, { waitUntil: "load" });
+  check((await page.inputValue("#minutes")) === "", "no duration is chosen");
+  await page.click('button[value="deny"]');
+  await page.waitForURL("**/unlock?done=denied", { timeout: 5000 }).catch(() => {});
+  check(page.url().endsWith("/unlock?done=denied"), `Deny without a duration sends the form (now at ${new URL(page.url()).pathname})`);
+  await ctx.close();
+  await deadEnd();
+}
+
+// A refusal after the session ended links to the sign-in.
+async function deadEnd() {
+  for (const colorScheme of ["light", "dark"]) {
+    const ctx = await newContext(browser, base, { colorScheme, viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    await page.goto(base + "/unlock", { waitUntil: "load" });
+    await ctx.clearCookies();
+    await page.click('form[action="/logout"] button');
+    await page.waitForLoadState("load");
+    const link = page.getByRole("link", { name: "Sign in" });
+    check((await link.count()) === 1, `[${colorScheme}] the message page links to the sign-in`);
+    const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"]).analyze();
+    const bad = violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id);
+    check(bad.length === 0, `[${colorScheme}] axe on the message page: ${bad.join(", ") || "ok"}`);
+    if (await link.count()) {
+      await link.click();
+      await page.waitForURL("**/login?next=%2Funlock");
+    }
+    await ctx.close();
+  }
+}
+
+await (suite === "status" ? statusSuite() : denySuite());
 await browser.close();
-console.log(failed === 0 ? "status: ok" : `status: ${failed} problem(s)`);
+console.log(failed === 0 ? `${suite}: ok` : `${suite}: ${failed} problem(s)`);
 process.exit(failed === 0 ? 0 : 1);

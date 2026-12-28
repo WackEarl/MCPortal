@@ -143,6 +143,14 @@ func testSwitchStoppedHalfway(t *testing.T, suffix string) {
 		})
 	}
 
+	// A reload of a server that is still starting changes no status.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if info, err := sv.Info("m"); err == nil && info.Status == supervisor.StatusUp {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("m is not up: %v %v", info.Status, err)
+		}
+	}
 	armed.Store(true)
 	switched := make(chan error, 1)
 	go func() { switched <- switchConfig(t.Context(), hb, sv, next) }()
