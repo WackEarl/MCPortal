@@ -419,6 +419,44 @@ func TestValidTokenDuringBlock(t *testing.T) {
 	}
 }
 
+func TestForwardedHeaderWarning(t *testing.T) {
+	trusted, err := ParsePrefixes("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, Options{TrustedProxies: trusted})
+	request := func(remote string, xff ...string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		for _, x := range xff {
+			req.Header.Add("X-Forwarded-For", x)
+		}
+		if got := e.a.ClientIP(req); !got.IsValid() {
+			t.Fatalf("ClientIP(%s) is invalid", remote)
+		}
+	}
+	request("10.1.1.1:1", "192.0.2.55") // trusted proxy
+	request("203.0.113.9:1")            // no header
+	request("203.0.113.9:1", "")        // empty header
+	if logs := e.logs.String(); logs != "" {
+		t.Fatalf("warning without cause: %s", logs)
+	}
+	for range 3 {
+		request("203.0.113.9:1", "192.0.2.66")
+	}
+	request("203.0.113.10:1", "192.0.2.66")
+	logs := e.logs.String()
+	if n := strings.Count(logs, "MCPORTAL_TRUSTED_PROXIES"); n != 1 {
+		t.Fatalf("warnings = %d, want 1: %s", n, logs)
+	}
+	if !strings.Contains(logs, `"level":"WARN"`) || !strings.Contains(logs, `"remote":"203.0.113.9"`) {
+		t.Errorf("warning without level or peer address: %s", logs)
+	}
+	if strings.Contains(logs, "192.0.2.66") {
+		t.Errorf("header value in the log: %s", logs)
+	}
+}
+
 // FuzzClientIP: whatever a client puts into X-Forwarded-For or RemoteAddr, the
 // address is never invented by an untrusted peer, and a trusted proxy's
 // right-most untrusted hop cannot be overridden by what stands left of it.

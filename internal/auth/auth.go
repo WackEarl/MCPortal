@@ -101,6 +101,10 @@ type Authenticator struct {
 	limiters map[string]*rate.Limiter
 	inflight map[string]int
 	touched  map[string]time.Time
+
+	// forwardedWarning limits the hint about a missing trusted proxy to one
+	// line per process.
+	forwardedWarning sync.Once
 }
 
 // New returns an Authenticator.
@@ -137,6 +141,9 @@ func (a *Authenticator) ClientIP(r *http.Request) netip.Addr {
 	}
 	addr = addr.Unmap()
 	if !a.trusted(addr) {
+		if slices.ContainsFunc(r.Header.Values("X-Forwarded-For"), func(v string) bool { return v != "" }) {
+			a.warnForwarded(addr)
+		}
 		return addr
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
@@ -152,6 +159,14 @@ func (a *Authenticator) ClientIP(r *http.Request) netip.Addr {
 		addr = hop
 	}
 	return addr
+}
+
+// warnForwarded says once that X-Forwarded-For was ignored. The header value
+// is not logged: the client chooses it.
+func (a *Authenticator) warnForwarded(remote netip.Addr) {
+	a.forwardedWarning.Do(func() {
+		a.log.Warn("X-Forwarded-For from an address that is not a trusted proxy was ignored; only if this address is your reverse proxy, add it to MCPORTAL_TRUSTED_PROXIES", "remote", remote.String())
+	})
 }
 
 func (a *Authenticator) trusted(addr netip.Addr) bool {
