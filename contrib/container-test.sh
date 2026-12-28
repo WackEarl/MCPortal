@@ -51,6 +51,26 @@ step "doctor"
 in_image "$image" mcportal doctor | tee "$work/doctor"
 grep -q '^ok    child separation: stdio servers run as 10001:10001' "$work/doctor"
 grep -q '^ok    data directory: /data is private' "$work/doctor"
+grep -q '^ok    python 3.12: /opt/uv-python/' "$work/doctor"
+grep -q '^ok    python 3.13: /opt/uv-python/' "$work/doctor"
+
+step "doctor looks for Python as the servers' user, with the installers' environment"
+mkdir "$work/uv"
+cat >"$work/uv/uv" <<'SH'
+#!/bin/sh
+{ id -u; id -g; env | cut -d= -f1; } >/tmp/uv-run
+echo /opt/x/python3
+SH
+chmod 0755 "$work/uv" "$work/uv/uv"
+in_image -v "$work/uv:/test:ro" -e MCPORTAL_TEST_VALUE=1 \
+  -e PATH=/test:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$image" \
+  sh -c 'mcportal doctor >&2 && cat /tmp/uv-run' >"$work/uv-run" 2>"$work/doctor-uv"
+cat "$work/doctor-uv" "$work/uv-run"
+[ "$(sed -n 1p "$work/uv-run")" = "10001" ] || { echo "uv did not run with UID 10001"; exit 1; }
+[ "$(sed -n 2p "$work/uv-run")" = "10001" ] || { echo "uv did not run with GID 10001"; exit 1; }
+grep -qx PATH "$work/uv-run"
+if grep -qx MCPORTAL_TEST_VALUE "$work/uv-run"; then echo "uv got MCPortal's environment"; exit 1; fi
+grep -q '^ok    python 3.12: /opt/x/python3$' "$work/doctor-uv"
 
 step "a directory for the servers' group, with the recommended capabilities only"
 # MCPortal has no CAP_CHOWN: a helper with MCPortal's UID and the servers' GID
