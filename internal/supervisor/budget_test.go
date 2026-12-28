@@ -2,10 +2,14 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/testutil/fakedocker"
+	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
 // tools/list gets what is left of the start budget (120 s), not all of it
@@ -56,3 +60,24 @@ func TestStartBudgetToolsGetTheRest(t *testing.T) {
 	}
 }
 
+// A docker server behind a hung proxy ends with wake_timeout, and the next
+// call starts it again.
+func TestStartBudgetHungSandboxProxy(t *testing.T) {
+	d := fakedocker.New(t)
+	d.AddImage(boxImage)
+	d.HangAt(fakedocker.Create, nil)
+	h := newHarness(t, boxCfg, func(o *Options) {
+		o.Connector = Upstream(upstream.NewConnector(upstream.Options{Sandbox: dockerctl.New(d.URL, nil)}))
+		o.WakeTimeout = 500 * time.Millisecond
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := h.sv.Call(ctx, "box", "echo", map[string]any{"text": "hi"}); !errors.Is(err, ErrWakeTimeout) {
+		t.Fatalf("Call() error = %v, want ErrWakeTimeout", err)
+	}
+	h.waitStatus("box", StatusDown)
+	d.HangAt("", nil)
+	if _, err := h.sv.Call(t.Context(), "box", "echo", map[string]any{"text": "hi"}); err != nil {
+		t.Fatalf("next Call() error = %v", err)
+	}
+}

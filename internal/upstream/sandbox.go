@@ -67,7 +67,8 @@ func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
 // startSandbox creates and starts the container of srv and attaches to its
 // standard streams. ctx is the lifetime of the container: when it is
 // cancelled, the container is removed. start is ctx with the start budget and
-// bounds only the requests that start it.
+// bounds only the requests that start it; when it ends them, the error is a
+// context.DeadlineExceeded that names the step.
 func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
 	if opts.Sandbox == nil {
 		return nil, nil, ErrNoSandbox
@@ -79,6 +80,15 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 	spec := sandboxSpec(srv)
 	log := opts.Logger.With("server", srv.Name)
 
+	// failed is the error of a failed step. The budget closes the connection
+	// of an attach, so the cause alone does not always say that it ran out.
+	failed := func(step string, err error) error {
+		if ctx.Err() == nil && errors.Is(start.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("start budget ran out while %s container %q: %w", step, spec.Name, context.DeadlineExceeded)
+		}
+		return err
+	}
+
 	// A container of an earlier run (crash, kill -9) is removed, but only a
 	// container that MCPortal itself created for this server.
 	leftover, labels, err := client.Labels(start, spec.Name)
@@ -89,10 +99,10 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 		}
 		log.Warn("removing a sandbox container left over from an earlier run", "container", spec.Name)
 		if err := client.Remove(start, leftover); err != nil {
-			return nil, nil, err
+			return nil, nil, failed("removing the left-over", err)
 		}
 	case !errors.Is(err, dockerctl.ErrNoSuchContainer):
-		return nil, nil, err
+		return nil, nil, failed("looking for a left-over", err)
 	}
 
 	id, err := client.CreateSandbox(start, spec)
@@ -104,7 +114,11 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 		id, err = client.CreateSandbox(start, spec)
 	}
 	if err != nil {
-		return nil, nil, err
+		if start.Err() != nil {
+			// Docker may have created it without us learning its ID.
+			removeAbandoned(ctx, client, srv.Name, log)
+		}
+		return nil, nil, failed("creating", err)
 	}
 
 	sb := &sandbox{
@@ -115,12 +129,12 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 	sb.stream, err = client.Attach(start, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
 	if err != nil {
 		sb.removeNow(ctx)
-		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
+		return nil, nil, failed("attaching to", fmt.Errorf("container %q: %w", spec.Name, err))
 	}
 	if _, err := client.Start(start, id); err != nil {
 		_ = sb.stream.Close()
 		sb.removeNow(ctx)
-		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
+		return nil, nil, failed("starting", fmt.Errorf("container %q: %w", spec.Name, err))
 	}
 	// The container lives as long as ctx.
 	go func() {
@@ -145,6 +159,28 @@ type sandboxWriter struct{ s *dockerctl.Stream }
 
 func (w sandboxWriter) Write(p []byte) (int, error) { return w.s.Write(p) }
 func (w sandboxWriter) Close() error                { return w.s.CloseWrite() }
+
+// removeAbandoned removes the sandbox of server after a create that was given
+// up, if it exists and is ours. It returns before the start does, so that no
+// later start of the server can be in the way. A container that appears only
+// afterwards is removed by the next start, as a left-over.
+func removeAbandoned(ctx context.Context, client *dockerctl.Client, server string, log *slog.Logger) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	name := SandboxName(server)
+	id, labels, err := client.Labels(cctx, name)
+	switch {
+	case errors.Is(err, dockerctl.ErrNoSuchContainer):
+		return
+	case err == nil && labels[dockerctl.LabelSandbox] != server:
+		return
+	case err == nil:
+		err = client.Remove(cctx, id)
+	}
+	if err != nil {
+		log.Warn("removing the sandbox container failed", "container", name, "error", err.Error())
+	}
+}
 
 // removeNow removes the container after a failed start.
 func (s *sandbox) removeNow(ctx context.Context) {
