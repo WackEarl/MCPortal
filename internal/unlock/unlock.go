@@ -242,6 +242,8 @@ type Service struct {
 	early earlyRuns
 	// submits joins the submissions of one request, by request ID.
 	submits singleflight.Group
+	// submitting ends the running submissions with Run.
+	submitting submissions
 }
 
 // New returns a Service.
@@ -449,7 +451,8 @@ type submission struct {
 // one run and a slow approval service is not asked by one waiting call after
 // the other. The submission is not cancelled with the bot's request: a
 // half-submitted request would leave an approval behind that MCPortal does not
-// know about.
+// know about. It ends with Run, whoever started it, so that a slow approval
+// service does not hold the shutdown; all who wait for it get the problem.
 func (s *Service) submit(ctx context.Context, r store.UnlockRequest, again bool) (store.UnlockRequest, string) {
 	if s.opts.Approver == nil || r.RunID != "" {
 		return r, ""
@@ -460,28 +463,38 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, again bool)
 		return r, "the arguments of this call are too large to show to an approver, so the approval service is not asked; the operator can decide on the password page or with the mcportal command"
 	}
 	v, _, _ := s.submits.Do(r.ID, func() (any, error) {
-		return s.submitOnce(context.WithoutCancel(ctx), r, again), nil
+		ask, record, end, ok := s.submitting.begin(ctx)
+		if !ok {
+			return submission{r, notAsked}, nil
+		}
+		defer end()
+		return s.submitOnce(ask, record, r, again), nil
 	})
 	out, _ := v.(submission)
 	return out.request, out.problem
 }
 
+// notAsked is the problem of a request whose submission failed.
+const notAsked = "the approval service could not be asked; the operator can still approve the request directly"
+
 // submitOnce is one submission; submit makes sure that a request has only one
 // at a time. r can be older than the request is by now, so the request is read
-// again first: one that has a run or has ended is not submitted.
-func (s *Service) submitOnce(ctx context.Context, r store.UnlockRequest, again bool) submission {
-	cur, err := s.currentRequest(ctx, r.ID)
+// again first: one that has a run or has ended is not submitted. ask and record
+// are the contexts of submissions.begin: what the approval service has answered
+// is recorded also when ask has ended meanwhile.
+func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest, again bool) submission {
+	cur, err := s.currentRequest(ask, r.ID)
 	switch {
 	case err != nil:
 		s.log.Error("reading the unlock request before asking for its approval failed", "request", r.ID, "error", err.Error())
-		return submission{r, "the approval service could not be asked; the operator can still approve the request directly"}
+		return submission{r, notAsked}
 	case cur.RunID != "":
 		r.RunID, r.ApprovalURL = cur.RunID, cur.ApprovalURL
 		return submission{r, ""}
 	case cur.State != store.StatePending || !cur.ExpiresAt.After(s.opts.Clock.Now()):
 		return submission{r, "this unlock request was decided or has expired in the meantime, so nobody is asked about it; repeat the call"}
 	}
-	actx, cancel := context.WithTimeout(ctx, s.opts.ApproverTimeout)
+	actx, cancel := context.WithTimeout(ask, s.opts.ApproverTimeout)
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
 		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
@@ -490,9 +503,9 @@ func (s *Service) submitOnce(ctx context.Context, r store.UnlockRequest, again b
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
-		return submission{r, "the approval service could not be asked; the operator can still approve the request directly"}
+		return submission{r, notAsked}
 	}
-	recorded, ok := s.recordRun(ctx, r.ID, run)
+	recorded, ok := s.recordRun(record, r.ID, run)
 	if !ok {
 		return submission{r, "the approval request could not be recorded; the operator can still approve the request directly"}
 	}
@@ -945,10 +958,16 @@ func (s *Service) mismatch(r store.UnlockRequest, out Outcome) string {
 
 // Run sweeps expired requests and grants and polls the approval service
 // for open requests every SweepInterval until ctx is done. Callbacks only
-// make the decision faster; polling alone is enough.
+// make the decision faster; polling alone is enough. When ctx is done the
+// running submissions end too, those of calls included, and later ones are
+// refused; Run returns once they are over, so the store can be closed then.
 func (s *Service) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	defer s.submitting.wait()
+	defer s.submitting.stop()
+	// Also at once: the sweep below may be waiting for a submission itself.
+	defer context.AfterFunc(ctx, s.submitting.stop)()
 	t := s.opts.Clock.NewTimer(s.opts.SweepInterval)
 	defer t.Stop()
 	for {
