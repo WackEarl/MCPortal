@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -53,9 +54,7 @@ func TestShutdownBudget(t *testing.T) {
 	exe, args := fakemcp.StdioCommand()
 	server := func(extra map[string]any) map[string]any {
 		s := map[string]any{"command": exe, "args": args, "env": fakemcp.StdioEnv()}
-		for k, v := range extra {
-			s[k] = v
-		}
+		maps.Copy(s, extra)
 		return s
 	}
 	cfgJSON, _ := json.Marshal(map[string]any{

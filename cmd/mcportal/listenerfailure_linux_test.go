@@ -72,8 +72,8 @@ func TestListenerFailureExits(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "serve: ") {
 			t.Errorf("runServer() = %v, want the error of the listener", err)
 		}
-	case <-time.After(8 * time.Second):
-		t.Errorf("runServer hangs 8 s after its listener failed")
+	case <-time.After(5 * time.Second): // well before the deadline of the shutdown would end it
+		t.Error("runServer hangs 5 s after its listener failed")
 	}
 	if got := logs.String(); !regexp.MustCompile(`level=ERROR msg="the HTTP server failed, shutting down" error="accept `).MatchString(got) {
 		t.Errorf("the log lacks the cause:\n%s", got)

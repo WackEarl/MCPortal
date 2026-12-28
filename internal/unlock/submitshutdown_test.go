@@ -103,9 +103,11 @@ func TestSubmitShutdownFirstSubmissionSurvivesTheCall(t *testing.T) {
 // The approval service answers just when the service stops: the run is recorded
 // before Run returns, whoever submitted the request.
 func TestSubmitShutdownRecordsAnAnswer(t *testing.T) {
-	// The answer is there although the request was cancelled.
+	// The answer comes although the request was cancelled, and a moment later:
+	// Run has to wait for it.
 	answered := func(ctx context.Context, _ ApprovalRequest) error {
 		<-ctx.Done()
+		time.Sleep(200 * time.Millisecond)
 		return nil
 	}
 	check := func(t *testing.T, e *env, stop func() time.Duration) {
