@@ -33,7 +33,7 @@ const DefaultAction = "mcportal-unlock"
 var (
 	// ErrInvalidParams: a value does not fit the parameter patterns of the
 	// unlock action, so approk would refuse it.
-	ErrInvalidParams = errors.New("value not accepted by the approk unlock action")
+	ErrInvalidParams error = invalidParams{}
 	// ErrUnavailable: approk could not be reached or answered with an error.
 	ErrUnavailable = errors.New("approk unavailable")
 	// ErrRefused: approk refused the request (4xx).
@@ -45,6 +45,13 @@ var (
 	// ErrCancelUnauthorized: approk rejected the client token (HTTP 401).
 	ErrCancelUnauthorized = unlock.ErrCancelUnauthorized
 )
+
+// invalidParams is ErrInvalidParams: the same values stay invalid.
+type invalidParams struct{}
+
+func (invalidParams) Error() string { return "value not accepted by the approk unlock action" }
+
+func (invalidParams) Is(target error) bool { return target == unlock.ErrRefusedForGood }
 
 // The parameter patterns of the unlock action (see docs/approk.md).
 var (
@@ -431,8 +438,25 @@ type httpError struct {
 func (e *httpError) Error() string { return fmt.Sprintf("%s: HTTP %d %s", e.kind, e.status, e.code) }
 func (e *httpError) Unwrap() error { return e.kind }
 func (e *httpError) Is(target error) bool {
+	switch target {
+	case unlock.ErrRefusedForGood:
+		return e.forGood()
+	case unlock.ErrRefusedForNow:
+		// Also 401: a wrong token may be put right.
+		return e.kind == ErrRefused && !e.forGood()
+	}
 	s, ok := target.(errStatus)
 	return ok && int(s) == e.status
+}
+
+// forGood reports whether approk would give the same answer to the same request
+// again: the request is wrong, not allowed or about something that is not there.
+func (e *httpError) forGood() bool {
+	switch e.status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
 
 // errStatus is an errors.Is target for an HTTP status.

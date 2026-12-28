@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `request_unlock` answers `unknown_tool` for a tool that `call_tool` would call unknown, instead of asking the operator about it. For a server with tool pinning whose list is not known yet it reads the list first. SPEC 7.1.
+- A grant that would have no effect (a time window with `maxMinutes: 0`, a server that is not locked any more) is refused on the password page and by the CLI, and an approval from approk ends the request. Before, it was reported as granted, had expired at once and had used up the request. SPEC 7.1.
+- A request that approk refuses for good (400, 403, 404, 422, unusable values) is not submitted again, and one refused otherwise or whose run cannot be stored waits a minute. Before, both were repeated every 5 s, each time with a warning or a new run at approk. SPEC 8.2.
 - The start of a server has one time limit of 120 s for all its steps. Before, a docker server behind a hanging sandbox proxy stayed `starting` without any limit, and package installation, handshake and tool listing got 120 s each. The pull of a sandbox image carries on in the background, for at most 30 minutes. SPEC 4.2, 12.2.
 - A valid bot token is accepted while its address is blocked for failed attempts; the block applies to invalid tokens only. SPEC 6.
 - The global pause of the login page is at most 5 s (before: up to 15 min). The pause for a single address is unchanged. SPEC 9.

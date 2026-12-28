@@ -895,12 +895,21 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	}
 	// A tool that is hidden from the bot does not exist for it: the answer is
 	// the one for an unknown tool, whether the tool is locked or not.
-	if f := acc.toolFilter(ctx, info.Config, a.Server); !strings.Contains(a.Tool, "*") && !f.Allowed(a.Tool) {
-		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
+	filter := acc.toolFilter(ctx, info.Config, a.Server)
+	// A pattern is no tool: the unlock service says so.
+	pattern := strings.Contains(a.Tool, "*")
+	if !pattern && !filter.Allowed(a.Tool) {
+		return errorResult(unknownTool(a.Server, a.Tool, filter, info.Tools)), nil
 	}
 	bot, ok := auth.Bot(ctx)
 	if !ok || h.opts.Unlocker == nil {
 		return errorResult(errorf(CodeLocked, "unlocking is not available on this MCPortal; ask the operator")), nil
+	}
+	// Nobody is asked about a tool that call_tool would call unknown.
+	if !pattern {
+		if res := h.settleTool(ctx, ToolRequestUnlock, a.Server, a.Tool, &info, filter); res != nil {
+			return res, nil
+		}
 	}
 	st, err := h.opts.Unlocker.RequestUnlock(ctx, unlock.Ask{Bot: bot, Server: a.Server, Tool: a.Tool, Minutes: a.Minutes, Reason: a.Reason})
 	if err != nil {

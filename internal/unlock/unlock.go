@@ -162,6 +162,16 @@ var ErrCancelForbidden = errors.New("approval client may not cancel runs")
 // retry window.
 var ErrCancelUnauthorized = errors.New("approval service rejected the client credentials")
 
+// What an Approver says about a refused request, besides its own errors. Any
+// other failure may pass by itself and is tried again at the next sweep.
+var (
+	// ErrRefusedForGood: the approval service will never accept this request.
+	ErrRefusedForGood = errors.New("approval request refused for good")
+	// ErrRefusedForNow: the approval service refused the request and will
+	// not accept it at once either, but may later.
+	ErrRefusedForNow = errors.New("approval request refused for now")
+)
+
 // Limits returns the current unlock settings of a server: whether it is
 // locked and its maxMinutes.
 type Limits func(server string) (maxMinutes int, locked bool)
@@ -224,8 +234,10 @@ func (o *Options) defaults() {
 	}
 }
 
-// Service decides whether calls to locked servers may pass. It keeps no
-// state in memory: every check reads the store, so CLI changes act at once.
+// Service decides whether calls to locked servers may pass. Every check reads
+// the store, so CLI changes act at once. What it keeps in memory only limits
+// what is said again: to a bot about a denial, to the approval service about a
+// request it refused.
 type Service struct {
 	opts Options
 	log  *slog.Logger
@@ -244,6 +256,8 @@ type Service struct {
 	submits singleflight.Group
 	// submitting ends the running submissions with Run.
 	submitting submissions
+	// holds keeps refused requests from being submitted again and again.
+	holds holds
 }
 
 // New returns a Service.
@@ -477,12 +491,18 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, again bool)
 // notAsked is the problem of a request whose submission failed.
 const notAsked = "the approval service could not be asked; the operator can still approve the request directly"
 
+// notRecorded is the problem of a request whose run could not be recorded.
+const notRecorded = "the approval request could not be recorded; the operator can still approve the request directly"
+
 // submitOnce is one submission; submit makes sure that a request has only one
 // at a time. r can be older than the request is by now, so the request is read
 // again first: one that has a run or has ended is not submitted. ask and record
 // are the contexts of submissions.begin: what the approval service has answered
 // is recorded also when ask has ended meanwhile.
 func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest, again bool) submission {
+	if problem, held := s.holds.problem(r.ID, s.opts.Clock.Now()); held {
+		return submission{r, problem}
+	}
 	cur, err := s.currentRequest(ask, r.ID)
 	switch {
 	case err != nil:
@@ -503,11 +523,21 @@ func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest,
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
+		switch {
+		case errors.Is(err, ErrRefusedForGood), errors.Is(err, ErrArgumentsNotShown):
+			s.holds.add(r.ID, time.Time{}, refusedForGood)
+			return submission{r, refusedForGood}
+		case errors.Is(err, ErrRefusedForNow):
+			s.holds.add(r.ID, s.opts.Clock.Now().Add(refusedPause), notAsked)
+		}
 		return submission{r, notAsked}
 	}
 	recorded, ok := s.recordRun(record, r.ID, run)
 	if !ok {
-		return submission{r, "the approval request could not be recorded; the operator can still approve the request directly"}
+		// Each attempt creates a run there and cancels it again, and an approver
+		// hears of every one.
+		s.holds.add(r.ID, s.opts.Clock.Now().Add(refusedPause), notRecorded)
+		return submission{r, notRecorded}
 	}
 	r.RunID, r.ApprovalURL = recorded.ID, recorded.ApprovalURL
 	if again {
@@ -816,19 +846,38 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 		return r, err
 	}
 	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
-	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) && r.Minutes == 0 && (minutes == nil || *minutes <= 0) && !ShownInFull(r) {
+	// Only a pending request is checked: a decided or expired one has lost its
+	// arguments (or, if the sweep has not ended it yet, is past its end) and
+	// must answer "not pending", which the store does.
+	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) {
+		window := r.Minutes > 0 || minutes != nil && *minutes > 0
+		if problem := s.noEffect(r.Server, window); problem != "" {
+			return r, fmt.Errorf("%w: %s", ErrNotAllowed, problem)
+		}
 		// A single call is bound to its arguments; nobody may grant it
-		// without having been able to read them. Only a pending request is
-		// checked: a decided or expired one has lost its arguments (or, if the
-		// sweep has not ended it yet, is past its end) and must answer
-		// "not pending", which the store does.
-		return r, ErrArgumentsNotShown
+		// without having been able to read them.
+		if !window && !ShownInFull(r) {
+			return r, ErrArgumentsNotShown
+		}
 	}
 	if grant {
 		d.Duration, d.Detail = s.duration(r, minutes)
 		d.Window = r.Minutes == 0 && minutes != nil && *minutes > 0
 	}
 	return s.opts.Store.Decide(ctx, d)
+}
+
+// noEffect says why a grant for server would change nothing, or "": the server
+// is not locked (any more), or a time window would end at once.
+func (s *Service) noEffect(server string, window bool) string {
+	maxMinutes, locked := s.opts.Limits(server)
+	switch {
+	case !locked:
+		return fmt.Sprintf("server %q is not locked, so a grant would change nothing", server)
+	case window && maxMinutes <= 0:
+		return fmt.Sprintf("server %q allows single calls only, so a time window would end at once", server)
+	}
+	return ""
 }
 
 // duration returns the grant duration for r, capped to the server's
@@ -920,6 +969,12 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval did not match: "+problem)
 			break
 		}
+		if problem := s.noEffect(r.Server, r.Minutes > 0); problem != "" {
+			// Left open, the sweeper would read the same run again and again.
+			s.log.Warn("approval would have no effect; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
+			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval without effect: "+problem)
+			break
+		}
 		d := store.Decision{RequestID: r.ID, Grant: true, Via: "approk", Actor: "approk"}
 		d.Duration, d.Detail = s.duration(r, nil)
 		_, err = s.opts.Store.Decide(ctx, d)
@@ -994,11 +1049,13 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 		return
 	}
 	s.cancelEnded(ctx)
+	held := s.holds.ids() // before the list, see holds.forget
 	pending, err := s.opts.Store.ListRequests(ctx, true)
 	if err != nil {
 		s.log.Error("listing open unlock requests failed", "error", err.Error())
 		return
 	}
+	s.holds.forget(held, pending)
 	for _, r := range pending {
 		if ctx.Err() != nil || !r.ExpiresAt.After(s.opts.Clock.Now()) {
 			continue
