@@ -156,11 +156,15 @@ func (e *cleanError) Unwrap() []error { return e.chain }
 
 // classified returns err as an error of class with a cleaned text. For
 // ErrProtocol the chain also has a new JSON-RPC error with the same code and
-// the cleaned message, without data.
+// the cleaned message, without data. A *ResultTooLargeError stays in the
+// chain: it holds only the limit.
 func (s scrubber) classified(class, err error) error {
 	clean := &cleanError{msg: s.text(class.Error() + ": " + err.Error()), chain: []error{class}}
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && errors.Is(class, ErrProtocol) {
 		clean.chain = append(clean.chain, &jsonrpc.Error{Code: je.Code, Message: s.text(je.Message)})
+	}
+	if tl, ok := errors.AsType[*ResultTooLargeError](err); ok {
+		clean.chain = append(clean.chain, tl)
 	}
 	return clean
 }

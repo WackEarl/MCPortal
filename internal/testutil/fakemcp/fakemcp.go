@@ -46,7 +46,12 @@ func MaybeRunStdio(ctx context.Context) {
 	if method := os.Getenv("FAKE_REJECT"); method != "" {
 		Reject(server, method, "rejected credential "+os.Getenv("API_TOKEN"))
 	}
-	err := server.Run(ctx, &mcp.StdioTransport{})
+	var transport mcp.Transport = &mcp.StdioTransport{}
+	if os.Getenv(EnvBlob) == "1" {
+		AddBlob(server, os.Getenv(EnvCallLog))
+		transport = &mcp.IOTransport{Reader: os.Stdin, Writer: PadWriter(os.Stdout)}
+	}
+	err := server.Run(ctx, transport)
 	if err != nil {
 		os.Exit(1)
 	}

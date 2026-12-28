@@ -55,6 +55,10 @@ docker compose exec mcportal mcportal doctor
 
 Or hand them over as files and let MCPortal create them at start, see [Provisioning from files](#provisioning-from-files).
 
+## Memory for large answers
+
+A stdio or docker server may answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB). MCPortal holds an answer in memory, and reading it takes about six times its size: about 400 MB for 64 MiB and 1.3 GB for 255 MiB, per answer, and passing it on to the bot needs more on top. Answers that arrive at the same time add up. If the container has a memory limit, set it accordingly or lower `MCPORTAL_MAX_BODY_MB` (which also limits request bodies).
+
 ## Default mcp.json
 
 You do not have to write an `mcp.json` before the first start. At the start of `mcportal serve`, MCPortal looks at the config file (`MCPORTAL_CONFIG`, `/config/mcp.json` in the image):

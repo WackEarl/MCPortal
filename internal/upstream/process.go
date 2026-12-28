@@ -159,7 +159,7 @@ func startProcess(ctx context.Context, srv *config.Server, opts Options) (*proce
 			}
 		}
 	}()
-	return p, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, nil
+	return p, childTransport(stdoutR, stdinW, opts.MaxResultBytes), nil
 }
 
 func closeAll(files ...*os.File) {

@@ -178,6 +178,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		Connector: supervisor.Upstream(upstream.NewConnector(upstream.Options{
 			Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 			Sandbox: sandbox, Packages: pkgs,
+			MaxResultBytes: maxResultBytes(settings.MaxBodyMB),
 		})),
 		Store:           db,
 		Pins:            db,
@@ -685,4 +686,12 @@ func seedConfig(log *slog.Logger, path string, content []byte) {
 		}
 		log.Info("no config yet: wrote the example servers as the default config; edit it to your needs, it reloads when it changes", "path", path, "action", string(mode), "mode", perm, "bytes", len(content))
 	}
+}
+
+// maxResultBytes is the largest answer read from a stdio or docker server:
+// MCPORTAL_MAX_BODY_MB, but at least the default, so that a small request limit
+// does not refuse answers, and at most 256 MiB, because an answer is held in
+// memory.
+func maxResultBytes(bodyMB int) int64 {
+	return min(max(int64(bodyMB)<<20, upstream.DefaultMaxResultBytes), 256<<20)
 }
