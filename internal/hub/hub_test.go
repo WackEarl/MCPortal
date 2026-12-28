@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -144,7 +145,9 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 		parseOpts = append(parseOpts, config.WithSecretsDir(dir))
 	}
 	maxInstances, _ := extra["@instances"].(int)
+	logger, _ := extra["@log"].(*slog.Logger)
 	extra = maps.Clone(extra)
+	delete(extra, "@log")
 	delete(extra, "@instances")
 	delete(extra, "@top")
 	delete(extra, "@secrets")
@@ -156,11 +159,11 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second}))
+	conn := supervisor.Upstream(upstream.NewConnector(upstream.Options{Grace: time.Second, Logger: logger}))
 	if wrap != nil {
 		conn = wrap(conn)
 	}
-	sv := supervisor.New(supervisor.Options{Connector: conn, MaxBotInstances: maxInstances})
+	sv := supervisor.New(supervisor.Options{Connector: conn, MaxBotInstances: maxInstances, Logger: logger})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- sv.Run(ctx, cfg) }()

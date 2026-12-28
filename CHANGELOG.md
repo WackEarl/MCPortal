@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
 - Time windows work for servers with bot variables (`${bot.…}`): before, `request_unlock` refused them as not locked, a window granted on the page or by the CLI ended at the next sweep, and they were missing on the password page.
 - When the last unlock of a server ends, only on-demand servers are put to sleep; an HTTP server without `wake` stays connected. Of a server with bot variables the instances of the bots concerned sleep, without a warning about a config error.
 - HTTP upstreams: a server that restarted and answers the old session with 404 and a JSON-RPC error in the body (as the Python MCP SDK does) no longer stays `up` with every call failing. MCPortal reconnects, at the latest the second call works.
