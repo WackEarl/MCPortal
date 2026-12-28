@@ -174,7 +174,7 @@ Auth → bot's server list → filter (unknown?) → schema check → secret sca
 ## 6. Authentication
 
 - **Bots:** `Authorization: Bearer mcp_<43 characters>` (32 bytes `crypto/rand`, base64url). **One token per bot**: `mcportal token create <bot>` shows it **once**, only SHA-256 is stored (table `clients`: name, hash, prefix, created, last used, `disabled`). `token list|revoke|rotate`, and `token rename OLD NEW` (12.3c: the token stays, the name changes). The bot name in the token record is the identity for gate, grants and audit. Lookup by the stored prefix (first 12 characters), then constant-time comparison of the SHA-256; `last used` is written at most once per minute; `revoke` disables the bot (its audit entries stay), `create` on a revoked bot issues a new token.
-- **Protection:** failed attempts max. 10 per 15 min per IP → 429, log line `authentication failure from <ip>` (for fail2ban); IP from `X-Forwarded-For` only for `MCPORTAL_TRUSTED_PROXIES`. Per-client rate and concurrency limits (configurable, generous defaults), body limit `MCPORTAL_MAX_BODY_MB`, `ReadHeaderTimeout` 10 s, no overall write timeout on `/hub`.
+- **Protection:** failed attempts max. 10 per 15 min per IP → 429, log line `authentication failure from <ip>` (for fail2ban). The block applies to invalid tokens only: a valid token is accepted during it (it does not count and does not lift the block), and an invalid one is then neither counted nor logged. IP from `X-Forwarded-For` only for `MCPORTAL_TRUSTED_PROXIES`; the header from any other address is ignored, with one warning per process. Per-client rate and concurrency limits (configurable, generous defaults), body limit `MCPORTAL_MAX_BODY_MB`, `ReadHeaderTimeout` 10 s, no overall write timeout on `/hub`.
 - **Operator** (web/CLI only, not `/hub`): password with Argon2id, optional TOTP (RFC 6238, ±1 step, reuse of a step forbidden), details in 9.
 - **Without** a password set, `/login` and `/unlock` are disabled (the start log says so); `/hub` still works.
 - No OAuth, no DCR.
@@ -293,7 +293,7 @@ Session token 256 bit, stored only as hash; cookie `HttpOnly; Secure; SameSite=S
   - Login CSRF uses a `SameSite=Strict` cookie that the form repeats.
   - Each login creates a new session, against session fixation.
   - After 3 failures from an address (IPv6 per /64), each attempt waits; the pause doubles per failure, up to 15 min.
-  - After 30 failures from all addresses, the same pause applies globally.
+  - After 30 failures from all addresses, a global pause applies too, at most 5 s. It only slows attempts down; what protects against distributed guessing is the length of the password, and TOTP.
   - Failures are forgotten after an hour. The log line is `login failure from <ip>`.
 - **TOTP:** `mcportal totp enable` prints the secret and the otpauth URI and asks for a code before it switches TOTP on; the confirmation step cannot be reused for a login.
 - **Cookies:** cookies drop `Secure` only if `MCPORTAL_PUBLIC_URL` starts with `http://`.

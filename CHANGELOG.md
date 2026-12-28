@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A valid bot token is accepted while its address is blocked for failed attempts; the block applies to invalid tokens only. SPEC 6.
+- The global pause of the login page is at most 5 s (before: up to 15 min). The pause for a single address is unchanged. SPEC 9.
+- MCPortal warns once when it ignores `X-Forwarded-For` from an address that is not a trusted proxy.
+- The warning about a login without the sign-in cookie is logged at most once a minute, with the number of suppressed ones.
 - Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
 - The process is hardened before the first installer command of a package installation, as before the first stdio server.
 - A reload switches access lists and server settings together: what a bot loses is gone at once, what it gains follows when every server has its new settings, and a server that ends slowly delays neither. SPEC 3.4.
