@@ -510,8 +510,13 @@ func TestContractWithRealApprok(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	svc := unlock.New(unlock.Options{Store: st, Approver: client, SweepInterval: 200 * time.Millisecond,
-		Limits: func(server string) (int, bool) { return 30, server == "mail" }})
+	// A service runs once, as in the process: it submits nothing after its Run
+	// has ended. A test that needs Run has its own service on the same store.
+	newService := func() *unlock.Service {
+		return unlock.New(unlock.Options{Store: st, Approver: client, SweepInterval: 200 * time.Millisecond,
+			Limits: func(server string) (int, bool) { return 30, server == "mail" }})
+	}
+	svc := newService()
 	rec := &recordingReconciler{svc: svc}
 
 	sw := &switchHandler{}
@@ -565,6 +570,7 @@ func TestContractWithRealApprok(t *testing.T) {
 	t.Run("single call approved, decided by polling", func(t *testing.T) {
 		// No callback: polling alone must be enough.
 		ap.cli("", "client", "callback", "mcportal", "-")
+		svc := newService()
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- svc.Run(runCtx) }()
@@ -614,6 +620,7 @@ func TestContractWithRealApprok(t *testing.T) {
 	})
 
 	t.Run("ended by MCPortal, the run is cancelled", func(t *testing.T) {
+		svc := newService()
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- svc.Run(runCtx) }()

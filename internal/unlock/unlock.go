@@ -960,7 +960,8 @@ func (s *Service) mismatch(r store.UnlockRequest, out Outcome) string {
 // for open requests every SweepInterval until ctx is done. Callbacks only
 // make the decision faster; polling alone is enough. When ctx is done the
 // running submissions end too, those of calls included, and later ones are
-// refused; Run returns once they are over, so the store can be closed then.
+// refused; Run returns once they are over, so the store can be closed then. A
+// Service therefore runs once.
 func (s *Service) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
