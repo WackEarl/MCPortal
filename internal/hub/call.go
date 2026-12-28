@@ -138,7 +138,9 @@ func (h *Hub) stageFilter(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 
 // stageToolList settles whether the tool exists. With tool pinning the list
 // must be one somebody has seen: a call must not pass on a list nobody has
-// seen, because the tool may be one the operator has not approved.
+// seen, because the tool may be one the operator has not approved. A name that
+// validToolName refuses is looked up in the list too: a made-up one must not
+// reach an unlock request or the audit log.
 func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	info := &c.info
 	if !info.ToolsKnown && len(c.a.Tool) > maxTypedLen {
@@ -147,9 +149,7 @@ func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult
 		// of up to 1 MB must not reach a limit counter, a secret finding, the
 		// gate or an unlock request (which stores it); the answer is the one
 		// for an unknown tool. This comes before the list of a pinned server
-		// is read, so it wakes nothing. Shorter names with other characters
-		// go on as before: the messages quote them cut and escaped (%q), and
-		// at most 128 bytes are stored.
+		// is read, so it wakes nothing.
 		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
 	}
 	return h.settleTool(ctx, ToolCallTool, c.a.Server, c.a.Tool, info, c.filter)
@@ -158,13 +158,14 @@ func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult
 // settleTool answers for a tool that does not exist on the server: the part of
 // stageToolList that request_unlock shares with call_tool. It returns nil for a
 // tool that is on the list and when nothing says whether it exists (a server
-// without tool pinning whose list is not known). meta is the meta tool that
-// asks. The list of a pinned server is read into info.
+// without tool pinning whose list is not known, asked for a name that
+// validToolName accepts). meta is the meta tool that asks. A list that is read
+// here goes into info.
 func (h *Hub) settleTool(ctx context.Context, meta, server, tool string, info *supervisor.Info, filter *toolfilter.Filter) *mcp.CallToolResult {
 	if info.Pins != nil && info.Pins.Unreadable {
 		return h.failResult(ctx, meta, server, supervisor.ErrPinsUnreadable)
 	}
-	if info.Pins != nil && !info.ToolsKnown {
+	if !info.ToolsKnown && (info.Pins != nil || !validToolName(tool)) {
 		// Read the list (this wakes the server, like list_tools does) and
 		// decide on what it says.
 		tools, err := h.b.Tools(ctx, server)
