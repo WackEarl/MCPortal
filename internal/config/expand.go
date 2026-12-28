@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// errInvalidExpr does not repeat the expression: it may be part of a value.
+var errInvalidExpr = errors.New("invalid ${...} expression")
+
 // MissingVarError reports a ${VAR} reference without a value and without a
 // default. It names the variable, never a value.
 type MissingVarError struct {
@@ -67,7 +70,7 @@ func expand(s string, lookup LookupFunc, file fileFunc) (string, error) {
 		}
 		name, def, hasDef := strings.Cut(expr, ":-")
 		if !validVarName(name) {
-			return "", fmt.Errorf("invalid variable name %q", name)
+			return "", errInvalidExpr
 		}
 		v, ok := lookup(name)
 		switch {
@@ -149,7 +152,7 @@ func safeExpandError(err error) error {
 	if errors.Is(err, errFileNotAllowed) || errors.Is(err, errFileDefault) {
 		return err
 	}
-	return errors.New("invalid ${...} expression")
+	return errInvalidExpr
 }
 
 func validVarName(name string) bool {

@@ -1,10 +1,13 @@
 package upstream
 
 import (
+	"errors"
 	"maps"
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
 	"github.com/WackEarl/mcportal/internal/config"
 )
@@ -28,20 +31,19 @@ func newScrubber(srv *config.Server) scrubber {
 	if srv.Kind != config.KindHTTP {
 		return scrubber{r: newReplacer(localSecrets(srv))}
 	}
-	var pairs []string
-	add := func(secret, replacement string) {
-		// A very short value would garble every error text.
-		if len(secret) >= minSecretLen {
-			pairs = append(pairs, secret, replacement)
-		}
+	var subs []substitution
+	add := func(value, replacement string) {
+		subs = append(subs, substitution{value, replacement})
 	}
-	// Longest values first: the replacer tries its pairs in order.
 	if u, err := url.Parse(srv.URL); err == nil {
 		origin := u.Scheme + "://" + u.Host
 		add(srv.URL, origin)
 		add(u.String(), origin)
 		add(u.Redacted(), origin)
 		add(u.RawQuery, redacted)
+		for _, v := range queryValues(u.RawQuery) {
+			add(v, redacted)
+		}
 		if u.User != nil {
 			pw, _ := u.User.Password()
 			add(pw, redacted)
@@ -50,14 +52,49 @@ func newScrubber(srv *config.Server) scrubber {
 	} else {
 		add(srv.URL, redacted)
 	}
-	for _, v := range srv.Headers {
+	for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
+		v := srv.Headers[k]
 		add(v, redacted)
 		// "Bearer <token>": the token alone is a secret as well.
 		if _, token, ok := strings.Cut(v, " "); ok {
 			add(token, redacted)
 		}
 	}
-	return scrubber{r: newReplacer(pairs)}
+	return scrubber{r: newReplacer(replacerPairs(subs))}
+}
+
+// queryValues returns the values of the parameters of a query, as written
+// and decoded.
+func queryValues(rawQuery string) []string {
+	var out []string
+	for param := range strings.SplitSeq(rawQuery, "&") {
+		_, v, ok := strings.Cut(param, "=")
+		if !ok {
+			continue
+		}
+		out = append(out, v)
+		if decoded, err := url.QueryUnescape(v); err == nil && decoded != v {
+			out = append(out, decoded)
+		}
+	}
+	return out
+}
+
+// substitution replaces one configured value in a text.
+type substitution struct{ value, replacement string }
+
+// replacerPairs returns the pairs for strings.NewReplacer. The replacer tries
+// them in order, so the longest values come first; values of equal length keep
+// their order. Very short values are left out: they would garble every text.
+func replacerPairs(subs []substitution) []string {
+	slices.SortStableFunc(subs, func(a, b substitution) int { return len(b.value) - len(a.value) })
+	var pairs []string
+	for _, s := range subs {
+		if len(s.value) >= minSecretLen {
+			pairs = append(pairs, s.value, s.replacement)
+		}
+	}
+	return pairs
 }
 
 func newReplacer(pairs []string) *strings.Replacer {
@@ -92,16 +129,11 @@ func localSecrets(srv *config.Server) []string {
 		}
 	}
 	values = append(values, lines...)
-	// Longest first: the replacer tries its pairs in order.
-	slices.SortStableFunc(values, func(a, b string) int { return len(b) - len(a) })
-	var pairs []string
+	subs := make([]substitution, 0, len(values))
 	for _, v := range values {
-		// A very short value would garble every text.
-		if len(v) >= minSecretLen {
-			pairs = append(pairs, v, redacted)
-		}
+		subs = append(subs, substitution{v, redacted})
 	}
-	return pairs
+	return replacerPairs(subs)
 }
 
 // text returns s with the configured values removed.
@@ -112,25 +144,23 @@ func (s scrubber) text(in string) string {
 	return s.r.Replace(in)
 }
 
-// scrubbedError has the text of err with the configured values removed and
-// keeps the error chain for errors.Is and errors.As.
-type scrubbedError struct {
-	msg string
-	err error
+// cleanError is an error built from cleaned parts only: nothing of the error
+// it stands for is reachable through it.
+type cleanError struct {
+	msg   string
+	chain []error
 }
 
-func (e *scrubbedError) Error() string { return e.msg }
-func (e *scrubbedError) Unwrap() error { return e.err }
+func (e *cleanError) Error() string   { return e.msg }
+func (e *cleanError) Unwrap() []error { return e.chain }
 
-// scrub returns err with a clean text; nil stays nil.
-func (s scrubber) scrub(err error) error {
-	if err == nil || s.r == nil {
-		return err
+// classified returns err as an error of class with a cleaned text. For
+// ErrProtocol the chain also has a new JSON-RPC error with the same code and
+// the cleaned message, without data.
+func (s scrubber) classified(class, err error) error {
+	clean := &cleanError{msg: s.text(class.Error() + ": " + err.Error()), chain: []error{class}}
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && errors.Is(class, ErrProtocol) {
+		clean.chain = append(clean.chain, &jsonrpc.Error{Code: je.Code, Message: s.text(je.Message)})
 	}
-	msg := err.Error()
-	clean := s.r.Replace(msg)
-	if clean == msg {
-		return err
-	}
-	return &scrubbedError{msg: clean, err: err}
+	return clean
 }

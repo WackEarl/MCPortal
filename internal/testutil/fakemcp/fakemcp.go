@@ -4,6 +4,7 @@ package fakemcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -40,11 +42,32 @@ func MaybeRunStdio(ctx context.Context) {
 		_, _ = os.Stderr.Write([]byte(strings.Repeat("x", n)))
 		fmt.Fprintln(os.Stderr)
 	}
-	err := NewServer().Run(ctx, &mcp.StdioTransport{})
+	server := NewServer()
+	if method := os.Getenv("FAKE_REJECT"); method != "" {
+		Reject(server, method, "rejected credential "+os.Getenv("API_TOKEN"))
+	}
+	err := server.Run(ctx, &mcp.StdioTransport{})
 	if err != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// Reject makes s answer every request of method with a JSON-RPC error that
+// has message, also in its data.
+func Reject(s *mcp.Server, method, message string) {
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, m string, req mcp.Request) (mcp.Result, error) {
+			if m != method {
+				return next(ctx, m, req)
+			}
+			data, err := json.Marshal(map[string]string{"detail": message})
+			if err != nil {
+				return nil, err
+			}
+			return nil, &jsonrpc.Error{Code: -32602, Message: message, Data: data}
+		}
+	})
 }
 
 // StdioCommand returns command and args that start the fake server as a

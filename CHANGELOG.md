@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
+
 ## [1.2.1] - 2026-12-27
 
 Bug fix release after 1.2.0. It is the code of `v1.2.1-rc1`, unchanged. It fixes the installation of fixed packages, HTTP upstreams that restart, containers of overlapping sessions, the reload of servers with bot variables, time windows for these servers, and unlock requests that were submitted twice. No new settings and no database migration.

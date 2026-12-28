@@ -419,7 +419,9 @@ func (s *Session) Call(ctx context.Context, name string, args any, idle time.Dur
 // returns early when ctx is done, after killing the process group.
 func (s *Session) Close(ctx context.Context) error {
 	s.closing.Do(func() {
-		s.closeErr = s.scrub.scrub(s.cs.Close())
+		if err := s.cs.Close(); err != nil {
+			s.closeErr = errors.New(s.scrub.text(err.Error()))
+		}
 		if s.kid != nil {
 			s.kid.shutdown(ctx)
 		}
@@ -431,8 +433,8 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 // classify maps SDK errors to ErrProtocol or ErrTransport. Context errors of
-// the caller are returned unchanged. The text of the result never contains
-// the configured URL or header values (see scrubber).
+// the caller are returned unchanged. The result is built from parts without
+// the configured values (see scrubber).
 func (s *Session) classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -440,9 +442,9 @@ func (s *Session) classify(ctx context.Context, err error) error {
 	// -32005 is the SDK's "rejected by transport": the request never
 	// reached the server.
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Code != codeRejectedByTransport {
-		return s.scrub.scrub(fmt.Errorf("%w: %w", ErrProtocol, err))
+		return s.scrub.classified(ErrProtocol, err)
 	}
-	return s.scrub.scrub(fmt.Errorf("%w: %w", ErrTransport, err))
+	return s.scrub.classified(ErrTransport, err)
 }
 
 // progressRouter maps progress tokens of running calls to their timeout
