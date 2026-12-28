@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/WackEarl/mcportal/internal/harden"
 )
 
 // Cmd is one command of an installer (npm or uv).
@@ -29,6 +31,9 @@ type Cmd struct {
 type Runner interface {
 	Run(ctx context.Context, c Cmd) (output string, err error)
 }
+
+// noDump makes MCPortal non-dumpable before the first command runs, once.
+var noDump = sync.OnceValue(harden.NoDump)
 
 // outputLimit bounds the kept output of a command.
 const outputLimit = 8 << 10
@@ -53,6 +58,10 @@ func (r execRunner) credential(c Cmd) *syscall.Credential {
 }
 
 func (r execRunner) Run(ctx context.Context, c Cmd) (string, error) {
+	// Installers run third-party code: without the hardening nothing starts.
+	if err := noDump(); err != nil {
+		return "", fmt.Errorf("harden process before running %s: %w", c.Name, err)
+	}
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // G204: fixed installer commands; the arguments are validated package names and versions
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
