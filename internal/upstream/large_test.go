@@ -64,6 +64,10 @@ func TestLargeResultAtTheLimit(t *testing.T) {
 			if _, err := blob(t, s, map[string]any{"line": 16 << 20}); err != nil {
 				t.Fatalf("Call(blob) at the limit: %v", err)
 			}
+			// The line did not break the session.
+			if _, err := blob(t, s, map[string]any{"bytes": 10}); err != nil {
+				t.Fatalf("Call(blob) afterwards: %v", err)
+			}
 		})
 	}
 }
