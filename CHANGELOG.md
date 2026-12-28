@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mcportal packages prune` goes on when a path cannot be removed and lists only what is gone, waits for a running install, removes files in `.mcportal` that have no install directory, and keeps the packages of servers with a config error. SPEC 12.7.
+- `mcportal update` no longer offers or installs a version older than the configured one, and looks up PyPI packages for the server's `python`. SPEC 12.7.
+- `packages install`, `update --install` and the install at start check the executable of every `bin` of a package, not only of the first server. SPEC 12.7.
 - `request_unlock` answers `unknown_tool` for a tool that `call_tool` would call unknown, instead of asking the operator about it. For a server with tool pinning whose list is not known yet it reads the list first. SPEC 7.1.
 - A grant that would have no effect (a time window with `maxMinutes: 0`, a server that is not locked any more) is refused on the password page and by the CLI, and an approval from approk ends the request. Before, it was reported as granted, had expired at once and had used up the request. SPEC 7.1.
 - A request that approk refuses for good (400, 403, 404, 422, unusable values) is not submitted again, and one refused otherwise or whose run cannot be stored waits a minute. Before, both were repeated every 5 s, each time with a warning or a new run at approk. SPEC 8.2.
