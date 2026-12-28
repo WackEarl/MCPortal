@@ -186,7 +186,13 @@ func (e *env) pageCSRF() string {
 
 func (e *env) pendingRequest(args string) store.UnlockRequest {
 	e.t.Helper()
-	err := e.svc.Gate(e.t.Context(), unlock.Call{Bot: "alpha", Server: "mail", Tool: "send", Args: json.RawMessage(args)})
+	return e.gate("alpha", args)
+}
+
+// gate is a locked call of bot; it returns the request it opened.
+func (e *env) gate(bot, args string) store.UnlockRequest {
+	e.t.Helper()
+	err := e.svc.Gate(e.t.Context(), unlock.Call{Bot: bot, Server: "mail", Tool: "send", Args: json.RawMessage(args)})
 	le, ok := errors.AsType[*unlock.LockedError](err)
 	if !ok {
 		e.t.Fatalf("Gate() = %v, want a pending request", err)

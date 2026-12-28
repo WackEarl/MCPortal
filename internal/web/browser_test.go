@@ -103,6 +103,9 @@ func TestAccessibilityAxe(t *testing.T) {
 	req := e.pendingRequest(`{"to":"a@example.org","subject":"hello"}`)
 	pages := []string{"/unlock", "/unlock/audit", "/unlock/r/" + req.ID, "/servers", "/status"}
 	runNode(t, dir, node, uiEnv(), append([]string{"axe.mjs", e.srv.URL}, pages...)...)
+	// Arguments too large to show: a duration is required to unlock, not to deny.
+	tooLarge := e.gate("gamma", tooLargeArgs())
+	runNode(t, dir, node, uiEnv(), "ui.mjs", e.srv.URL, "deny", "/unlock/r/"+tooLarge.ID)
 	// The sign-in page is for visitors without a session.
 	runNode(t, dir, node, nil, "axe.mjs", e.srv.URL, "/login")
 }
