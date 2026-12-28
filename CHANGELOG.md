@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mcportal doctor` looks for the Python versions as the servers' user and with the environment of the installers. A version that it cannot check is reported as such, not as missing. SPEC 12.7.
 - `mcportal packages prune` goes on when a path cannot be removed and lists only what is gone, waits for a running install, removes files in `.mcportal` that have no install directory, and keeps the packages of servers with a config error. SPEC 12.7.
 - `mcportal update` no longer offers or installs a version older than the configured one, and looks up PyPI packages for the server's `python`. SPEC 12.7.
 - `packages install`, `update --install` and the install at start check the executable of every `bin` of a package, not only of the first server. SPEC 12.7.

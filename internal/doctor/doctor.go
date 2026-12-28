@@ -73,9 +73,10 @@ type Env struct {
 	// DockerSocket is the path of a directly mounted Docker socket.
 	DockerSocket string
 	LookPath     func(string) (string, error)
-	// Command runs a short command and returns its output.
-	Command func(ctx context.Context, name string, args ...string) (string, error)
-	HTTP    *http.Client
+	// FindPython returns the interpreter of a version that uv has installed.
+	// Default: packages.Manager, with the ids of Settings.
+	FindPython func(ctx context.Context, version string) (string, error)
+	HTTP       *http.Client
 }
 
 // checkTimeout bounds every command and request of a check.
@@ -96,12 +97,6 @@ func (e *Env) defaults() {
 	}
 	if e.LookPath == nil {
 		e.LookPath = exec.LookPath
-	}
-	if e.Command == nil {
-		e.Command = func(ctx context.Context, name string, args ...string) (string, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput() //nolint:gosec // G204: fixed commands of the checks
-			return strings.TrimSpace(string(out)), err
-		}
 	}
 	if e.HTTP == nil {
 		e.HTTP = &http.Client{Timeout: checkTimeout}
@@ -500,15 +495,40 @@ func runtimes(ctx context.Context, env *Env) []Result {
 	if _, err := env.LookPath("uv"); err != nil {
 		return out
 	}
+	return append(out, pythons(ctx, env)...)
+}
+
+// pythons reports the interpreters that uv finds for the servers.
+func pythons(ctx context.Context, env *Env) []Result {
+	find := env.FindPython
+	if find == nil {
+		opts := packages.Options{}
+		if s := env.Settings; s != nil {
+			opts.ChildUID, opts.ChildGID = s.ChildUID, s.ChildGID
+		}
+		m := packages.New(ctx, opts)
+		defer m.Close()
+		find = m.FindPython
+	}
+	var out []Result
 	for _, v := range []string{"3.12", "3.13"} {
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
-		path, err := env.Command(cctx, "uv", "python", "find", "--no-project", v)
+		path, err := find(cctx, v)
+		// A uv that is killed at the deadline also ends with an ExitError.
+		ctxErr := cctx.Err()
 		cancel()
-		if err != nil {
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			out = append(out, Result{OK, "python " + v, path})
+		case ctxErr == nil && errors.As(err, &exit):
 			out = append(out, Result{Warn, "python " + v, "not installed for uv: servers with --python " + v + " download it or fail"})
-			continue
+		default:
+			if ctxErr != nil {
+				err = ctxErr
+			}
+			out = append(out, Result{Warn, "python " + v, "could not be checked: " + err.Error()})
 		}
-		out = append(out, Result{OK, "python " + v, path})
 	}
 	return out
 }
