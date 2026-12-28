@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +26,7 @@ type callCtx struct {
 	// is not on the bot's list. Both are only for the labels of the event.
 	found, denied bool
 	info          supervisor.Info
+	access        *accessState // the access lists that go with info
 
 	filter           *toolfilter.Filter // set by the filter stage
 	argMode, resMode config.ScanMode
@@ -36,6 +38,7 @@ type callCtx struct {
 	granted          bool       // the single-call grant was used up: the call is being sent
 	refused          *toolError // set when the call was no longer allowed by the time it was to be sent
 	called           bool       // the call was handed to the server (it may have been woken)
+	sent             bool       // the call was sent at least once
 }
 
 // newCallCtx starts a call. release does nothing until the limit stage has
@@ -112,10 +115,10 @@ func (h *Hub) stageRequest(_ context.Context, c *callCtx) *mcp.CallToolResult {
 // stageServer applies the bot's server list and looks the server up. A server
 // that is not on the list is reported like one that does not exist.
 func (h *Hub) stageServer(ctx context.Context, c *callCtx) *mcp.CallToolResult {
-	info, found, listed, err := h.resolveServer(ctx, c.a.Server)
-	c.found, c.denied = found, found && !listed
-	if found {
-		c.info = info
+	r, err := h.resolveServer(ctx, c.a.Server)
+	c.access, c.found, c.denied = r.access, r.found, r.found && !r.listed
+	if r.found {
+		c.info = r.info
 	}
 	if err != nil {
 		return h.failResult(ctx, ToolCallTool, c.a.Server, err)
@@ -126,7 +129,7 @@ func (h *Hub) stageServer(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 // stageFilter hides what the filter hides: it comes before any wake, because
 // filtered tools do not exist for bots.
 func (h *Hub) stageFilter(ctx context.Context, c *callCtx) *mcp.CallToolResult {
-	c.filter = h.toolFilter(ctx, c.info.Config, c.a.Server)
+	c.filter = c.access.toolFilter(ctx, c.info.Config, c.a.Server)
 	if !c.filter.Allowed(c.a.Tool) {
 		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, c.info.Tools))
 	}
@@ -267,19 +270,21 @@ func (h *Hub) passLock(ctx context.Context, c *callCtx, rule int) (unlock.Admiss
 	return via, te
 }
 
-// recheck decides right before a call is sent whether it is still allowed. The
+// recheck decides right before a call is sent, also before it is repeated after
+// a broken connection (c.sent), whether it is still allowed. The
 // start of a sleeping server can take minutes; in that time a time window can
 // end or be taken back, and a reload can lock or hide the tool or take the
 // server away from the bot. So the server, its filter and its lock are looked
 // up again, in the order of the stages, and the call is sent only on a clear
 // yes. What a call costs is paid here too: a single-call grant is used up.
 func (h *Hub) recheck(ctx context.Context, c *callCtx) *toolError {
-	info, found, listed, err := h.resolveServer(ctx, c.a.Server)
+	r, err := h.resolveServer(ctx, c.a.Server)
 	if err != nil {
-		c.found, c.denied = found, found && !listed
+		c.found, c.denied = r.found, r.found && !r.listed
 		return h.failError(ctx, ToolCallTool, c.a.Server, err)
 	}
-	if f := h.toolFilter(ctx, info.Config, c.a.Server); !f.Allowed(c.a.Tool) {
+	info := r.info
+	if f := r.access.toolFilter(ctx, info.Config, c.a.Server); !f.Allowed(c.a.Tool) {
 		c.filter = f
 		return unknownTool(c.a.Server, c.a.Tool, f, info.Tools)
 	}
@@ -307,6 +312,12 @@ func (h *Hub) recheck(ctx context.Context, c *callCtx) *toolError {
 			return nil
 		}
 	}
+	if c.sent {
+		// Locked since the first attempt. Asking the gate would create an unlock
+		// request that the bot is not told about: it learns only that the call
+		// was interrupted, and asks if it calls again.
+		return errorf(CodeLocked, "tool %q of server %q is locked now", c.a.Tool, c.a.Server)
+	}
 	via, te := h.passLock(ctx, c, rule)
 	if te != nil {
 		return te
@@ -317,6 +328,7 @@ func (h *Hub) recheck(ctx context.Context, c *callCtx) *toolError {
 		// grant; the next one passes the gate on it.
 		return errorf(CodeLocked, "tool %q of server %q was locked while the server started, so the call was not sent; the operator's approval for this call was not used up, so repeat the same call (same arguments)", c.a.Tool, c.a.Server)
 	}
+	c.window = true
 	return nil
 }
 
@@ -334,6 +346,9 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	// revoked; this call is then locked again and asks anew, and so is any answer
 	// that is not a clear yes (a failing database, a bot that gave up).
 	ctx = supervisor.WithBeforeSend(ctx, func(ctx context.Context) error {
+		if c.sent {
+			return h.recheckRepeat(ctx, c)
+		}
 		if te := h.recheck(ctx, c); te != nil {
 			c.refused = te
 			return te
@@ -341,6 +356,7 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		if c.reportWarned != nil {
 			c.reportWarned()
 		}
+		c.sent = true
 		return nil
 	})
 	var callArgs any
@@ -370,6 +386,20 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		res = errorResult(te)
 	}
 	return res
+}
+
+// recheckRepeat is recheck before a call is sent again. A call that is no longer
+// allowed is not repeated, but its first attempt may have run: it stays a call
+// that was sent (it counts for the call limit and in the metrics as interrupted),
+// so nothing is written to c. The error becomes part of ErrCallInterrupted: its
+// text is for the log, and it is no toolError, so the bot does not get the
+// reason.
+func (h *Hub) recheckRepeat(ctx context.Context, c *callCtx) error {
+	repeat := *c
+	if te := h.recheck(ctx, &repeat); te != nil {
+		return errors.New("not repeated: " + te.Error())
+	}
+	return nil
 }
 
 // approvalKept says in the answer and in the log that a call that failed before
@@ -434,7 +464,7 @@ func (h *Hub) callEvent(ctx context.Context, c *callCtx, res *mcp.CallToolResult
 	}
 	f := c.filter
 	if f == nil {
-		f = h.toolFilter(ctx, info.Config, c.a.Server)
+		f = c.access.toolFilter(ctx, info.Config, c.a.Server)
 	}
 	if hasTool(info.Tools, c.a.Tool) && f.Allowed(c.a.Tool) {
 		ev.Tool = c.a.Tool

@@ -109,7 +109,7 @@ type Hub struct {
 	server *mcp.Server
 	opts   Options
 
-	access  atomic.Pointer[config.Access]
+	access  atomic.Pointer[accessState] // never nil
 	schemas schemaCache
 	// limits counts the calls of tools that have a call limit. It lives as
 	// long as the hub: a config reload keeps it, a restart empties it.
@@ -137,6 +137,7 @@ func New(b Backend, opts Options) *Hub {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	h := &Hub{b: b, log: opts.Logger, opts: opts, limits: ratelimit.New(opts.Now)}
+	h.SetAccess(nil)
 	h.server = mcp.NewServer(&mcp.Implementation{Name: "mcportal", Version: opts.Version}, &mcp.ServerOptions{
 		Instructions: "MCPortal bundles many MCP servers. Call list_servers, then list_tools and get_tool_schema, then call_tool.",
 		Logger:       opts.Logger,
@@ -312,25 +313,73 @@ func loggedError(err error) string {
 	return truncate(text, maxLoggedError)
 }
 
+// accessState are the access lists in force. It is never changed, and every
+// change of the lists stores a new one: as long as the pointer is the same, the
+// lists are.
+type accessState struct {
+	// lists must all allow a server or tool: one, or during a reload the
+	// previous and the new one.
+	lists []*config.Access
+}
+
 // SetAccess replaces the per-bot access lists (the "bots" part of the
 // config). It takes effect for the next request; a nil value allows
-// everything.
-func (h *Hub) SetAccess(a *config.Access) { h.access.Store(a) }
+// everything. A reload calls it once the servers have their new settings (see
+// NarrowAccess).
+func (h *Hub) SetAccess(a *config.Access) {
+	h.access.Store(&accessState{lists: []*config.Access{a}})
+}
 
-// Allows reports whether bot may use server, by the access lists set with
-// SetAccess. Other endpoints that show servers to a bot use it, so that they
-// show what the hub shows.
-func (h *Hub) Allows(bot, server string) bool { return h.access.Load().Allows(bot, server) }
+// NarrowAccess begins a reload: until SetAccess a bot may use only what both
+// the lists in force and a allow. What a takes away is gone at once; what it
+// adds waits until the servers have their new settings, so that no list is
+// ever combined with the server settings of the other config.
+func (h *Hub) NarrowAccess(a *config.Access) {
+	h.access.Store(&accessState{lists: append(slices.Clone(h.access.Load().lists), a)})
+}
+
+// Allows reports whether bot may use server, by the access lists in force.
+// Other endpoints that show servers to a bot use it, so that they show what the
+// hub shows.
+func (h *Hub) Allows(bot, server string) bool { return h.access.Load().allows(bot, server) }
+
+func (s *accessState) allows(bot, server string) bool {
+	return !slices.ContainsFunc(s.lists, func(a *config.Access) bool { return !a.Allows(bot, server) })
+}
+
+// tools is what the access lists let through of the tools of server for bot;
+// nil if they hide none.
+func (s *accessState) tools(bot, server string) *toolfilter.Filter {
+	var f *toolfilter.Filter
+	for _, a := range s.lists {
+		f = f.And(a.Tools(bot, server))
+	}
+	return f
+}
 
 // allowed reports whether the bot of ctx may use server. A request without a
 // bot (which the authentication in front of the hub never lets through) is
 // not restricted.
-func (h *Hub) allowed(ctx context.Context, server string) bool {
+func (s *accessState) allowed(ctx context.Context, server string) bool {
 	bot, ok := auth.Bot(ctx)
 	if !ok {
 		return true
 	}
-	return h.access.Load().Allows(bot, server)
+	return s.allows(bot, server)
+}
+
+// withAccess runs read, which reads the settings of servers, and returns the
+// access lists they go with: those in force before and after it. If a reload
+// changed them meanwhile, read runs again. It takes no lock, because read may
+// read the database.
+func (h *Hub) withAccess(read func()) *accessState {
+	for {
+		acc := h.access.Load()
+		read()
+		if h.access.Load() == acc {
+			return acc
+		}
+	}
 }
 
 // toolFilter is the filter of the tools of server for the calling bot: what the
@@ -338,11 +387,11 @@ func (h *Hub) allowed(ctx context.Context, server string) bool {
 // its entry of "bots", what that lets through as well. Every place that shows
 // or accepts a tool name uses it, so a tool that is hidden from the bot does not
 // exist for it anywhere: not in a list, a count, a suggestion, a schema, an
-// unlock request or a call.
-func (h *Hub) toolFilter(ctx context.Context, cfg *config.Server, server string) *toolfilter.Filter {
+// unlock request or a call. cfg and s belong together (see withAccess).
+func (s *accessState) toolFilter(ctx context.Context, cfg *config.Server, server string) *toolfilter.Filter {
 	f := cfg.Filter()
 	if bot, ok := auth.Bot(ctx); ok {
-		f = f.And(h.access.Load().Tools(bot, server))
+		f = f.And(s.tools(bot, server))
 	}
 	return f
 }
@@ -350,37 +399,46 @@ func (h *Hub) toolFilter(ctx context.Context, cfg *config.Server, server string)
 // serverInfo looks a server up and rejects servers with a config error and
 // servers the bot may not use. A server that is not on the bot's list is
 // reported exactly like one that does not exist, so that the list cannot be
-// used to find out which servers exist.
-func (h *Hub) serverInfo(ctx context.Context, name string) (supervisor.Info, error) {
-	info, _, listed, err := h.resolveServer(ctx, name)
-	if !listed {
-		return supervisor.Info{}, err
+// used to find out which servers exist. The access lists are the ones that go
+// with the info: the caller filters the tools with them.
+func (h *Hub) serverInfo(ctx context.Context, name string) (supervisor.Info, *accessState, error) {
+	r, err := h.resolveServer(ctx, name)
+	if !r.listed {
+		return supervisor.Info{}, r.access, err
 	}
-	return info, err
+	return r.info, r.access, err
+}
+
+// resolved is a server as resolveServer found it: found says that the server
+// exists, listed that the bot may use it, and access are the access lists that
+// go with info.
+type resolved struct {
+	info          supervisor.Info
+	access        *accessState
+	found, listed bool
 }
 
 // resolveServer is serverInfo with what the call event needs to label the
-// call: found says that the server exists, listed that the bot may use it. A
-// server that exists but is not on the list answers like one that does not
-// exist (the error), and found tells only the operator's metrics apart.
-func (h *Hub) resolveServer(ctx context.Context, name string) (info supervisor.Info, found, listed bool, err error) {
+// call. A server that exists but is not on the list answers like one that does
+// not exist (the error), and found tells only the operator's metrics apart.
+func (h *Hub) resolveServer(ctx context.Context, name string) (r resolved, err error) {
 	// A lookup, not a status request: wake_server and sleep_server read the
 	// status again for their answer, and a sample here would make that
 	// second reading less than half a second later, without cpuPercent.
 	bot, _ := auth.Bot(ctx)
-	info, err = h.b.LookupFor(bot, name)
-	found = err == nil
-	listed = h.allowed(ctx, name)
+	r.access = h.withAccess(func() { r.info, err = h.b.LookupFor(bot, name) })
+	r.found = err == nil
+	r.listed = r.access.allowed(ctx, name)
 	switch {
-	case !listed:
+	case !r.listed:
 		h.log.Info("server is not on the bot's list", "bot", bot, "server", shorten(name, maxTypedLen))
-		return info, found, false, supervisor.ErrUnknownServer
+		return r, supervisor.ErrUnknownServer
 	case err != nil:
-		return info, false, true, err
-	case info.Config.Error != "":
-		return info, true, true, supervisor.ErrConfig
+		return r, err
+	case r.info.Config.Error != "":
+		return r, supervisor.ErrConfig
 	}
-	return info, true, true, nil
+	return r, nil
 }
 
 // unlockedTool is a tool with an active time window of the calling bot.
@@ -422,8 +480,10 @@ type serverEntry struct {
 func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	bot, _ := auth.Bot(ctx)
 	servers := []serverEntry{}
-	for _, info := range h.b.ListFor(bot) {
-		if !h.allowed(ctx, info.Name) {
+	var infos []supervisor.Info
+	acc := h.withAccess(func() { infos = h.b.ListFor(bot) })
+	for _, info := range infos {
+		if !acc.allowed(ctx, info.Name) {
 			continue
 		}
 		cfg := info.Config
@@ -434,27 +494,27 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 		if cfg.Error != "" {
 			e.Error = cfg.Error
 		} else if info.ToolsKnown {
-			n := len(visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools))
+			n := len(visibleTools(acc.toolFilter(ctx, cfg, info.Name), info.Tools))
 			e.ToolCount = &n
 		}
 		if info.Pins != nil {
 			e.Pinned = true
-			e.PendingTools = h.pendingTools(ctx, cfg, info)
+			e.PendingTools = pendingTools(acc.toolFilter(ctx, cfg, info.Name), info)
 			if info.Pins.Unreadable && e.Error == "" {
 				e.Error = "the approved tools cannot be read, so no tool is served; tell the operator"
 			}
 		}
 		if cfg.Unlock != nil {
 			e.Locked = true
-			e.LockedTools = h.visiblePatterns(ctx, cfg, info, cfg.Unlock.Tools)
-			e.ArgumentLockedTools = h.visiblePatterns(ctx, cfg, info, ruleTools(cfg.Unlock.Rules))
+			e.LockedTools = visiblePatterns(ctx, acc, info, cfg.Unlock.Tools)
+			e.ArgumentLockedTools = visiblePatterns(ctx, acc, info, ruleTools(cfg.Unlock.Rules))
 			e.LockedUnlessReadOnly = cfg.Unlock.LockUnlessReadOnly
 			if h.opts.Unlocker != nil && bot != "" {
 				windows, err := h.opts.Unlocker.Windows(ctx, bot, info.Name)
 				if err != nil {
 					h.log.Error("reading grants failed", "server", info.Name, "error", err.Error())
 				}
-				f := h.toolFilter(ctx, cfg, info.Name)
+				f := acc.toolFilter(ctx, cfg, info.Name)
 				for _, w := range windows {
 					// A window for a tool that is hidden from the bot (a filter
 					// added by a reload) is not shown: the tool does not exist
@@ -472,10 +532,9 @@ func (h *Hub) listServers(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 }
 
 // pendingTools counts the tools of a pinned server that wait for an approval and
-// that the calling bot could use: a tool that its filter hides does not exist
+// that the calling bot could use: a tool that its filter f hides does not exist
 // for it, so it is not counted either.
-func (h *Hub) pendingTools(ctx context.Context, cfg *config.Server, info supervisor.Info) int {
-	f := h.toolFilter(ctx, cfg, info.Name)
+func pendingTools(f *toolfilter.Filter, info supervisor.Info) int {
 	n := 0
 	for _, name := range slices.Concat(info.Pins.New, info.Pins.Changed) {
 		if f.Allowed(name) {
@@ -504,15 +563,16 @@ func ruleTools(rules []argrules.Rule) []string {
 // own filter) they are cut down to the patterns that match a tool the bot can
 // see, because a pattern (or an exact name) of a hidden tool would tell it that
 // the tool exists. If the tools are not known yet, none is named.
-func (h *Hub) visiblePatterns(ctx context.Context, cfg *config.Server, info supervisor.Info, patterns []string) []string {
+func visiblePatterns(ctx context.Context, acc *accessState, info supervisor.Info, patterns []string) []string {
 	bot, _ := auth.Bot(ctx)
-	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && h.access.Load().Tools(bot, info.Name) == nil {
+	cfg := info.Config
+	if len(cfg.AllowTools) == 0 && len(cfg.DenyTools) == 0 && acc.tools(bot, info.Name) == nil {
 		return patterns // nothing is hidden on this server for this bot
 	}
 	if !info.ToolsKnown {
 		return nil
 	}
-	visible := visibleTools(h.toolFilter(ctx, cfg, info.Name), info.Tools)
+	visible := visibleTools(acc.toolFilter(ctx, cfg, info.Name), info.Tools)
 	var out []string
 	for _, p := range patterns {
 		if slices.ContainsFunc(visible, func(t *mcp.Tool) bool { return toolfilter.Match(p, t.Name) }) {
@@ -575,7 +635,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	if te != nil {
 		return errorResult(te), nil
 	}
-	info, err := h.serverInfo(ctx, a.Server)
+	info, acc, err := h.serverInfo(ctx, a.Server)
 	if err != nil {
 		return h.fail(ctx, ToolListTools, a.Server, err)
 	}
@@ -594,7 +654,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	entries := []toolEntry{}
 	lockInfo := info // the list just read, not the snapshot taken before it
 	lockInfo.Tools = tools
-	for _, t := range visibleTools(h.toolFilter(ctx, info.Config, a.Server), tools) {
+	for _, t := range visibleTools(acc.toolFilter(ctx, info.Config, a.Server), tools) {
 		entries = append(entries, toolEntry{
 			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
 			HasOutputSchema: t.OutputSchema != nil, Locked: lockInfo.Locked(t.Name),
@@ -629,7 +689,7 @@ func (h *Hub) withFreshPins(ctx context.Context, info supervisor.Info, server st
 	if info.Pins == nil {
 		return info
 	}
-	if fresh, err := h.serverInfo(ctx, server); err == nil {
+	if fresh, _, err := h.serverInfo(ctx, server); err == nil {
 		info.Pins = fresh.Pins
 	}
 	return info
@@ -641,11 +701,11 @@ func changePending(info supervisor.Info, tool string) bool {
 }
 
 func (h *Hub) findTool(ctx context.Context, server, tool string) (supervisor.Info, *mcp.Tool, error) {
-	info, err := h.serverInfo(ctx, server)
+	info, acc, err := h.serverInfo(ctx, server)
 	if err != nil {
 		return info, nil, err
 	}
-	f := h.toolFilter(ctx, info.Config, server)
+	f := acc.toolFilter(ctx, info.Config, server)
 	if !f.Allowed(tool) {
 		return info, nil, unknownTool(server, tool, f, info.Tools)
 	}
@@ -770,7 +830,7 @@ func (h *Hub) wakeServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(ctx, a.Server); err != nil {
+	if _, _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolWakeServer, a.Server, err)
 	}
 	err := h.b.Wake(ctx, a.Server)
@@ -791,7 +851,7 @@ func (h *Hub) sleepServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(ctx, a.Server); err != nil {
+	if _, _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolSleepServer, a.Server, err)
 	}
 	if err := h.b.Sleep(ctx, a.Server); err != nil {
@@ -820,7 +880,7 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if te != nil {
 		return errorResult(te), nil
 	}
-	info, err := h.serverInfo(ctx, a.Server)
+	info, acc, err := h.serverInfo(ctx, a.Server)
 	if err != nil {
 		return h.fail(ctx, ToolRequestUnlock, a.Server, err)
 	}
@@ -835,7 +895,7 @@ func (h *Hub) requestUnlock(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	}
 	// A tool that is hidden from the bot does not exist for it: the answer is
 	// the one for an unknown tool, whether the tool is locked or not.
-	if f := h.toolFilter(ctx, info.Config, a.Server); !strings.Contains(a.Tool, "*") && !f.Allowed(a.Tool) {
+	if f := acc.toolFilter(ctx, info.Config, a.Server); !strings.Contains(a.Tool, "*") && !f.Allowed(a.Tool) {
 		return errorResult(unknownTool(a.Server, a.Tool, f, info.Tools)), nil
 	}
 	bot, ok := auth.Bot(ctx)
@@ -879,7 +939,7 @@ func (h *Hub) lockServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if te != nil {
 		return errorResult(te), nil
 	}
-	if _, err := h.serverInfo(ctx, a.Server); err != nil {
+	if _, _, err := h.serverInfo(ctx, a.Server); err != nil {
 		return h.fail(ctx, ToolLockServer, a.Server, err)
 	}
 	n := 0

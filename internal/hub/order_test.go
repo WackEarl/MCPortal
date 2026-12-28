@@ -230,9 +230,9 @@ func TestServerNotOnTheBotsListIsLoggedShort(t *testing.T) {
 	var buf bytes.Buffer
 	e.hub.log = slog.New(slog.NewTextHandler(&buf, nil))
 	name := strings.Repeat("s", 1<<20)
-	_, _, listed, err := e.hub.resolveServer(auth.WithBot(t.Context(), "alpha"), name)
-	if listed || !errors.Is(err, supervisor.ErrUnknownServer) {
-		t.Fatalf("listed = %v, err = %v, want the server unknown and not listed", listed, err)
+	r, err := e.hub.resolveServer(auth.WithBot(t.Context(), "alpha"), name)
+	if r.listed || !errors.Is(err, supervisor.ErrUnknownServer) {
+		t.Fatalf("listed = %v, err = %v, want the server unknown and not listed", r.listed, err)
 	}
 	if n := buf.Len(); n == 0 || n > 1000 {
 		t.Errorf("log entry has %d bytes, want it short but present", n)
