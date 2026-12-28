@@ -25,6 +25,7 @@ type fakeConn struct {
 	pingErr   atomic.Pointer[error]
 	call      func(ctx context.Context, name string) (*mcp.CallToolResult, error)
 	tools     []*mcp.Tool // nil: fakeTools
+	onTools   func(ctx context.Context)
 }
 
 func newFakeConn() *fakeConn { return &fakeConn{done: make(chan struct{})} }
@@ -34,7 +35,10 @@ var fakeTools = []*mcp.Tool{
 	{Name: "read", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 }
 
-func (c *fakeConn) Tools(context.Context) ([]*mcp.Tool, error) {
+func (c *fakeConn) Tools(ctx context.Context) ([]*mcp.Tool, error) {
+	if c.onTools != nil {
+		c.onTools(ctx)
+	}
 	if c.tools != nil {
 		return c.tools, nil
 	}
