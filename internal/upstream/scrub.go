@@ -67,7 +67,7 @@ func newScrubber(srv *config.Server) scrubber {
 // and decoded.
 func queryValues(rawQuery string) []string {
 	var out []string
-	for _, param := range strings.Split(rawQuery, "&") {
+	for param := range strings.SplitSeq(rawQuery, "&") {
 		_, v, ok := strings.Cut(param, "=")
 		if !ok {
 			continue

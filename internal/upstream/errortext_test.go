@@ -44,7 +44,7 @@ func TestErrorTextAndChain(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
 			je, ok := errors.AsType[*jsonrpc.Error](err)
-			if ok != (tt.class == ErrProtocol) {
+			if ok != errors.Is(tt.class, ErrProtocol) {
 				t.Fatalf("JSON-RPC error in the chain = %v", ok)
 			}
 			if ok && (je == raw || je.Code != tt.code || je.Message != tt.want || je.Data != nil) {
