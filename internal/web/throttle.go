@@ -11,7 +11,8 @@ import (
 // loginThrottle slows down password guessing: after a few failures from an
 // address (IPv6 per /64) every further attempt has to wait, and the pause
 // doubles with each failure. A global counter does the same for attempts
-// from many addresses.
+// from many addresses, with a much shorter longest pause, so that failures
+// from others do not keep the operator out for long.
 type loginThrottle struct {
 	clock clock.Clock
 
@@ -29,6 +30,7 @@ const (
 	freeFailuresPerIP  = 3
 	freeFailuresGlobal = 30
 	maxLoginPause      = 15 * time.Minute
+	maxGlobalPause     = 5 * time.Second
 	// failureMemory is how long failures count after the last one.
 	failureMemory = time.Hour
 	maxThrottled  = 10000
@@ -59,7 +61,8 @@ func (t *loginThrottle) begin(addr netip.Addr) time.Duration {
 	if f, ok := t.perIP[addr]; ok {
 		d = f.last.Add(pause(*f, freeFailuresPerIP)).Sub(now)
 	}
-	d = max(d, t.global.last.Add(pause(t.global, freeFailuresGlobal)).Sub(now))
+	globalPause := min(pause(t.global, freeFailuresGlobal), maxGlobalPause)
+	d = max(d, t.global.last.Add(globalPause).Sub(now))
 	if d > 0 {
 		return d
 	}

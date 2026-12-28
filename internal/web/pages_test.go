@@ -590,6 +590,48 @@ func TestThrottlePauseGrowsAndIsGlobal(t *testing.T) {
 	}
 }
 
+func TestThrottleGlobalCap(t *testing.T) {
+	clk := clock.NewFake(time.Unix(0, 0))
+	th := newLoginThrottle(clk)
+	n := 0
+	// failUpTo records failures, each from another address, until total.
+	failUpTo := func(total int) {
+		for n < total {
+			addr := netip.AddrFrom4([4]byte{10, 0, byte(n >> 8), byte(n)})
+			if d := th.begin(addr); d != 0 {
+				clk.Advance(d)
+				continue
+			}
+			n++
+		}
+	}
+	for i, total := range []int{30, 60} {
+		failUpTo(total)
+		fresh := netip.AddrFrom4([4]byte{203, 0, 113, byte(i + 1)})
+		d := th.begin(fresh)
+		if d <= 0 || d > 5*time.Second {
+			t.Fatalf("after %d failures a fresh address waits %v, want more than 0 and at most 5s", total, d)
+		}
+		clk.Advance(d)
+		if d := th.begin(fresh); d != 0 {
+			t.Fatalf("after %d failures a fresh address still waits %v after the pause", total, d)
+		}
+		n++
+	}
+	// The pause of a single address still grows up to 15 minutes.
+	a := netip.MustParseAddr("192.0.2.1")
+	for i := 0; i < 13; {
+		if d := th.begin(a); d != 0 {
+			clk.Advance(d)
+			continue
+		}
+		i++
+	}
+	if d := th.begin(a); d != 15*time.Minute {
+		t.Errorf("pause of one address after 13 failures = %v, want 15m", d)
+	}
+}
+
 func TestTOTPLogin(t *testing.T) {
 	e := newEnv(t, true)
 	ctx := t.Context()
