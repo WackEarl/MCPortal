@@ -17,6 +17,12 @@ func (noDurations) MaxMinutes(string) (int, bool) { return 0, true }
 
 func tooLargeArgs() string { return `{"text":"` + strings.Repeat("a", 9000) + `"}` }
 
+// mainOf is the page without its head, for failure messages.
+func mainOf(body string) string {
+	_, rest, _ := strings.Cut(body, "<main")
+	return rest
+}
+
 // TestDenyWithoutDuration: the duration is required to unlock, never to deny.
 func TestDenyWithoutDuration(t *testing.T) {
 	for name, mod := range map[string]func(*Options){
@@ -67,7 +73,7 @@ func TestArgsBoxAccessible(t *testing.T) {
 			if !strings.Contains(body, box) {
 				t.Error("the box is not reachable with the keyboard")
 			}
-			if got := strings.Contains(body, hint+box); got != tc.long {
+			if got := strings.Contains(body, hint+"\n"+box); got != tc.long {
 				t.Errorf("hint above the box = %v, want %v", got, tc.long)
 			}
 			// Once the request has run out, there is nothing left to decide.
@@ -104,7 +110,7 @@ func TestDeadEndLinks(t *testing.T) {
 	check := func(t *testing.T, resp *http.Response, body, title, want string) {
 		t.Helper()
 		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "<h1>"+title+"</h1>") || !strings.Contains(body, want) {
-			t.Errorf("%d, want 403 %q with %s in:\n%s", resp.StatusCode, title, want, body[strings.Index(body, "<main"):])
+			t.Errorf("%d, want 403 %q with %s in:\n%s", resp.StatusCode, title, want, mainOf(body))
 		}
 		if strings.Contains(body, "evil") {
 			t.Error("a foreign target is on the page")
@@ -170,7 +176,7 @@ func TestThrottleWords(t *testing.T) {
 	_, body := e.get("/login")
 	resp, body := e.post("/login", url.Values{"csrf": {csrfOf(t, body)}, "password": {testPassword}})
 	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, "Too many failed logins. Wait 1 second and try again.") {
-		t.Errorf("throttled = %d:\n%s", resp.StatusCode, body[strings.Index(body, "<main"):])
+		t.Errorf("throttled = %d:\n%s", resp.StatusCode, mainOf(body))
 	}
 	if got := resp.Header.Get("Retry-After"); got != "1" {
 		t.Errorf("Retry-After = %q", got)
