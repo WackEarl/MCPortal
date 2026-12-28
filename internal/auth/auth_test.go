@@ -164,14 +164,23 @@ func TestFailuresAreThrottledPerAddress(t *testing.T) {
 			t.Fatalf("attempt %d: %d", i, rec.Code)
 		}
 	}
-	// Even the right token is refused from this address now.
-	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.7:1234"); rec.Code != http.StatusTooManyRequests {
+	// Invalid tokens are refused from this address now, the right one is not.
+	if rec := e.do(t, h, "Bearer nope", "198.51.100.7:1234"); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("11th attempt: %d, want 429", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.7:1234"); rec.Code != http.StatusOK {
+		t.Errorf("valid token while blocked: %d, want 200", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer nope", "198.51.100.8:1234"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("other address, invalid token: %d, want 401", rec.Code)
 	}
 	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.8:1234"); rec.Code != http.StatusOK {
 		t.Errorf("other address: %d", rec.Code)
 	}
 	e.clk.Advance(15 * time.Minute)
+	if rec := e.do(t, h, "Bearer nope", "198.51.100.7:1234"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("invalid token after the window: %d, want 401", rec.Code)
+	}
 	if rec := e.do(t, h, "Bearer "+e.token, "198.51.100.7:1234"); rec.Code != http.StatusOK {
 		t.Errorf("after the window: %d", rec.Code)
 	}
@@ -214,8 +223,14 @@ func TestClientIPAndTrustedProxies(t *testing.T) {
 	if rec := e.do(t, h, "Bearer "+e.token, "10.1.1.1:1", "5.6.7.8"); rec.Code != http.StatusOK {
 		t.Errorf("other client behind the proxy: %d", rec.Code)
 	}
-	if rec := e.do(t, h, "Bearer "+e.token, "10.1.1.1:1", "1.2.3.4"); rec.Code != http.StatusTooManyRequests {
+	if rec := e.do(t, h, "Bearer nope", "10.1.1.1:1", "1.2.3.4"); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("throttled client behind the proxy: %d", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "10.1.1.1:1", "1.2.3.4"); rec.Code != http.StatusOK {
+		t.Errorf("valid token of the throttled client: %d, want 200", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer nope", "10.1.1.1:1", "5.6.7.8"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("other client behind the proxy, invalid token: %d, want 401", rec.Code)
 	}
 }
 
@@ -337,11 +352,70 @@ func TestIPv6FailuresAreThrottledPerNetwork(t *testing.T) {
 			t.Fatalf("attempt %d: %d", i, rec.Code)
 		}
 	}
-	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:2:ffff::99]:1234"); rec.Code != http.StatusTooManyRequests {
+	if rec := e.do(t, h, "Bearer nope", "[2001:db8:1:2:ffff::99]:1234"); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("fresh address in the same /64: %d, want 429", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:2:ffff::99]:1234"); rec.Code != http.StatusOK {
+		t.Errorf("valid token in the blocked /64: %d, want 200", rec.Code)
+	}
+	if rec := e.do(t, h, "Bearer nope", "[2001:db8:1:3::1]:1234"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("other /64, invalid token: %d, want 401", rec.Code)
 	}
 	if rec := e.do(t, h, "Bearer "+e.token, "[2001:db8:1:3::1]:1234"); rec.Code != http.StatusOK {
 		t.Errorf("other /64: %d, want 200", rec.Code)
+	}
+}
+
+func TestValidTokenDuringBlock(t *testing.T) {
+	e := newEnv(t, Options{})
+	h := e.a.Middleware(echoBot)
+	const a, other = "198.51.100.7:1234", "198.51.100.8:1234"
+	code := func(header, remote string) int { return e.do(t, h, header, remote).Code }
+	for i := range 10 {
+		if got := code("Bearer nope", a); got != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d, want 401", i+1, got)
+		}
+	}
+	if got := code("Bearer nope", a); got != http.StatusTooManyRequests {
+		t.Errorf("invalid token while blocked: %d, want 429", got)
+	}
+	if rec := e.do(t, h, "Bearer "+e.token, a); rec.Code != http.StatusOK || rec.Body.String() != "alpha" {
+		t.Errorf("valid token while blocked: %d %q, want 200 alpha", rec.Code, rec.Body.String())
+	}
+	if got := code("Bearer nope", a); got != http.StatusTooManyRequests {
+		t.Errorf("invalid token after a valid one: %d, want 429", got)
+	}
+	if got := code("Bearer nope", other); got != http.StatusUnauthorized {
+		t.Errorf("other address: %d, want 401", got)
+	}
+	if got := code("Bearer "+e.token, other); got != http.StatusOK {
+		t.Errorf("other address, valid token: %d, want 200", got)
+	}
+
+	// Invalid tokens during the block neither extend it nor add log lines.
+	e.clk.Advance(14 * time.Minute)
+	for range 20 {
+		if got := code("Bearer nope", a); got != http.StatusTooManyRequests {
+			t.Fatalf("invalid token after 14 minutes: %d, want 429", got)
+		}
+	}
+	if n := strings.Count(e.logs.String(), "authentication failure from 198.51.100.7"); n != 10 {
+		t.Errorf("failure lines of the blocked address = %d, want 10", n)
+	}
+
+	// A failing token store answers 503, blocked or not.
+	cc := &countingClients{Clients: e.st}
+	b := New(Options{Clients: cc, Clock: e.clk, MaxFailures: 1})
+	bh := b.Middleware(echoBot)
+	e.do(t, bh, "Bearer nope", a)
+	cc.fail = errors.New("disk gone")
+	if rec := e.do(t, bh, "Bearer "+e.token, a); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("failing store while blocked: %d, want 503", rec.Code)
+	}
+
+	e.clk.Advance(time.Minute)
+	if got := code("Bearer nope", a); got != http.StatusUnauthorized {
+		t.Errorf("invalid token 15 minutes after the 10th failure: %d, want 401", got)
 	}
 }
 

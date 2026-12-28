@@ -219,16 +219,21 @@ func (a *Authenticator) fail(addr, ip netip.Addr) {
 }
 
 // Authenticate checks the Bearer token of r and returns the bot name.
-// Failed attempts count against the client address.
+// Failed attempts count against the client address. An address with too many
+// of them gets errTooManyFailures for invalid tokens only: a valid token is
+// always accepted, so that others behind the same address cannot lock a bot
+// out.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (string, error) {
 	ip := a.ClientIP(r)
 	addr := ThrottleKey(ip)
-	if a.blocked(addr) {
-		return "", errTooManyFailures
-	}
 	bot, err := a.check(ctx, r.Header.Get("Authorization"))
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
+			// While blocked nothing is counted or logged, so that the
+			// block ends on time and cannot flood the log.
+			if a.blocked(addr) {
+				return "", errTooManyFailures
+			}
 			a.fail(addr, ip)
 		}
 		return "", err
