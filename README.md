@@ -56,7 +56,7 @@
   </picture>
 </p>
 
-> **Status:** release candidates for test setups. The design is in [docs/SPEC.md](docs/SPEC.md); see the [changelog](CHANGELOG.md) for what changed.
+> **Status:** stable. Releases follow [semantic versioning](https://semver.org); see the [changelog](CHANGELOG.md) for what changed. The design is in [docs/SPEC.md](docs/SPEC.md).
 
 ## 💡 Why MCPortal?
 
