@@ -56,6 +56,19 @@ func leftText(now, t time.Time) string {
 	return fmt.Sprintf("%d h %d min left", m/60, m%60)
 }
 
+// waitWords is the pause d as "30 seconds" or, from a minute on, "2 minutes";
+// rounded up, so never less than is left.
+func waitWords(d time.Duration) string {
+	n, unit := int((d+time.Second-1)/time.Second), "second"
+	if n >= 60 {
+		n, unit = (n+59)/60, "minute"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s", n, unit)
+}
+
 // Unlocker is what the pages need from the unlock service.
 type Unlocker interface {
 	Decide(ctx context.Context, requestID string, grant bool, minutes *int, via, actor string) (store.UnlockRequest, error)
@@ -368,7 +381,7 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 	if d := p.throttle.begin(key); d > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(d.Round(time.Second)/time.Second)+1))
 		p.render(w, http.StatusTooManyRequests, "message.html", map[string]any{
-			"Title": "Too many attempts", "Text": "Too many failed logins. Wait " + d.Round(time.Second).String() + " and try again.",
+			"Title": "Too many attempts", "Text": "Too many failed logins. Wait " + waitWords(d) + " and try again.",
 		})
 		return
 	}

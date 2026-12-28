@@ -142,3 +142,37 @@ func TestDeadEndLinks(t *testing.T) {
 		check(t, resp, body, "Form expired", link(want, "Reload the login page"))
 	}
 }
+
+// TestThrottleWords: the pause after failed logins is said in words, rounded
+// up.
+func TestThrottleWords(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Nanosecond:          "1 second",
+		400 * time.Millisecond:   "1 second",
+		time.Second:              "1 second",
+		1100 * time.Millisecond:  "2 seconds",
+		30 * time.Second:         "30 seconds",
+		59 * time.Second:         "59 seconds",
+		59500 * time.Millisecond: "1 minute",
+		time.Minute:              "1 minute",
+		61 * time.Second:         "2 minutes",
+		15 * time.Minute:         "15 minutes",
+	} {
+		if got := waitWords(d); got != want {
+			t.Errorf("waitWords(%v) = %q, want %q", d, got, want)
+		}
+	}
+	e := newEnv(t, true)
+	for range freeFailuresPerIP {
+		e.login(e.c, "wrong password!!", "")
+	}
+	e.clk.Advance(600 * time.Millisecond)
+	_, body := e.get("/login")
+	resp, body := e.post("/login", url.Values{"csrf": {csrfOf(t, body)}, "password": {testPassword}})
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, "Too many failed logins. Wait 1 second and try again.") {
+		t.Errorf("throttled = %d:\n%s", resp.StatusCode, body[strings.Index(body, "<main"):])
+	}
+	if got := resp.Header.Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q", got)
+	}
+}
