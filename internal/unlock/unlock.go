@@ -162,6 +162,16 @@ var ErrCancelForbidden = errors.New("approval client may not cancel runs")
 // retry window.
 var ErrCancelUnauthorized = errors.New("approval service rejected the client credentials")
 
+// What an Approver says about a refused request, besides its own errors. Any
+// other failure may pass by itself and is tried again at the next sweep.
+var (
+	// ErrRefusedForGood: the approval service will never accept this request.
+	ErrRefusedForGood = errors.New("approval request refused for good")
+	// ErrRefusedForNow: the approval service refused the request and will
+	// not accept it at once either, but may later.
+	ErrRefusedForNow = errors.New("approval request refused for now")
+)
+
 // Limits returns the current unlock settings of a server: whether it is
 // locked and its maxMinutes.
 type Limits func(server string) (maxMinutes int, locked bool)
@@ -224,8 +234,10 @@ func (o *Options) defaults() {
 	}
 }
 
-// Service decides whether calls to locked servers may pass. It keeps no
-// state in memory: every check reads the store, so CLI changes act at once.
+// Service decides whether calls to locked servers may pass. Every check reads
+// the store, so CLI changes act at once. What it keeps in memory only limits
+// what is said again: to a bot about a denial, to the approval service about a
+// request it refused.
 type Service struct {
 	opts Options
 	log  *slog.Logger
@@ -244,6 +256,8 @@ type Service struct {
 	submits singleflight.Group
 	// submitting ends the running submissions with Run.
 	submitting submissions
+	// holds keeps refused requests from being submitted again and again.
+	holds holds
 }
 
 // New returns a Service.
@@ -483,6 +497,9 @@ const notAsked = "the approval service could not be asked; the operator can stil
 // are the contexts of submissions.begin: what the approval service has answered
 // is recorded also when ask has ended meanwhile.
 func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest, again bool) submission {
+	if problem, held := s.holds.problem(r.ID, s.opts.Clock.Now()); held {
+		return submission{r, problem}
+	}
 	cur, err := s.currentRequest(ask, r.ID)
 	switch {
 	case err != nil:
@@ -503,6 +520,13 @@ func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest,
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
+		switch {
+		case errors.Is(err, ErrRefusedForGood), errors.Is(err, ErrArgumentsNotShown):
+			s.holds.add(r.ID, time.Time{}, refusedForGood)
+			return submission{r, refusedForGood}
+		case errors.Is(err, ErrRefusedForNow):
+			s.holds.add(r.ID, s.opts.Clock.Now().Add(refusedPause), notAsked)
+		}
 		return submission{r, notAsked}
 	}
 	recorded, ok := s.recordRun(record, r.ID, run)
@@ -1019,11 +1043,13 @@ func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 		return
 	}
 	s.cancelEnded(ctx)
+	held := s.holds.ids() // before the list, see holds.forget
 	pending, err := s.opts.Store.ListRequests(ctx, true)
 	if err != nil {
 		s.log.Error("listing open unlock requests failed", "error", err.Error())
 		return
 	}
+	s.holds.forget(held, pending)
 	for _, r := range pending {
 		if ctx.Err() != nil || !r.ExpiresAt.After(s.opts.Clock.Now()) {
 			continue
