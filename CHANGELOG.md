@@ -7,18 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
+
+## [1.2.1] - 2026-12-27
+
+Bug fix release after 1.2.0. It is the code of `v1.2.1-rc1`, unchanged. It fixes the installation of fixed packages, HTTP upstreams that restart, containers of overlapping sessions, the reload of servers with bot variables, time windows for these servers, and unlock requests that were submitted twice. No new settings and no database migration.
+
+> **Upgrading:** if `/packages` does not belong to MCPortal or is writable for the servers (a bind mount with mode 0777, for example), new packages are no longer installed into it, and `mcportal packages prune` is refused. `mcportal doctor` shows it with the command that corrects it (`chown 0:0 /packages && chmod 0755 /packages`). Installed packages still start.
+>
+> **Going back to 1.2.0:** 1.2.0 installs the fixed packages again from the lock file; its first try can fail, the next one works.
+>
+> **Upgrading from 1.2.1-rc1:** nothing to do, the code is the same.
+
+### Changed
+
+- Fixed packages: MCPortal's own files (the marker of a finished install, the inputs of the installers and the resolved tree) are now separate from the install directory, in `/packages/.mcportal`. The install directory belongs to MCPortal and the servers' group, and is writable for that group only while the install runs. MCPortal accepts from an install directory only regular files up to 16 MiB. Existing installs and `lock.json` stay valid. SPEC 12.7.
+- Fixed packages: nothing is installed and `packages prune` removes nothing when `/packages` (or `npm`, `pypi`, `.mcportal` in it) does not belong to MCPortal or is writable for the servers. The error and `mcportal doctor` name the path, its owner and mode and the command that corrects it. Installed packages still start, and other servers are not affected.
+- Updated dependencies: `golang.org/x/crypto` 0.62.0, and in the image Node.js 26.15.1 and uv 0.14.0.
+
+### Fixed
+
+- Time windows work for servers with bot variables (`${bot.…}`): before, `request_unlock` refused them as not locked, a window granted on the page or by the CLI ended at the next sweep, and they were missing on the password page.
+- When the last unlock of a server ends, only on-demand servers are put to sleep; an HTTP server without `wake` stays connected. Of a server with bot variables the instances of the bots concerned sleep, without a warning about a config error.
+- HTTP upstreams: a server that restarted and answers the old session with 404 and a JSON-RPC error in the body (as the Python MCP SDK does) no longer stays `up` with every call failing. MCPortal reconnects, at the latest the second call works.
+- Docker sandbox: a call right after `sleep_server`, an idle sleep or a reload no longer fails with `server_down` or cuts off a call that is still running. The new start waits until the previous session has ended and its container is removed (part of the 120 s start budget), and a session addresses its container by ID instead of by name. SPEC 12.2.
+- Container wake: a session that ends no longer stops the containers under a newer session that took them over. A container that MCPortal started is stopped once, when no session uses it any more. SPEC 12.1.
+- `mcportal packages prune` removes an install in one run; before, the first run could end with an error and only the second one finished. It also removes MCPortal's own files of the package.
+- Fixed packages: the lock file must be a regular file (or a link to one) of at most 256 MiB; anything else is an error of the package servers at once instead of a start that waits.
+- Servers with bot variables: a secret file of a bot that was missing at a call and then appeared made the config reload every 2 seconds until the bot called again; now it reloads once. While `mcp.json` is broken, a changed file of a bot is reported once instead of every 2 seconds. A bot that loses the right to a server gives its instance and its place in `MCPORTAL_MAX_BOT_INSTANCES` back at the reload instead of at the next restart. A data race between the server list and a reload is fixed. SPEC 3.4, 12.3b.
+- Unlock requests: parallel calls, or a call and the periodic retry, could create two approk runs for one request; the approval of the second one unlocked nothing. A request is now submitted once, a request that has ended is no longer submitted, and a run that cannot be stored is cancelled at approk. SPEC 8.2.
+- Calls to a sleeping server are checked again when they are sent. A time window that was revoked, ended or shortened while the server started, and a lock, `denyTools` or a lost right from a reload in that time, now stop the call; before, only single-call approvals were checked again. SPEC 5.3, 7.2.
+
+## [1.2.1-rc1] - 2026-12-27
+
+Bug fix release after 1.2.0, release candidate. It fixes the installation of fixed packages, HTTP upstreams that restart, containers of overlapping sessions, the reload of servers with bot variables, time windows for these servers, and unlock requests that were submitted twice. No new settings and no database migration.
+
 > **Upgrading:** if `/packages` does not belong to MCPortal or is writable for the servers (a bind mount with mode 0777, for example), new packages are no longer installed into it, and `mcportal packages prune` is refused. `mcportal doctor` shows it with the command that corrects it (`chown 0:0 /packages && chmod 0755 /packages`). Installed packages still start.
 >
 > **Going back to 1.2.0:** 1.2.0 installs the fixed packages again from the lock file; its first try can fail, the next one works.
 
 ### Changed
 
-- Fixed packages: MCPortal's own files (the marker of a finished install, the inputs of the installers and the resolved tree) are now separate from the install directory, in `/packages/.mcportal`. The install directory belongs to MCPortal and the servers' group, and is writable for that group only while the install runs; before, it was writable for everyone during that time. MCPortal accepts from an install directory only regular files up to 16 MiB. Existing installs and `lock.json` stay valid. SPEC 12.7.
+- Fixed packages: MCPortal's own files (the marker of a finished install, the inputs of the installers and the resolved tree) are now separate from the install directory, in `/packages/.mcportal`. The install directory belongs to MCPortal and the servers' group, and is writable for that group only while the install runs. MCPortal accepts from an install directory only regular files up to 16 MiB. Existing installs and `lock.json` stay valid. SPEC 12.7.
 - Fixed packages: nothing is installed and `packages prune` removes nothing when `/packages` (or `npm`, `pypi`, `.mcportal` in it) does not belong to MCPortal or is writable for the servers. The error and `mcportal doctor` name the path, its owner and mode and the command that corrects it. Installed packages still start, and other servers are not affected.
+- Updated dependencies: `golang.org/x/crypto` 0.62.0, and in the image Node.js 26.15.1 and uv 0.14.0.
 
 ### Fixed
 
-- Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
 - Time windows work for servers with bot variables (`${bot.…}`): before, `request_unlock` refused them as not locked, a window granted on the page or by the CLI ended at the next sweep, and they were missing on the password page.
 - When the last unlock of a server ends, only on-demand servers are put to sleep; an HTTP server without `wake` stays connected. Of a server with bot variables the instances of the bots concerned sleep, without a warning about a config error.
 - HTTP upstreams: a server that restarted and answers the old session with 404 and a JSON-RPC error in the body (as the Python MCP SDK does) no longer stays `up` with every call failing. MCPortal reconnects, at the latest the second call works.
@@ -483,6 +520,8 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.2.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1
+[1.2.1-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1-rc1
 [1.2.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.0
 [1.2.0-rc2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.0-rc2
 [1.2.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.0-rc1
