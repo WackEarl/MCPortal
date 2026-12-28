@@ -468,6 +468,10 @@ func (s *Server) Removed() []Container {
 	return append([]Container(nil), s.removed...)
 }
 
+// maxChunk is the size of the pieces Docker copies a container's output in:
+// it never sends a larger frame.
+const maxChunk = 32 << 10
+
 // frameWriter writes the data as frames of the multiplexed stream.
 type frameWriter struct {
 	w   io.Writer
@@ -478,10 +482,14 @@ type frameWriter struct {
 func (f *frameWriter) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	hdr := [8]byte{f.typ}
-	binary.BigEndian.PutUint32(hdr[4:], uint32(len(p)))
-	if _, err := f.w.Write(append(hdr[:], p...)); err != nil {
-		return 0, err
+	for n := 0; n < len(p); {
+		chunk := p[n:min(n+maxChunk, len(p))]
+		hdr := [8]byte{f.typ}
+		binary.BigEndian.PutUint32(hdr[4:], uint32(len(chunk)))
+		if _, err := f.w.Write(append(hdr[:], chunk...)); err != nil {
+			return n, err
+		}
+		n += len(chunk)
 	}
 	return len(p), nil
 }

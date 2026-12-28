@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -41,6 +42,19 @@ var (
 	// is still usable.
 	ErrProtocol = errors.New("upstream protocol error")
 )
+
+// DefaultMaxResultBytes is the largest answer of a stdio or docker server when
+// Options.MaxResultBytes is 0. It is the default of the SDK.
+const DefaultMaxResultBytes int64 = mcp.DefaultMaxLineLength
+
+// sdkLineSlack is what the SDK's own line limit lies above MaxResultBytes: it
+// only catches what gets past our reader, an answer spread over several lines.
+const sdkLineSlack = 1 << 20
+
+// childTransport is the transport of a stdio or docker server.
+func childTransport(r io.ReadCloser, w io.WriteCloser, limit int64) *mcp.IOTransport {
+	return &mcp.IOTransport{Reader: r, Writer: w, MaxLineLength: int(limit) + sdkLineSlack}
+}
 
 // discoverProtocol is the first protocol version without ping, which
 // "server/discover" replaces.
@@ -87,6 +101,9 @@ type Options struct {
 	// Grace is how long a stdio child may take to exit after its stdin was
 	// closed, and again after SIGTERM, before it is killed. Default 5 s.
 	Grace time.Duration
+	// MaxResultBytes is the largest answer (one line) that is read from a
+	// stdio or docker server. Default DefaultMaxResultBytes.
+	MaxResultBytes int64
 }
 
 func (o *Options) defaults() {
@@ -98,6 +115,9 @@ func (o *Options) defaults() {
 	}
 	if o.Grace <= 0 {
 		o.Grace = 5 * time.Second
+	}
+	if o.MaxResultBytes <= 0 {
+		o.MaxResultBytes = DefaultMaxResultBytes
 	}
 }
 

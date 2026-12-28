@@ -148,7 +148,7 @@ func (c *Connector) startSandbox(ctx, start context.Context, srv *config.Server)
 		case <-sb.stopped:
 		}
 	}()
-	return sb, &mcp.IOTransport{Reader: sandboxReader{sb.stream}, Writer: sandboxWriter{sb.stream}}, nil
+	return sb, childTransport(sandboxReader{sb.stream}, sandboxWriter{sb.stream}, opts.MaxResultBytes), nil
 }
 
 // pullImage pulls image, once for all starts that need it at the same time,
