@@ -324,6 +324,7 @@ func TestOrphanRunIsCancelledWhenItCannotBeRecorded(t *testing.T) {
 	wantCancels(t, e, "run-1")
 
 	e.raw(t.Context(), t, `DROP TRIGGER no_run`)
+	e.clk.Advance(refusedPause)
 	e.svc.tick(t.Context(), &sync.WaitGroup{})
 	if got, err := e.st.GetRequest(t.Context(), le.Request.ID); err != nil || got.RunID != "run-2" {
 		t.Errorf("recorded run = %q, %v, want run-2", got.RunID, err)
@@ -448,6 +449,7 @@ func TestOrphanRunThatCannotBeCancelled(t *testing.T) {
 				if !strings.Contains(le.ApprovalError, "could not be recorded") {
 					t.Errorf("problem = %q", le.ApprovalError)
 				}
+				e.clk.Advance(refusedPause) // the next attempt
 			}
 			if n := logs.count(tc.line); n != tc.want {
 				t.Errorf("%d log lines %q, want %d", n, tc.line, tc.want)

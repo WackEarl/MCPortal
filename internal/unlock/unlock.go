@@ -491,6 +491,9 @@ func (s *Service) submit(ctx context.Context, r store.UnlockRequest, again bool)
 // notAsked is the problem of a request whose submission failed.
 const notAsked = "the approval service could not be asked; the operator can still approve the request directly"
 
+// notRecorded is the problem of a request whose run could not be recorded.
+const notRecorded = "the approval request could not be recorded; the operator can still approve the request directly"
+
 // submitOnce is one submission; submit makes sure that a request has only one
 // at a time. r can be older than the request is by now, so the request is read
 // again first: one that has a run or has ended is not submitted. ask and record
@@ -531,7 +534,10 @@ func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest,
 	}
 	recorded, ok := s.recordRun(record, r.ID, run)
 	if !ok {
-		return submission{r, "the approval request could not be recorded; the operator can still approve the request directly"}
+		// Each attempt creates a run there and cancels it again, and an approver
+		// hears of every one.
+		s.holds.add(r.ID, s.opts.Clock.Now().Add(refusedPause), notRecorded)
+		return submission{r, notRecorded}
 	}
 	r.RunID, r.ApprovalURL = recorded.ID, recorded.ApprovalURL
 	if again {
