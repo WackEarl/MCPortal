@@ -208,7 +208,13 @@ func (a *actor) handle(ctx context.Context, cmd any) {
 		a.sleep(ctx)
 		c.reply <- nil
 	case reloadCmd:
+		if c.done != nil {
+			a.s.setConfig(c.cfg)
+		}
 		a.reload(ctx, c.cfg, c.restart)
+		if c.done != nil {
+			close(c.done)
+		}
 	}
 }
 

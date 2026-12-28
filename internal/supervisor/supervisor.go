@@ -251,6 +251,7 @@ func New(opts Options) *Supervisor {
 
 type reloadRequest struct {
 	cfg  *config.Config
+	live func() // see ReloadWith; may be nil
 	done chan []config.Change
 }
 
@@ -290,8 +291,14 @@ func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
 			return nil
 		case req := <-sv.reloads:
 			changes := config.Diff(current, req.cfg)
-			sv.apply(ctx, &wg, req.cfg, changes)
+			removed := sv.apply(ctx, &wg, req.cfg, changes)
 			current = req.cfg
+			if req.live != nil {
+				req.live()
+			}
+			for _, s := range removed {
+				<-s.done
+			}
 			req.done <- changes
 		}
 	}
@@ -299,9 +306,18 @@ func (sv *Supervisor) Run(ctx context.Context, cfg *config.Config) error {
 
 // Reload applies a new config: removed servers stop, new ones start,
 // changed start parameters restart a server, other changes apply in place.
-// It returns the applied changes.
+// It returns the applied changes, after the removed servers have ended.
 func (sv *Supervisor) Reload(ctx context.Context, cfg *config.Config) ([]config.Change, error) {
-	req := reloadRequest{cfg: cfg, done: make(chan []config.Change, 1)}
+	return sv.ReloadWith(ctx, cfg, nil)
+}
+
+// ReloadWith is Reload that calls live as soon as cfg is in force for every
+// server and before it waits for the end of the removed ones: from then on no
+// call is decided on the previous config or gets a session of it. live runs on
+// the goroutine of Run: it must return quickly and must not reload. If
+// ReloadWith returns an error (ctx is done), live may not have been called.
+func (sv *Supervisor) ReloadWith(ctx context.Context, cfg *config.Config, live func()) ([]config.Change, error) {
+	req := reloadRequest{cfg: cfg, live: live, done: make(chan []config.Change, 1)}
 	select {
 	case sv.reloads <- req:
 	case <-ctx.Done():
@@ -336,7 +352,10 @@ func (sv *Supervisor) WaitReady(ctx context.Context) error {
 	}
 }
 
-func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, changes []config.Change) {
+// apply puts cfg in force and returns the removed servers. They are out of
+// service and are ending, all at the same time; apply waits for the end of none
+// of them.
+func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, changes []config.Change) (removed []*server) {
 	log := sv.opts.Logger
 	for _, ch := range changes {
 		log.Info("config change", "server", ch.Name, "change", string(ch.Kind), "fields", ch.Fields)
@@ -350,7 +369,7 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 			sv.mu.Unlock()
 			if s != nil {
 				s.cancel()
-				<-s.done
+				removed = append(removed, s)
 			}
 		case config.Restart, config.Update:
 			sv.mu.RLock()
@@ -360,19 +379,30 @@ func (sv *Supervisor) apply(ctx context.Context, wg *sync.WaitGroup, cfg *config
 				// The new config is visible to readers (Info) before apply
 				// returns, so that a reload that tightens the filter, the
 				// unlock rules, pinning or a limit holds for the very next
-				// call. send only waits until the actor has taken the command,
-				// not until it has handled it. The actor keeps its own copy
-				// and switches to it when it handles the command.
-				sc := served(cfg.Servers[ch.Name])
-				s.setConfig(sc)
-				if err := s.send(ctx, reloadCmd{cfg: sc, restart: ch.Kind == config.Restart}); err != nil {
+				// call. Without a restart the session stays, so the config is
+				// published here, also while the actor is busy: send only waits
+				// until the actor has taken the command, and the actor keeps
+				// its own copy. With a restart the actor publishes it when it
+				// takes the command, so that a call that is decided on the new
+				// config never gets the old session.
+				cmd := reloadCmd{cfg: served(cfg.Servers[ch.Name]), restart: ch.Kind == config.Restart}
+				if cmd.restart {
+					cmd.done = make(chan struct{})
+				} else {
+					s.setConfig(cmd.cfg)
+				}
+				if err := s.send(ctx, cmd); err != nil {
+					// Only on shutdown.
 					log.Warn("config change not applied", "server", ch.Name, "error", err.Error())
+				} else if cmd.restart {
+					<-cmd.done // the actor has taken it, so this always comes
 				}
 			}
 		}
 	}
 	// Also without a change: a secret file, a label or a role may have changed.
 	sv.syncTemplates(cfg) //nolint:contextcheck // instances belong to the run of the supervisor
+	return removed
 }
 
 // served is the config of the shell of a server: a template is an ordinary
@@ -738,8 +768,8 @@ func sleepFailure(err error) error {
 // connection fails after the call was sent, the call is repeated once only
 // for tools with readOnlyHint, unless the context says WithoutRetry;
 // otherwise ErrCallInterrupted is returned and the server reconnects in the
-// background. A function set with WithBeforeSend runs once the server is
-// ready and before the call is first sent.
+// background. A function set with WithBeforeSend runs every time before the
+// call is sent, once the server is ready.
 func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*mcp.CallToolResult, error) {
 	s, err := sv.pick(ctx, name, true)
 	if err != nil {
@@ -763,12 +793,14 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 				return nil, err
 			}
 		}
-		if attempt == 0 {
-			if before := beforeSend(ctx); before != nil {
-				if err := before(ctx); err != nil {
-					s.release(r.lease, false)
-					return nil, err
+		if before := beforeSend(ctx); before != nil {
+			if err := before(ctx); err != nil {
+				s.release(r.lease, false)
+				if attempt > 0 {
+					// As above: the first attempt may have run.
+					return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
 				}
+				return nil, err
 			}
 		}
 		res, err := r.conn.Call(ctx, tool, args, sv.opts.CallTimeout)
@@ -787,8 +819,10 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 type beforeSendKey struct{}
 
 // WithBeforeSend makes Call run f after the server is ready and right before
-// the call is sent for the first time. If f returns an error the call is not
-// sent and Call returns that error unchanged. It is the place to use up a
+// the call is sent, also before it is repeated. If f returns an error the call
+// is not sent: Call returns that error unchanged if it was the first attempt,
+// and ErrCallInterrupted wrapped around it if the call was sent before. It is
+// the place to check that the call is still allowed and to use up a
 // single-call approval: a call that fails before this point (the server does
 // not start, the caller gives up) was never sent and costs no approval.
 func WithBeforeSend(ctx context.Context, f func(context.Context) error) context.Context {
