@@ -102,12 +102,65 @@ type Server struct {
 	calls      []string
 	removed    []Container
 	wg         sync.WaitGroup
+
+	hangAt   string
+	hangDo   func()
+	pullGate chan struct{}
+	closed   chan struct{} // closed when the test ends
+}
+
+// The requests that HangAt can leave without an answer.
+const (
+	Inspect = "inspect"
+	Create  = "create"
+	Attach  = "attach"
+	Start   = "start"
+)
+
+// HangAt makes every request of kind op stay without an answer until the
+// client gives up; "" ends that. A hung create still creates the container, as
+// the daemon may, unless instead is given: then only instead runs.
+func (s *Server) HangAt(op string, instead func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hangAt, s.hangDo = op, instead
+}
+
+// GatePulls makes pulls wait until the returned function is called. A pull
+// whose client gives up before that is aborted, as Docker does.
+func (s *Server) GatePulls() (release func()) {
+	gate := make(chan struct{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pullGate = gate
+	return sync.OnceFunc(func() { close(gate) })
+}
+
+// HasImage reports whether the image is on the host.
+func (s *Server) HasImage(ref string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.images[ref]
+}
+
+func (s *Server) hanging(op string) (bool, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hangAt == op, s.hangDo
+}
+
+// hang waits until the client of r is gone or the test ends.
+func (s *Server) hang(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-s.closed:
+	}
 }
 
 // New starts a fake daemon that is closed when the test ends.
 func New(tb testing.TB) *Server {
 	tb.Helper()
-	s := &Server{Program: MCPProgram, t: tb, images: map[string]bool{}, containers: map[string]*container{}}
+	s := &Server{Program: MCPProgram, t: tb, images: map[string]bool{}, containers: map[string]*container{}, closed: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Api-Version", "1.54")
@@ -127,6 +180,7 @@ func New(tb testing.TB) *Server {
 		mux.ServeHTTP(w, r)
 	}))
 	tb.Cleanup(func() {
+		close(s.closed)
 		s.mu.Lock()
 		for _, c := range s.containers {
 			c.cancel()
@@ -203,6 +257,13 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		msg(w, http.StatusBadRequest, "bad body")
 		return
 	}
+	_, _ = io.Copy(io.Discard, r.Body) // lets the server notice that the client is gone
+	hang, instead := s.hanging(Create)
+	if hang && instead != nil {
+		instead()
+		s.hang(r)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	image, _ := body["Image"].(string)
@@ -220,7 +281,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			labels[k], _ = v.(string)
 		}
 	}
-	reply(w, http.StatusCreated, map[string]string{"Id": s.put(name, labels, body).ID})
+	id := s.put(name, labels, body).ID
+	if hang {
+		s.mu.Unlock()
+		s.hang(r)
+		s.mu.Lock()
+		return
+	}
+	reply(w, http.StatusCreated, map[string]string{"Id": id})
 }
 
 func (s *Server) lookup(w http.ResponseWriter, name string) *container {
@@ -233,6 +301,10 @@ func (s *Server) lookup(w http.ResponseWriter, name string) *container {
 }
 
 func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
+	if hang, _ := s.hanging(Inspect); hang {
+		s.hang(r)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.lookup(w, r.PathValue("name"))
@@ -249,6 +321,10 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 // attach hijacks the connection and answers 101; what the container writes
 // follows as frames of the multiplexed stream.
 func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
+	if hang, _ := s.hanging(Attach); hang {
+		s.hang(r)
+		return
+	}
 	if s.AttachStatus != 0 {
 		msg(w, s.AttachStatus, "attach failed on purpose")
 		return
@@ -279,6 +355,10 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
+	if hang, _ := s.hanging(Start); hang {
+		s.hang(r)
+		return
+	}
 	if s.StartStatus != 0 {
 		msg(w, s.StartStatus, "start failed on purpose")
 		return
@@ -359,6 +439,18 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := r.URL.Query().Get("fromImage") + "@" + r.URL.Query().Get("tag")
+	s.mu.Lock()
+	gate := s.pullGate
+	s.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		case <-s.closed:
+			return
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, `{"status":"Pulling from library"}`+"\n")
 	if s.PullError != "" {

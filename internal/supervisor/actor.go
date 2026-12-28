@@ -324,19 +324,28 @@ func (a *actor) startConnect(ctx context.Context) {
 	a.bg.Go(func() {
 		var conn Conn
 		var err error
+		var begin time.Time // of a stdio or docker start, for what is left of budget
 		switch {
 		case woken:
 			conn, r.started, err = a.wakeConnect(sctx, cfg, stops)
 		case cfg.Kind == config.KindDocker:
 			// One container name per server: two sessions cannot overlap.
 			if budget, err = a.waitSessions(sctx, before, budget); err == nil {
+				begin = clk.Now()
 				conn, err = connector.Connect(sctx, cfg, budget)
 			}
 		default:
+			begin = clk.Now()
 			conn, err = connector.Connect(sctx, cfg, budget)
 		}
 		if err == nil {
-			tctx, tcancel := context.WithTimeout(sctx, budget)
+			// A stdio or docker start has one budget for all of it, so listing
+			// gets the rest. HTTP servers and wake keep budget for each step.
+			listing := budget
+			if cfg.Kind == config.KindStdio || cfg.Kind == config.KindDocker {
+				listing = max(budget-clk.Now().Sub(begin), time.Millisecond)
+			}
+			tctx, tcancel := context.WithTimeout(sctx, listing)
 			r.tools, err = conn.Tools(tctx)
 			tcancel()
 			if err != nil {

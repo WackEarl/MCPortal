@@ -26,6 +26,10 @@ const SandboxPrefix = "mcportal-sandbox-"
 // short wait.
 const cleanupTimeout = 15 * time.Second
 
+// pullTimeout bounds the pull of a sandbox image, which outlives the start
+// that asked for it.
+const pullTimeout = 30 * time.Minute
+
 // sandbox is a stdio server in a locked-down container, reached over the
 // attached standard streams of the container.
 type sandbox struct {
@@ -66,8 +70,11 @@ func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
 
 // startSandbox creates and starts the container of srv and attaches to its
 // standard streams. ctx is the lifetime of the container: when it is
-// cancelled, the container is removed.
-func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
+// cancelled, the container is removed. start is ctx with the start budget and
+// bounds only the requests that start it; when it ends them, the error is a
+// context.DeadlineExceeded that names the step.
+func (c *Connector) startSandbox(ctx, start context.Context, srv *config.Server) (*sandbox, mcp.Transport, error) {
+	opts := c.opts
 	if opts.Sandbox == nil {
 		return nil, nil, ErrNoSandbox
 	}
@@ -78,32 +85,44 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 	spec := sandboxSpec(srv)
 	log := opts.Logger.With("server", srv.Name)
 
+	// failed is the error of a failed step. The budget closes the connection
+	// of an attach, so the cause alone does not always say that it ran out.
+	failed := func(step string, err error) error {
+		if ctx.Err() == nil && errors.Is(start.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("start budget ran out while %s container %q: %w", step, spec.Name, context.DeadlineExceeded)
+		}
+		return err
+	}
+
 	// A container of an earlier run (crash, kill -9) is removed, but only a
 	// container that MCPortal itself created for this server.
-	leftover, labels, err := client.Labels(ctx, spec.Name)
+	leftover, labels, err := client.Labels(start, spec.Name)
 	switch {
 	case err == nil:
 		if labels[dockerctl.LabelSandbox] != srv.Name {
 			return nil, nil, fmt.Errorf("container %q exists and is not the sandbox of server %q; remove or rename it", spec.Name, srv.Name)
 		}
 		log.Warn("removing a sandbox container left over from an earlier run", "container", spec.Name)
-		if err := client.Remove(ctx, leftover); err != nil {
-			return nil, nil, err
+		if err := client.Remove(start, leftover); err != nil {
+			return nil, nil, failed("removing the left-over", err)
 		}
 	case !errors.Is(err, dockerctl.ErrNoSuchContainer):
-		return nil, nil, err
+		return nil, nil, failed("looking for a left-over", err)
 	}
 
-	id, err := client.CreateSandbox(ctx, spec)
+	id, err := client.CreateSandbox(start, spec)
 	if errors.Is(err, dockerctl.ErrNoSuchImage) {
-		log.Info("pulling the sandbox image", "image", spec.Image)
-		if perr := client.PullImage(ctx, spec.Image); perr != nil {
-			return nil, nil, fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", spec.Image, perr)
+		if perr := c.pullImage(ctx, start, spec.Image, log); perr != nil {
+			return nil, nil, perr
 		}
-		id, err = client.CreateSandbox(ctx, spec)
+		id, err = client.CreateSandbox(start, spec)
 	}
 	if err != nil {
-		return nil, nil, err
+		if start.Err() != nil {
+			// Docker may have created it without us learning its ID.
+			removeAbandoned(ctx, client, srv.Name, log)
+		}
+		return nil, nil, failed("creating", err)
 	}
 
 	sb := &sandbox{
@@ -111,15 +130,15 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 		stderr: newRingBuffer(stderrLimit), stopped: make(chan struct{}),
 	}
 	// Attach before start, so that nothing the container writes is lost.
-	sb.stream, err = client.Attach(ctx, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
+	sb.stream, err = client.Attach(start, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
 	if err != nil {
 		sb.removeNow(ctx)
-		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
+		return nil, nil, failed("attaching to", fmt.Errorf("container %q: %w", spec.Name, err))
 	}
-	if _, err := client.Start(ctx, id); err != nil {
+	if _, err := client.Start(start, id); err != nil {
 		_ = sb.stream.Close()
 		sb.removeNow(ctx)
-		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
+		return nil, nil, failed("starting", fmt.Errorf("container %q: %w", spec.Name, err))
 	}
 	// The container lives as long as ctx.
 	go func() {
@@ -130,6 +149,37 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 		}
 	}()
 	return sb, &mcp.IOTransport{Reader: sandboxReader{sb.stream}, Writer: sandboxWriter{sb.stream}}, nil
+}
+
+// pullImage pulls image, once for all starts that need it at the same time,
+// and waits for it until start ends. The pull belongs to MCPortal, not to the
+// caller: Docker aborts a pull whose request is closed, so a large image would
+// never arrive if it ended with the start budget, a sleep or a reload.
+func (c *Connector) pullImage(ctx, start context.Context, image string, log *slog.Logger) error {
+	done := c.pulls.DoChan(image, func() (any, error) {
+		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullTimeout)
+		defer cancel()
+		log.Info("pulling the sandbox image", "image", image)
+		err := c.opts.Sandbox.PullImage(pctx, image)
+		if err != nil {
+			log.Warn("pulling the sandbox image failed", "image", image, "error", err.Error())
+		} else {
+			log.Info("pulled the sandbox image", "image", image)
+		}
+		return nil, err
+	})
+	select {
+	case r := <-done:
+		if r.Err != nil {
+			return fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", image, r.Err)
+		}
+		return nil
+	case <-start.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("image %s is still being pulled, try again in a moment: %w", image, start.Err())
+	}
 }
 
 // sandboxReader and sandboxWriter close only their own direction: closing
@@ -144,6 +194,28 @@ type sandboxWriter struct{ s *dockerctl.Stream }
 
 func (w sandboxWriter) Write(p []byte) (int, error) { return w.s.Write(p) }
 func (w sandboxWriter) Close() error                { return w.s.CloseWrite() }
+
+// removeAbandoned removes the sandbox of server after a create that was given
+// up, if it exists and is ours. It returns before the start does, so that no
+// later start of the server can be in the way. A container that appears only
+// afterwards is removed by the next start, as a left-over.
+func removeAbandoned(ctx context.Context, client *dockerctl.Client, server string, log *slog.Logger) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	name := SandboxName(server)
+	id, labels, err := client.Labels(cctx, name)
+	switch {
+	case errors.Is(err, dockerctl.ErrNoSuchContainer):
+		return
+	case err == nil && labels[dockerctl.LabelSandbox] != server:
+		return
+	case err == nil:
+		err = client.Remove(cctx, id)
+	}
+	if err != nil {
+		log.Warn("removing the sandbox container failed", "container", name, "error", err.Error())
+	}
+}
 
 // removeNow removes the container after a failed start.
 func (s *sandbox) removeNow(ctx context.Context) {
