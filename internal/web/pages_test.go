@@ -533,6 +533,32 @@ func TestLoginWithoutTheCookieSaysSo(t *testing.T) {
 	}
 }
 
+func TestMissingCookieLogIsLimited(t *testing.T) {
+	e := newEnv(t, true)
+	post := func() {
+		t.Helper()
+		resp, _ := e.post("/login", url.Values{"csrf": {"x"}, "password": {"whatever"}})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST /login without the cookie = %d, want 403", resp.StatusCode)
+		}
+	}
+	lines := func() int { return strings.Count(e.logs.String(), "login without the sign-in cookie") }
+	for range 20 {
+		post()
+	}
+	if n := lines(); n != 1 {
+		t.Fatalf("warnings after 20 requests = %d, want 1", n)
+	}
+	if strings.Contains(e.logs.String(), "suppressed") {
+		t.Errorf("first warning counts suppressed ones: %s", e.logs.String())
+	}
+	e.clk.Advance(time.Minute)
+	post()
+	if n := lines(); n != 2 || !strings.Contains(e.logs.String(), `"suppressed":19`) {
+		t.Errorf("after a minute: %d warnings, want 2, the second with suppressed=19: %s", n, e.logs.String())
+	}
+}
+
 func TestLoginThrottle(t *testing.T) {
 	e := newEnv(t, true)
 	for i := range freeFailuresPerIP {

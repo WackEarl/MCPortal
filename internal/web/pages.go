@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/auth"
@@ -112,6 +113,12 @@ type Pages struct {
 	log      *slog.Logger
 	throttle *loginThrottle
 	started  time.Time // when the pages were set up: the start of the process
+
+	// The warning about a login without the sign-in cookie needs no
+	// credential to trigger, so it is limited.
+	cookieMu         sync.Mutex
+	cookieLast       time.Time
+	cookieSuppressed int
 }
 
 // New returns the password pages.
@@ -300,6 +307,29 @@ func (p *Pages) loginForm(w http.ResponseWriter, r *http.Request, op store.Opera
 	})
 }
 
+// cookieLogWindow is the shortest time between two warnings about a login
+// without the sign-in cookie.
+const cookieLogWindow = time.Minute
+
+// warnMissingCookie logs at most one warning per cookieLogWindow; the next one
+// says how many were left out.
+func (p *Pages) warnMissingCookie(ip netip.Addr) {
+	p.cookieMu.Lock()
+	defer p.cookieMu.Unlock()
+	now := p.opts.Clock.Now()
+	if !p.cookieLast.IsZero() && now.Sub(p.cookieLast) < cookieLogWindow {
+		p.cookieSuppressed++
+		return
+	}
+	args := []any{"ip", ip}
+	if p.cookieSuppressed > 0 {
+		args = append(args, "suppressed", p.cookieSuppressed)
+	}
+	p.log.Warn("login without the sign-in cookie: the browser did not send it back; if the pages are opened over http://, set MCPORTAL_PUBLIC_URL to that address", args...)
+	p.cookieSuppressed = 0
+	p.cookieLast = now
+}
+
 func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator) {
 	ctx := r.Context()
 	ip := p.opts.ClientIP(r)
@@ -312,7 +342,7 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 	if err != nil || c.Value == "" {
 		// Most often the browser dropped the Secure cookie on a plain
 		// http:// address because MCPORTAL_PUBLIC_URL is not set to it.
-		p.log.Warn("login without the sign-in cookie: the browser did not send it back; if the pages are opened over http://, set MCPORTAL_PUBLIC_URL to that address", "ip", ip)
+		p.warnMissingCookie(ip)
 		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Sign-in cookie missing", "Text": "Your browser did not send the sign-in cookie back. Allow cookies for this site and reload the login page. If you open MCPortal over http://, MCPORTAL_PUBLIC_URL must be set to that address."})
 		return
 	}
