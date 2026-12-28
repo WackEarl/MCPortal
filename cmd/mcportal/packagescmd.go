@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,49 +25,92 @@ const packagesUsage = `usage:
 
 // newPackageManager returns the manager of the settings' packages directory.
 func newPackageManager(ctx context.Context, log *slog.Logger, settings *config.Settings) *packages.Manager {
-	python, _ := os.LookupEnv("UV_PYTHON")
 	return packages.New(ctx, packages.Options{
 		Dir: settings.PackagesDir, LockPath: settings.PackagesLock, Logger: log,
 		ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
-		Python: python,
+		Python: defaultPython(),
 	})
 }
 
-// packageRefs lists the packages of the served servers, each once, with the
-// servers that use it. A name selects servers; no names selects all.
-func packageRefs(cfg *config.Config, names []string) (refs []packages.Ref, users map[string][]string, err error) {
+// packageUse is one package to install, with the servers that use it.
+type packageUse struct {
+	ref     packages.Ref // without Bin: it does not change what is installed
+	servers []string
+	bins    []binUse
+}
+
+// binUse is one value of "bin" of a package, with the servers that have it.
+type binUse struct {
+	bin     string
+	servers []string
+}
+
+// packageRefs lists the packages of the served servers, each once. A name
+// selects servers; no names selects all.
+func packageRefs(cfg *config.Config, names []string) ([]*packageUse, error) {
 	for _, n := range names {
 		s, ok := cfg.Servers[n]
 		switch {
 		case !ok:
-			return nil, nil, fmt.Errorf("no server %q in the config", n)
+			return nil, fmt.Errorf("no server %q in the config", n)
 		case s.Error != "":
-			return nil, nil, fmt.Errorf("server %q has a config error: %s", n, s.Error)
+			return nil, fmt.Errorf("server %q has a config error: %s", n, s.Error)
 		case s.Package == nil:
-			return nil, nil, fmt.Errorf("server %q is not started from a package", n)
+			return nil, fmt.Errorf("server %q is not started from a package", n)
 		}
 	}
-	users = map[string][]string{}
-	seen := map[packages.Ref]bool{}
+	var uses []*packageUse
+	byRef := map[packages.Ref]*packageUse{}
 	for _, name := range cfg.Names() {
 		s := cfg.Servers[name]
 		if s.Error != "" || s.Package == nil || (len(names) > 0 && !slices.Contains(names, name)) {
 			continue
 		}
-		// The executable ("bin") does not change what is installed.
 		ref := *s.Package
 		ref.Bin = ""
-		key := ref.String() + "|" + ref.Python
-		users[key] = append(users[key], name)
-		if !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, *s.Package)
+		// Without "python" and with the default one it is the same install.
+		if ref.Ecosystem == packages.PyPI && ref.Python == "" {
+			ref.Python = defaultPython()
 		}
+		u := byRef[ref]
+		if u == nil {
+			u = &packageUse{ref: ref}
+			byRef[ref] = u
+			uses = append(uses, u)
+		}
+		u.servers = append(u.servers, name)
+		i := slices.IndexFunc(u.bins, func(b binUse) bool { return b.bin == s.Package.Bin })
+		if i < 0 {
+			i, u.bins = len(u.bins), append(u.bins, binUse{bin: s.Package.Bin})
+		}
+		u.bins[i].servers = append(u.bins[i].servers, name)
 	}
-	return refs, users, nil
+	return uses, nil
 }
 
-func refKey(r packages.Ref) string { return r.String() + "|" + r.Python }
+// defaultPython is the interpreter of PyPI packages without "python".
+func defaultPython() string {
+	if v, _ := os.LookupEnv("UV_PYTHON"); v != "" {
+		return v
+	}
+	return packages.DefaultPython
+}
+
+// installPackage installs a package once and checks the executable of every
+// "bin". report is called once per bin with its servers, or once with all
+// servers when the package cannot be installed: then there is no second try.
+func installPackage(ctx context.Context, m packageEnsurer, u *packageUse, report func(servers string, entry packages.Entry, err error)) {
+	for _, b := range u.bins {
+		ref := u.ref
+		ref.Bin = b.bin
+		entry, err := m.Ensure(ctx, ref)
+		if err != nil && !errors.Is(err, packages.ErrNoEntry) {
+			report(strings.Join(u.servers, ", "), entry, err)
+			return
+		}
+		report(strings.Join(b.servers, ", "), entry, err)
+	}
+}
 
 // packagesCmd implements "mcportal packages install|list|prune".
 func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -97,7 +141,7 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 	if code != 0 {
 		return code
 	}
-	refs, users, err := packageRefs(cfg, fs.Args())
+	uses, err := packageRefs(cfg, fs.Args())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -111,16 +155,17 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 		return prunePackages(ctx, m, cfg, dryRun, stdout, stderr)
 	}
 	code = 0
-	for _, ref := range refs {
-		entry, err := m.Ensure(ctx, ref)
-		if err != nil {
-			fmt.Fprintf(stdout, "error      %s: %v\n", ref.Spec, err)
-			code = 1
-			continue
-		}
-		fmt.Fprintf(stdout, "installed  %s (%s) -> %s\n", ref.Spec, strings.Join(users[refKey(ref)], ", "), entry.Command)
+	for _, u := range uses {
+		installPackage(ctx, m, u, func(servers string, entry packages.Entry, err error) {
+			if err != nil {
+				fmt.Fprintf(stdout, "error      %s (%s): %v\n", u.ref.Spec, servers, err)
+				code = 1
+				return
+			}
+			fmt.Fprintf(stdout, "installed  %s (%s) -> %s\n", u.ref.Spec, servers, entry.Command)
+		})
 	}
-	if len(refs) == 0 {
+	if len(uses) == 0 {
 		fmt.Fprintln(stdout, "no server is started from a package")
 	}
 	return code
@@ -166,7 +211,9 @@ func listPackages(m *packages.Manager, cfg *config.Config, stdout io.Writer) int
 func prunePackages(ctx context.Context, m *packages.Manager, cfg *config.Config, dryRun bool, stdout, stderr io.Writer) int {
 	var keep []packages.Ref
 	for _, s := range cfg.Servers {
-		if s.Package != nil && s.Error == "" {
+		// Also of a server with a config error: a variable that is missing in
+		// this environment must not cost the package.
+		if s.Package != nil {
 			keep = append(keep, *s.Package)
 		}
 	}
@@ -205,7 +252,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if code != 0 {
 		return code
 	}
-	refs, users, err := packageRefs(cfg, fs.Args())
+	uses, err := packageRefs(cfg, fs.Args())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -214,16 +261,21 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	defer m.Close()
 	code = 0
 	newer := 0
-	for _, ref := range refs {
-		latest, err := m.Latest(ctx, ref.Spec)
-		who := strings.Join(users[refKey(ref)], ", ")
+	for _, u := range uses {
+		ref := u.ref
+		latest, err := m.Latest(ctx, ref)
+		who := strings.Join(u.servers, ", ")
 		if err != nil {
 			fmt.Fprintf(stdout, "error    %s (%s): %v\n", ref.Spec, who, err)
 			code = 1
 			continue
 		}
-		if latest == ref.Version {
+		switch c := packages.CompareVersions(ref.Ecosystem, latest, ref.Version); {
+		case c == 0:
 			fmt.Fprintf(stdout, "current  %s (%s)\n", ref.Spec, who)
+			continue
+		case c < 0: // never offer to go back
+			fmt.Fprintf(stdout, "current  %s (%s), newer than the registry's latest version %s\n", ref.Spec, who, latest)
 			continue
 		}
 		newer++
@@ -233,17 +285,19 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		if !*install {
 			continue
 		}
-		nextRef := ref
-		nextRef.Spec = next
-		if _, err := m.Ensure(ctx, nextRef); err != nil {
-			fmt.Fprintf(stdout, "         install failed: %v\n", err)
-			code = 1
-			continue
-		}
-		fmt.Fprintf(stdout, "         installed next to %s; the old version stays for going back\n", ref.Version)
+		nextUse := *u
+		nextUse.ref.Spec = next
+		installPackage(ctx, m, &nextUse, func(servers string, _ packages.Entry, err error) {
+			if err != nil {
+				fmt.Fprintf(stdout, "         install failed (%s): %v\n", servers, err)
+				code = 1
+				return
+			}
+			fmt.Fprintf(stdout, "         installed next to %s (%s); the old version stays for going back\n", ref.Version, servers)
+		})
 	}
 	switch {
-	case len(refs) == 0:
+	case len(uses) == 0:
 		fmt.Fprintln(stdout, "no server is started from a package")
 	case newer > 0 && !*install:
 		fmt.Fprintln(stdout, `change "package" in mcp.json to switch; "--install" installs the new versions first, so that the switch needs no download`)
@@ -260,17 +314,19 @@ type packageEnsurer interface {
 // A failure is logged and does not stop the others: the server's first start
 // tries again and reports the error to the caller.
 func preinstall(ctx context.Context, log *slog.Logger, m packageEnsurer, cfg *config.Config) {
-	refs, users, err := packageRefs(cfg, nil)
+	uses, err := packageRefs(cfg, nil)
 	if err != nil {
 		return // cannot happen without names
 	}
-	for _, ref := range refs {
+	for _, u := range uses {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := m.Ensure(ctx, ref); err != nil {
-			log.Warn("installing a package failed; its servers try again at their first start",
-				"package", ref.String(), "servers", users[refKey(ref)], "error", err.Error())
-		}
+		installPackage(ctx, m, u, func(servers string, _ packages.Entry, err error) {
+			if err != nil {
+				log.Warn("installing a package failed; its servers try again at their first start",
+					"package", u.ref.String(), "servers", servers, "error", err.Error())
+			}
+		})
 	}
 }

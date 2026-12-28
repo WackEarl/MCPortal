@@ -156,7 +156,9 @@ type Server struct {
 	Kind    Kind
 	Command string
 	// Package is the fixed package of a stdio server that is started from
-	// an installed package instead of Command. Command stays empty.
+	// an installed package instead of Command. Command stays empty. It can
+	// also be set when Error is not empty and then does not mean that the
+	// server can be started.
 	Package     *packages.Ref
 	Args        []string
 	Env         map[string]string
@@ -615,10 +617,29 @@ func parseServer(name string, fields map[string]json.RawMessage, rs *resolver) (
 	}
 	if err != nil {
 		p.s.Error = err.Error()
+		if p.s.Package == nil {
+			p.s.Package = namedPackage(fields)
+		}
 		return p.s, p.warnings
 	}
 	p.finish()
 	return p.s, p.warnings
+}
+
+// namedPackage reads only "package", "bin" and "python" of a server that has
+// an error, so that "packages prune" knows that the package is still named in
+// the config. It returns nil when one of the three cannot be read.
+func namedPackage(fields map[string]json.RawMessage) *packages.Ref {
+	var spec, bin, python string
+	// A value of another type stays empty, which parsePackage refuses.
+	_ = json.Unmarshal(fields["package"], &spec)
+	_ = json.Unmarshal(fields["bin"], &bin)
+	_ = json.Unmarshal(fields["python"], &python)
+	ref, err := parsePackage(fields, "", spec, bin, python)
+	if err != nil {
+		return nil // the server already has an error of its own
+	}
+	return ref
 }
 
 // readFields is step 1: the name, the fields that are not known, the plain

@@ -489,13 +489,13 @@ func TestLatest(t *testing.T) {
 	f := newFakeRunner(t)
 	m := newTestManager(t, f)
 	for _, spec := range []Spec{{NPM, "tool", "1.0.0"}, {PyPI, "tool", "1.0"}} {
-		got, err := m.Latest(t.Context(), spec)
+		got, err := m.Latest(t.Context(), Ref{Spec: spec})
 		if err != nil || got != "9.9.9" {
 			t.Errorf("Latest(%s) = %q, %v; want 9.9.9", spec, got, err)
 		}
 	}
 	f.latest = "not a version"
-	if got, err := m.Latest(t.Context(), Spec{NPM, "tool", "1.0.0"}); err == nil {
+	if got, err := m.Latest(t.Context(), npmRef("tool", "1.0.0", "")); err == nil {
 		t.Errorf("Latest with a garbage answer = %q, want an error", got)
 	}
 }

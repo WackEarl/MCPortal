@@ -395,41 +395,89 @@ func (m *Manager) checkDirs() error {
 }
 
 // Prune removes install directories that no ref uses, with MCPortal's own
-// files of these packages, and returns them. With
-// dryRun it only lists them. Lock entries stay, so that a removed version can
-// be installed again from the same hashes. It makes the same check of the
-// packages directory as an install before it removes anything.
+// files of these packages, and such files that have no install directory, and
+// returns the paths that are gone. A path that cannot be removed does not stop
+// the others; the error names each of them. With dryRun it only lists them.
+// Lock entries stay, so that a removed version can be installed again from the
+// same hashes. Before it removes anything it makes the same check of the
+// packages directory as an install and takes the install lock, so that no
+// install is running while it lists and removes.
 func (m *Manager) Prune(ctx context.Context, keep []Ref, dryRun bool) ([]string, error) {
-	if err := m.checkDirs(); err != nil && !dryRun {
-		return nil, fmt.Errorf("nothing is removed from this directory: %w", err)
+	if _, err := os.Stat(m.dir); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if !dryRun {
+		if err := m.checkDirs(); err != nil {
+			return nil, fmt.Errorf("nothing is removed from this directory: %w", err)
+		}
+		unlock, err := m.lockForPrune(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("nothing is removed, waiting for the install lock: %w", err)
+		}
+		defer unlock()
 	}
 	keepDirs := map[string]bool{}
 	for _, r := range keep {
 		keepDirs[m.installDir(r)] = true
 	}
 	var removed []string
-	for _, eco := range []string{"npm", "pypi"} {
-		entries, err := os.ReadDir(filepath.Join(m.dir, eco))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return removed, err
-		}
-		for _, e := range entries {
-			path := filepath.Join(m.dir, eco, e.Name())
-			if keepDirs[path] {
-				continue
+	var errs []error
+	// drop removes one path and lists it when it is gone.
+	drop := func(path string, remove func() error) {
+		if !dryRun {
+			if err := remove(); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", path, err))
+				return
 			}
-			removed = append(removed, path)
-			if dryRun {
-				continue
+		}
+		removed = append(removed, path)
+	}
+	// Installs first, then the files that are left without one.
+	for _, root := range []string{m.dir, filepath.Join(m.dir, metaName)} {
+		for _, eco := range []string{"npm", "pypi"} {
+			entries, err := os.ReadDir(filepath.Join(root, eco))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
 			}
-			if err := m.remove(ctx, path); err != nil {
-				return removed, err
+			for _, e := range entries {
+				if ctx.Err() != nil {
+					slices.Sort(removed)
+					return removed, errors.Join(append(errs, context.Cause(ctx))...)
+				}
+				dir := filepath.Join(m.dir, eco, e.Name())
+				if keepDirs[dir] {
+					continue
+				}
+				if root == m.dir {
+					drop(dir, func() error { return m.remove(ctx, dir) })
+					continue
+				}
+				if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+					meta := m.metaOf(dir)
+					drop(meta, func() error { return os.RemoveAll(meta) })
+				} else if err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}
 	slices.Sort(removed)
-	return removed, nil
+	return removed, errors.Join(errs...)
+}
+
+// lockForPrune takes the install lock and waits for it at most as long as an
+// install may take.
+func (m *Manager) lockForPrune(ctx context.Context) (func(), error) {
+	path := filepath.Join(m.dir, ".install.lock")
+	// With an ended context flock tries once and does not wait.
+	once, cancel := context.WithCancel(ctx)
+	cancel()
+	unlock, err := flock(once, path)
+	if !errors.Is(err, context.Canceled) {
+		return unlock, err
+	}
+	m.log.Info("waiting for a running install to finish before removing packages")
+	ctx, cancel = context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	return flock(ctx, path)
 }
