@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2-rc1] - 2026-12-28
+
+Bug fix release after 1.2.1, release candidate. It fixes the order of a config reload, the shutdown, the start of servers that hang, unlock requests and grants without an effect, the throttles for logins and tokens, large answers of stdio and docker servers, the package commands, and dead ends on the password page. No new settings and no database migration.
+
+> **Upgrading from 1.2.1:** nothing has to change. A stdio or docker server may now answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB); an answer needs several times its size in memory for a moment, so check the memory limit of the container if that setting is high.
+>
+> **Going back to 1.2.1:** possible with the same data.
+
 ### Fixed
 
 - On the request page, Deny no longer asks for a duration. Before, a request whose arguments are too large for a single call could only be denied after choosing one, and with `maxMinutes: 0` not at all.
@@ -546,6 +554,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.2.2-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2-rc1
 [1.2.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1
 [1.2.1-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1-rc1
 [1.2.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.0
