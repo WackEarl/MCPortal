@@ -3,7 +3,9 @@ package upstream
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,6 +101,68 @@ func TestStartBudgetLeavesForeignContainer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func pulls(d *fakedocker.Server) int {
+	n := 0
+	for _, c := range d.Calls() {
+		if c == "POST /images/create" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestStartBudgetPullCarriesOn(t *testing.T) {
+	d := fakedocker.New(t)
+	release := d.GatePulls()
+	var logs lockedBuffer
+	opts := sandboxOpts(d)
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	c := NewConnector(opts)
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			_, err := connectWithin(t.Context(), t, c, sandboxServer(), 200*time.Millisecond)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still being pulled") {
+				t.Errorf("Connect() error = %v, want a deadline error saying the pull is still running", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := pulls(d); n != 1 {
+		t.Errorf("pulls = %d, want one for both starts", n)
+	}
+	release()
+	waitFor(t, "the pull to finish", func() bool { return strings.Contains(logs.String(), "pulled the sandbox image") })
+	s, err := c.Connect(t.Context(), sandboxServer(), 10*time.Second)
+	if err != nil {
+		t.Fatalf("Connect() after the pull error = %v", err)
+	}
+	_ = s.Close(t.Context())
+	if n := pulls(d); n != 1 {
+		t.Errorf("pulls = %d, want no further one", n)
+	}
+}
+
+// A pull that fails after its caller gave up is still logged.
+func TestStartBudgetLatePullFailureIsLogged(t *testing.T) {
+	d := fakedocker.New(t)
+	d.PullError = "manifest unknown"
+	release := d.GatePulls()
+	var logs lockedBuffer
+	opts := sandboxOpts(d)
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	_, err := connectWithin(t.Context(), t, NewConnector(opts), sandboxServer(), 200*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Connect() error = %v, want a deadline error", err)
+	}
+	release()
+	waitFor(t, "the warning", func() bool {
+		out := logs.String()
+		return strings.Contains(out, "level=WARN") && strings.Contains(out, "manifest unknown")
+	})
 }
 
 // The start budget is never the lifetime of the session.

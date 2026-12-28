@@ -26,6 +26,10 @@ const SandboxPrefix = "mcportal-sandbox-"
 // short wait.
 const cleanupTimeout = 15 * time.Second
 
+// pullTimeout bounds the pull of a sandbox image, which outlives the start
+// that asked for it.
+const pullTimeout = 30 * time.Minute
+
 // sandbox is a stdio server in a locked-down container, reached over the
 // attached standard streams of the container.
 type sandbox struct {
@@ -69,7 +73,8 @@ func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
 // cancelled, the container is removed. start is ctx with the start budget and
 // bounds only the requests that start it; when it ends them, the error is a
 // context.DeadlineExceeded that names the step.
-func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
+func (c *Connector) startSandbox(ctx, start context.Context, srv *config.Server) (*sandbox, mcp.Transport, error) {
+	opts := c.opts
 	if opts.Sandbox == nil {
 		return nil, nil, ErrNoSandbox
 	}
@@ -107,9 +112,8 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 
 	id, err := client.CreateSandbox(start, spec)
 	if errors.Is(err, dockerctl.ErrNoSuchImage) {
-		log.Info("pulling the sandbox image", "image", spec.Image)
-		if perr := client.PullImage(start, spec.Image); perr != nil {
-			return nil, nil, fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", spec.Image, perr)
+		if perr := c.pullImage(ctx, start, spec.Image, log); perr != nil {
+			return nil, nil, perr
 		}
 		id, err = client.CreateSandbox(start, spec)
 	}
@@ -145,6 +149,37 @@ func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) 
 		}
 	}()
 	return sb, &mcp.IOTransport{Reader: sandboxReader{sb.stream}, Writer: sandboxWriter{sb.stream}}, nil
+}
+
+// pullImage pulls image, once for all starts that need it at the same time,
+// and waits for it until start ends. The pull belongs to MCPortal, not to the
+// caller: Docker aborts a pull whose request is closed, so a large image would
+// never arrive if it ended with the start budget, a sleep or a reload.
+func (c *Connector) pullImage(ctx, start context.Context, image string, log *slog.Logger) error {
+	done := c.pulls.DoChan(image, func() (any, error) {
+		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullTimeout)
+		defer cancel()
+		log.Info("pulling the sandbox image", "image", image)
+		err := c.opts.Sandbox.PullImage(pctx, image)
+		if err != nil {
+			log.Warn("pulling the sandbox image failed", "image", image, "error", err.Error())
+		} else {
+			log.Info("pulled the sandbox image", "image", image)
+		}
+		return nil, err
+	})
+	select {
+	case r := <-done:
+		if r.Err != nil {
+			return fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", image, r.Err)
+		}
+		return nil
+	case <-start.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("image %s is still being pulled, try again in a moment: %w", image, start.Err())
+	}
 }
 
 // sandboxReader and sandboxWriter close only their own direction: closing

@@ -17,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
@@ -137,7 +138,8 @@ type Session struct {
 
 // Connector creates sessions.
 type Connector struct {
-	opts Options
+	opts  Options
+	pulls singleflight.Group // of sandbox images, by image
 }
 
 // NewConnector returns a Connector.
@@ -183,7 +185,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		kid = proc
 	case config.KindDocker:
 		var sb *sandbox
-		sb, transport, err = startSandbox(ctx, start, srv, c.opts)
+		sb, transport, err = c.startSandbox(ctx, start, srv)
 		if err != nil {
 			return nil, err
 		}
