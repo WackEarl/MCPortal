@@ -209,7 +209,10 @@ func (p *Pages) session(next sessHandler) opHandler {
 				http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
 				return
 			}
-			p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Not signed in", "Text": "Your session ended. Sign in again."})
+			p.render(w, http.StatusForbidden, "message.html", map[string]any{
+				"Title": "Not signed in", "Text": "Your session ended. Sign in again.",
+				"Link": pageLink{loginURL(r.URL.Path), "Sign in"},
+			})
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -218,7 +221,10 @@ func (p *Pages) session(next sessHandler) opHandler {
 				return
 			}
 			if subtle.ConstantTimeCompare([]byte(r.PostFormValue(csrfField)), []byte(s.CSRF)) != 1 {
-				p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "The form is not valid for this session. Reload the page and try again."})
+				p.render(w, http.StatusForbidden, "message.html", map[string]any{
+					"Title": "Form expired", "Text": "The form is not valid for this session. Reload the page and try again.",
+					"Link": pageLink{safeNext(r.URL.Path), "Reload the page"},
+				})
 				return
 			}
 		}
@@ -298,6 +304,13 @@ func safeNext(next string) string {
 	return "/unlock"
 }
 
+// pageLink is where a message page says to go on. Href is one of our own
+// paths, built with safeNext.
+type pageLink struct{ Href, Text string }
+
+// loginURL is the login that leads on to next.
+func loginURL(next string) string { return "/login?next=" + url.QueryEscape(safeNext(next)) }
+
 func (p *Pages) loginForm(w http.ResponseWriter, r *http.Request, op store.Operator) {
 	// Login CSRF: the form carries the value of a SameSite=Strict cookie.
 	token := randomToken()
@@ -339,16 +352,17 @@ func (p *Pages) login(w http.ResponseWriter, r *http.Request, op store.Operator)
 		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Bad request", "Text": "The form could not be read."})
 		return
 	}
+	reload := pageLink{loginURL(r.PostFormValue("next")), "Reload the login page"}
 	c, err := r.Cookie(loginCookie)
 	if err != nil || c.Value == "" {
 		// Most often the browser dropped the Secure cookie on a plain
 		// http:// address because MCPORTAL_PUBLIC_URL is not set to it.
 		p.warnMissingCookie(ip)
-		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Sign-in cookie missing", "Text": "Your browser did not send the sign-in cookie back. Allow cookies for this site and reload the login page. If you open MCPortal over http://, MCPORTAL_PUBLIC_URL must be set to that address."})
+		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Sign-in cookie missing", "Text": "Your browser did not send the sign-in cookie back. Allow cookies for this site and reload the login page. If you open MCPortal over http://, MCPORTAL_PUBLIC_URL must be set to that address.", "Link": reload})
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue(csrfField))) != 1 {
-		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "Reload the login page and try again."})
+		p.render(w, http.StatusForbidden, "message.html", map[string]any{"Title": "Form expired", "Text": "Reload the login page and try again.", "Link": reload})
 		return
 	}
 	if d := p.throttle.begin(key); d > 0 {

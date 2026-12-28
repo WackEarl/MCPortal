@@ -96,3 +96,49 @@ func TestArgsBoxAccessible(t *testing.T) {
 		}
 	}
 }
+
+// TestDeadEndLinks: the refusals say where to go on, and every target stays
+// on MCPortal's own pages.
+func TestDeadEndLinks(t *testing.T) {
+	link := func(href, text string) string { return `<p><a href="` + href + `">` + text + `</a></p>` }
+	check := func(t *testing.T, resp *http.Response, body, title, want string) {
+		t.Helper()
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "<h1>"+title+"</h1>") || !strings.Contains(body, want) {
+			t.Errorf("%d, want 403 %q with %s in:\n%s", resp.StatusCode, title, want, body[strings.Index(body, "<main"):])
+		}
+		if strings.Contains(body, "evil") {
+			t.Error("a foreign target is on the page")
+		}
+	}
+	e := newEnv(t, true)
+	e.mustLogin()
+	req := e.pendingRequest(`{"a":1}`)
+	csrf := e.pageCSRF()
+
+	form := url.Values{"csrf": {"stale"}, "action": {"deny"}}
+	resp, body := e.post("/unlock/r/"+req.ID, form)
+	check(t, resp, body, "Form expired", link("/unlock/r/"+req.ID, "Reload the page"))
+	resp, body = e.post("/unlock/advance", form)
+	check(t, resp, body, "Form expired", link("/unlock", "Reload the page"))
+
+	e.clk.Advance(sessionIdle + time.Minute)
+	form.Set("csrf", csrf)
+	resp, body = e.post("/unlock/r/"+req.ID, form)
+	check(t, resp, body, "Not signed in", link("/login?next=%2Funlock%2Fr%2F"+req.ID, "Sign in"))
+	resp, body = e.post("/unlock/lock", form)
+	check(t, resp, body, "Not signed in", link("/login?next=%2Funlock", "Sign in"))
+
+	for next, want := range map[string]string{
+		"/status":              "/login?next=%2Fstatus",
+		"//evil.example":       "/login?next=%2Funlock",
+		"https://evil.example": "/login?next=%2Funlock",
+	} {
+		form := url.Values{"csrf": {"stale"}, "password": {testPassword}, "next": {next}}
+		c := e.client()
+		resp, body = e.do(c, http.MethodPost, "/login", form)
+		check(t, resp, body, "Sign-in cookie missing", link(want, "Reload the login page"))
+		e.do(c, http.MethodGet, "/login", nil)
+		resp, body = e.do(c, http.MethodPost, "/login", form)
+		check(t, resp, body, "Form expired", link(want, "Reload the login page"))
+	}
+}
