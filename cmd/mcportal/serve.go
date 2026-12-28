@@ -311,9 +311,12 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	srv := newHTTPServer(reqCtx, mux)
 	log.Info("listening", "addr", ln.Addr().String())
 
+	// The watcher, and a reload it is in, also end when the HTTP server fails.
+	watchCtx, stopWatcher := context.WithCancel(ctx)
+	defer stopWatcher()
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_ = watcher.Run(ctx, func(ctx context.Context, c *config.Config) { // ends with ctx
+		_ = watcher.Run(watchCtx, func(ctx context.Context, c *config.Config) { // ends with watchCtx
 			pe.setReceivers(c.Events) //nolint:contextcheck // as above
 			logConfig(log, c, docker)
 			warnUnknownBots(ctx, log, db, c.Access)
@@ -353,11 +356,14 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	select {
 	case err := <-serveErr:
+		// Logged before anything is waited for: the port is closed already.
+		log.Error("the HTTP server failed, shutting down", "error", err.Error())
+		stopWatcher()
 		if metricsSrv != nil {
 			_ = metricsSrv.Close()
 		}
 		stopServices()
-		wg.Wait()
+		budget.wait("config watcher", wg.Wait)
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
