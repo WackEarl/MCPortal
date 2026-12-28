@@ -224,8 +224,12 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 			code = 1
 			continue
 		}
-		if latest == ref.Version {
+		switch c := packages.CompareVersions(ref.Ecosystem, latest, ref.Version); {
+		case c == 0:
 			fmt.Fprintf(stdout, "current  %s (%s)\n", ref.Spec, who)
+			continue
+		case c < 0: // never offer to go back
+			fmt.Fprintf(stdout, "current  %s (%s), newer than the registry's latest version %s\n", ref.Spec, who, latest)
 			continue
 		}
 		newer++
