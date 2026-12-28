@@ -31,22 +31,58 @@ func ShownToApprover(r store.UnlockRequest) bool {
 
 // EscapeInvisible makes invisible and direction-changing characters of s
 // visible as \uXXXX (\UXXXXXXXX beyond U+FFFF), so that text written by a model cannot hide anything
-// from the operator who reads it. Spaces and line breaks stay.
+// from the operator who reads it. Spaces and line breaks stay. Besides the
+// format and unprintable characters these are variation selectors, fillers and
+// other characters that show nothing, and combining marks that can hide (UTS
+// #39, section 5.4): without a base, the same one twice in a row, or from the
+// fifth in a row on.
 func EscapeInvisible(s string) string {
 	var out strings.Builder
+	base := false // a combining mark has something to sit on
+	var prev rune
+	marks := 0 // combining marks in a row
 	for _, r := range s {
-		if r != '\n' && (unicode.Is(unicode.Cf, r) || !unicode.IsPrint(r) && r != ' ') {
+		hide := invisible(r)
+		mark := unicode.In(r, unicode.Mn, unicode.Me)
+		if mark && !hide {
+			marks++
+			hide = !base || r == prev || marks > maxMarks
+		}
+		if hide {
 			if r > 0xFFFF {
 				// Four digits would read as the BMP character followed by a digit.
 				fmt.Fprintf(&out, "\\U%08x", r)
 			} else {
 				fmt.Fprintf(&out, "\\u%04x", r)
 			}
+			// A written out character is no base for the next mark.
+			base, prev, marks = false, 0, 0
 			continue
 		}
+		if !mark {
+			base = unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Mc, r)
+			marks = 0
+		}
+		prev = r
 		out.WriteRune(r)
 	}
 	return out.String()
+}
+
+// maxMarks is the longest run of combining marks that is left as it is:
+// ordinary Burmese needs three.
+const maxMarks = 4
+
+// invisible reports whether r shows nothing or changes how its neighbours are
+// shown, wherever it stands.
+func invisible(r rune) bool {
+	switch r {
+	case '\n', ' ':
+		return false
+	case 0x2800, 0x16FE4, 0x1D159: // blanks that print
+		return true
+	}
+	return !unicode.IsPrint(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // MaxReasonRunes is the longest reason a bot can give with request_unlock, in
