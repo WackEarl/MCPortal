@@ -12,7 +12,8 @@
 </table></div>
 {{if eq .Minutes 0}}
 <h2>Arguments <span class="model">(written by the model)</span></h2>
-{{if .Full}}<pre class="args">{{.Arguments}}</pre>{{else if .TooLarge}}<p class="muted">The arguments ({{.ArgsSize}} bytes) are too large to show; "only this call" is not offered.</p>{{else}}<p class="muted">The arguments are no longer kept.</p>{{end}}
+{{if .Full}}{{if $.LongArgs}}<p class="muted">The arguments are longer than the box. Scroll to the end before you decide.</p>
+{{end}}<pre class="args" tabindex="0" role="region" aria-label="Arguments of this call">{{.Arguments}}</pre>{{else if .TooLarge}}<p class="muted">The arguments ({{.ArgsSize}} bytes) are too large to show; "only this call" is not offered.</p>{{else}}<p class="muted">The arguments are no longer kept.</p>{{end}}
 {{end}}
 {{end}}
 {{if .Open}}

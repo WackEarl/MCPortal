@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
@@ -499,6 +500,23 @@ func minutesFor(v requestView) []int {
 	return out
 }
 
+// The box of the arguments (max-height in style.css) shows about argsBoxLines
+// lines; argsLineChars is about what fits in one line on a phone.
+const (
+	argsBoxLines  = 15
+	argsLineChars = 40
+)
+
+// argsLong estimates whether the box has to be scrolled. It counts the lines
+// as they wrap on a phone, so a desktop may get the hint a bit early.
+func argsLong(args string) bool {
+	n := 0
+	for line := range strings.SplitSeq(args, "\n") {
+		n += max(1, (utf8.RuneCountInString(line)+argsLineChars-1)/argsLineChars)
+	}
+	return n > argsBoxLines
+}
+
 // prettyArgs indents the arguments and escapes invisible and
 // direction-changing characters, so that the text cannot hide anything.
 func prettyArgs(canon string) string {
@@ -570,10 +588,13 @@ func (p *Pages) request(w http.ResponseWriter, r *http.Request, _ store.Operator
 		return
 	}
 	now := p.opts.Clock.Now()
+	v := p.view(rq)
+	open := rq.State == store.StatePending && rq.ExpiresAt.After(now)
 	p.render(w, http.StatusOK, "request.html", map[string]any{
-		"Title": "Unlock request", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "R": p.view(rq),
-		"Open":  rq.State == store.StatePending && rq.ExpiresAt.After(now),
-		"Fresh": now.Sub(s.AuthAt) <= freshLogin,
+		"Title": "Unlock request", "Nav": "unlock", "CSRF": s.CSRF, "Now": now, "R": v,
+		"Open":     open,
+		"LongArgs": open && argsLong(v.Arguments),
+		"Fresh":    now.Sub(s.AuthAt) <= freshLogin,
 	})
 }
 
