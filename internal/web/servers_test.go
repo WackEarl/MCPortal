@@ -102,3 +102,15 @@ func TestServerStatusFormatting(t *testing.T) {
 		t.Errorf("CPU 0 = %q", got)
 	}
 }
+
+func TestServersPageEscapesError(t *testing.T) {
+	e := newEnv(t, true)
+	e.mustLogin()
+	e.setServers([]ServerStatus{{Name: "gamma", Kind: "stdio", Status: "down", Error: "start failed: \u202eevil \x1b[2J"}})
+	for _, path := range []string{"/servers", "/servers/live"} {
+		_, body := e.get(path)
+		if !strings.Contains(body, `start failed: \u202eevil \u001b[2J`) || strings.ContainsAny(body, "\u202e\x1b") {
+			t.Errorf("GET %s does not write out the last error: %q", path, body)
+		}
+	}
+}

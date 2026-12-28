@@ -83,14 +83,21 @@ func TestRunOfASingleCallShowsTheArguments(t *testing.T) {
 // direction-changing characters are written out, not sent.
 func TestRunOfASingleCallEscapesInvisibleCharacters(t *testing.T) {
 	e := newEnv(t)
-	gateCall(t, e, `{"note":"a\u202eb\u200bc"}`)
+	// Format characters, fillers, variation selectors, blanks that print and
+	// stacked or baseless combining marks: what the password page writes out.
+	args := "{\"note\":\"\u0301a\u202eb\u200bc\u3164\ufe0f\u2800\U000e0100e\u0301\u0301\"}"
+	r := gateCall(t, e, args)
 	params, _, raw := lastRequest(t, e)
-	if want := `{"note":"a\u202eb\u200bc"}`; params["arguments"] != want {
-		t.Errorf("arguments = %q, want %q", params["arguments"], want)
+	want := `{"note":"\u0301a\u202eb\u200bc\u3164\ufe0f\u2800\U000e0100` + "e\u0301" + `\u0301"}`
+	if params["arguments"] != want {
+		t.Errorf("arguments = %+q, want %+q", params["arguments"], want)
 	}
-	for _, r := range []string{"\u202e", "\u200b"} {
-		if strings.Contains(raw, r) {
-			t.Errorf("run request carries the raw character %U: %s", []rune(r)[0], raw)
+	if got := unlock.EscapeInvisible(r.Arguments); params["arguments"] != got {
+		t.Errorf("approk shows %+q, the password page %+q", params["arguments"], got)
+	}
+	for _, hidden := range []string{"\u202e", "\u200b", "\u3164", "\ufe0f", "\u2800", "\U000e0100"} {
+		if strings.Contains(raw, hidden) {
+			t.Errorf("run request carries the raw character %U: %s", []rune(hidden)[0], raw)
 		}
 	}
 }

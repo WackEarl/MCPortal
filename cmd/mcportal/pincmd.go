@@ -139,12 +139,6 @@ func shortHash(h string) string {
 	return h
 }
 
-// plain makes text from a server fit on one line of a terminal: invisible and
-// direction-changing characters and escape sequences are written out.
-func plain(s string) string {
-	return strings.ReplaceAll(unlock.EscapeInvisible(s), "\n", `\n`)
-}
-
 func (e *pinEnv) list(ctx context.Context, only string, stdout, stderr io.Writer) int {
 	names := e.cfg.Names()
 	if only != "" {
@@ -160,7 +154,7 @@ func (e *pinEnv) list(ctx context.Context, only string, stdout, stderr io.Writer
 		entries, srv, err := e.state(ctx, name)
 		if errors.Is(err, errNoToolList) && only == "" {
 			// A pinned server that has not started yet has nothing to approve.
-			fmt.Fprintf(tw, "%s\t(tools not known yet: the server has not started)\t\t\t\n", plain(name))
+			fmt.Fprintf(tw, "%s\t(tools not known yet: the server has not started)\t\t\t\n", oneLine(name))
 			continue
 		}
 		if err != nil {
@@ -170,10 +164,10 @@ func (e *pinEnv) list(ctx context.Context, only string, stdout, stderr io.Writer
 			continue
 		}
 		if !srv.PinTools {
-			fmt.Fprintf(tw, "%s\t(pinTools is off for this server)\t\t\t\n", plain(name))
+			fmt.Fprintf(tw, "%s\t(pinTools is off for this server)\t\t\t\n", oneLine(name))
 		}
 		for _, en := range entries {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", plain(name), plain(en.Name), en.State, shortHash(en.Hash), shortHash(en.PinnedHash))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", oneLine(name), oneLine(en.Name), en.State, shortHash(en.Hash), shortHash(en.PinnedHash))
 		}
 	}
 	if err := tw.Flush(); err != nil {
@@ -193,7 +187,7 @@ func (e *pinEnv) entry(ctx context.Context, server, tool string, stderr io.Write
 			return en, true
 		}
 	}
-	fmt.Fprintf(stderr, "server %q lists no tool %q and has no approval for it\n", server, plain(tool))
+	fmt.Fprintf(stderr, "server %q lists no tool %q and has no approval for it\n", server, oneLine(tool))
 	return toolpin.Entry{}, false
 }
 
@@ -202,7 +196,7 @@ func (e *pinEnv) show(ctx context.Context, server, tool string, stdout, stderr i
 	if !ok {
 		return 1
 	}
-	fmt.Fprintf(stdout, "tool %s of server %s: %s\n", plain(en.Name), plain(server), en.State)
+	fmt.Fprintf(stdout, "tool %s of server %s: %s\n", oneLine(en.Name), oneLine(server), en.State)
 	if en.Hash != "" {
 		fmt.Fprintf(stdout, "hash of the listed definition: %s\n", en.Hash)
 	}
@@ -374,11 +368,11 @@ func (e *pinEnv) approve(ctx context.Context, server, tool, hash string, stdout,
 	}
 	if tool != "" {
 		if len(todo) == 0 {
-			fmt.Fprintf(stderr, "tool %q of server %q does not wait for an approval (unknown, approved already, or not listed)\n", plain(tool), server)
+			fmt.Fprintf(stderr, "tool %q of server %q does not wait for an approval (unknown, approved already, or not listed)\n", oneLine(tool), server)
 			return 1
 		}
 		if hash != "" && todo[0].Hash != hash {
-			fmt.Fprintf(stderr, "the server lists another definition of %q now (hash %s); review it with \"mcportal pin show\"\n", plain(tool), shortHash(todo[0].Hash))
+			fmt.Fprintf(stderr, "the server lists another definition of %q now (hash %s); review it with \"mcportal pin show\"\n", oneLine(tool), shortHash(todo[0].Hash))
 			return 1
 		}
 	}
@@ -392,23 +386,23 @@ func (e *pinEnv) approve(ctx context.Context, server, tool, hash string, stdout,
 	status := 0
 	for _, en := range todo {
 		if en.Ambiguous {
-			fmt.Fprintf(stderr, "tool %s: the server lists it more than once with different definitions, so it cannot be approved\n", plain(en.Name))
+			fmt.Fprintf(stderr, "tool %s: the server lists it more than once with different definitions, so it cannot be approved\n", oneLine(en.Name))
 			status = 1
 			continue
 		}
 		def, h, err := toolpin.Of(en.Live)
 		if err != nil || h != en.Hash {
-			fmt.Fprintf(stderr, "tool %s: its definition cannot be pinned\n", plain(en.Name))
+			fmt.Fprintf(stderr, "tool %s: its definition cannot be pinned\n", oneLine(en.Name))
 			status = 1
 			continue
 		}
 		pin := store.ToolPin{Server: server, Tool: en.Name, Hash: h, Definition: def}
 		if err := e.db.ApproveToolPin(ctx, pin, en.PinnedHash, "cli"); err != nil {
-			fmt.Fprintf(stderr, "tool %s: %v\n", plain(en.Name), err)
+			fmt.Fprintf(stderr, "tool %s: %v\n", oneLine(en.Name), err)
 			status = 1
 			continue
 		}
-		fmt.Fprintf(stdout, "approved %s on %s (hash %s)\n", plain(en.Name), plain(server), shortHash(h))
+		fmt.Fprintf(stdout, "approved %s on %s (hash %s)\n", oneLine(en.Name), oneLine(server), shortHash(h))
 	}
 	return status
 }

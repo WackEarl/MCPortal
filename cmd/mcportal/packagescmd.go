@@ -15,6 +15,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/logging"
 	"github.com/WackEarl/mcportal/internal/packages"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 const packagesUsage = `usage:
@@ -158,11 +159,11 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 	for _, u := range uses {
 		installPackage(ctx, m, u, func(servers string, entry packages.Entry, err error) {
 			if err != nil {
-				fmt.Fprintf(stdout, "error      %s (%s): %v\n", u.ref.Spec, servers, err)
+				fmt.Fprintf(stdout, "error      %s (%s): %s\n", u.ref.Spec, servers, unlock.EscapeInvisible(err.Error()))
 				code = 1
 				return
 			}
-			fmt.Fprintf(stdout, "installed  %s (%s) -> %s\n", u.ref.Spec, servers, entry.Command)
+			fmt.Fprintf(stdout, "installed  %s (%s) -> %s\n", u.ref.Spec, servers, oneLine(entry.Command))
 		})
 	}
 	if len(uses) == 0 {
@@ -266,7 +267,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		latest, err := m.Latest(ctx, ref)
 		who := strings.Join(u.servers, ", ")
 		if err != nil {
-			fmt.Fprintf(stdout, "error    %s (%s): %v\n", ref.Spec, who, err)
+			fmt.Fprintf(stdout, "error    %s (%s): %s\n", ref.Spec, who, unlock.EscapeInvisible(err.Error()))
 			code = 1
 			continue
 		}
@@ -289,7 +290,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 		nextUse.ref.Spec = next
 		installPackage(ctx, m, &nextUse, func(servers string, _ packages.Entry, err error) {
 			if err != nil {
-				fmt.Fprintf(stdout, "         install failed (%s): %v\n", servers, err)
+				fmt.Fprintf(stdout, "         install failed (%s): %s\n", servers, unlock.EscapeInvisible(err.Error()))
 				code = 1
 				return
 			}

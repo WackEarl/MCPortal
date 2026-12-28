@@ -42,8 +42,8 @@ func longToolNames(prefix string) map[string]string {
 }
 
 // oddToolNames are short names with characters that few tools use (and that
-// request_unlock does not accept). They are no reason to refuse a call: the
-// server may have such a tool.
+// request_unlock does not accept). The server may have such a tool, so its list
+// decides.
 func oddToolNames(prefix string) map[string]string {
 	return map[string]string{
 		"a space": prefix + "mail now",
@@ -125,49 +125,31 @@ func TestOverlongNameOnAPinnedServerWakesNothing(t *testing.T) {
 	}
 }
 
-// A short name with other characters goes on as it did before the check: it
-// reaches the gate while the server's tools are not known (pattern, rule and
-// lockUnlessReadOnly), or the server itself, and the answer stays short. The
-// operator can be asked about it, but at most 128 bytes are stored.
-func TestCallToolWithAnOddButShortNameGoesOn(t *testing.T) {
+// A short name with other characters is looked up in the tool list: one that
+// is not on it is an unknown tool before the gate, so it creates no unlock
+// request and is not sent.
+func TestCallToolWithAnOddNameThatIsNotListed(t *testing.T) {
 	e := newEnv(t, nameServers())
-	for server, prefix := range map[string]string{"mail": "send_", "ruled": "raw_", "auto": ""} {
+	for server, prefix := range map[string]string{"mail": "send_", "ruled": "raw_", "auto": "", "local": ""} {
 		for name, tool := range oddToolNames(prefix) {
 			t.Run(server+"/"+name, func(t *testing.T) {
-				msg := e.fails(ToolCallTool, map[string]any{"server": server, "tool": tool, "arguments": map[string]any{"path": "/etc"}}, CodeLocked)
+				before := e.spy.count()
+				msg := e.fails(ToolCallTool, map[string]any{"server": server, "tool": tool, "arguments": map[string]any{"path": "/etc"}}, CodeUnknownTool)
 				if n := len(msg); n > 800 {
 					t.Errorf("message has %d bytes, want it short", n)
+				}
+				if n := e.spy.count(); n != before {
+					t.Errorf("%d call(s) reached the server", n-before)
 				}
 			})
 		}
 	}
-	open, err := e.store.ListRequests(t.Context(), true)
+	all, err := e.store.ListRequests(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(open) == 0 {
-		t.Error("no unlock request was made for a locked name")
-	}
-	for _, r := range open {
-		if len(r.Tool) > maxTypedLen {
-			t.Errorf("request stores a name of %d bytes", len(r.Tool))
-		}
-	}
-
-	// A server without a lock is asked, as before: the call reaches it (a fresh
-	// hub for each name, as the first call wakes the server and teaches the hub
-	// its tools).
-	for name, tool := range oddToolNames("") {
-		t.Run("local/"+name, func(t *testing.T) {
-			le := newEnv(t, nil)
-			res := le.call(ToolCallTool, map[string]any{"server": "local", "tool": tool})
-			if n := le.spy.count(); n != 1 {
-				t.Errorf("%d calls reached the server, want 1", n)
-			}
-			if info, _ := le.sv.Info("local"); info.Status == supervisor.StatusSleeping {
-				t.Errorf("the call did not reach the server (answer: %.200q)", text(res))
-			}
-		})
+	if len(all) != 0 {
+		t.Errorf("%d unlock request(s) were made: %+v", len(all), all)
 	}
 }
 

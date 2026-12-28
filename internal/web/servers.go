@@ -3,10 +3,12 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/store"
+	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
 // ServerStatus is one server as the status page shows it.
@@ -93,7 +95,11 @@ func (s ServerStatus) ToolCount() string {
 func (p *Pages) serversData(s store.Session) map[string]any {
 	var servers []ServerStatus
 	if p.opts.Servers != nil {
-		servers = p.opts.Servers()
+		servers = slices.Clone(p.opts.Servers())
+	}
+	// The last error can quote an upstream server.
+	for i := range servers {
+		servers[i].Error = unlock.EscapeInvisible(servers[i].Error)
 	}
 	return map[string]any{
 		"Title": "Servers", "Nav": "servers", "CSRF": s.CSRF, "Now": p.opts.Clock.Now(), "Servers": servers,

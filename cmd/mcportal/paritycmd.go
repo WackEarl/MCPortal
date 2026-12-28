@@ -64,10 +64,10 @@ func parityCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	counts := map[parity.Level]int{}
 	for _, f := range findings {
 		counts[f.Level]++
-		fmt.Fprintf(stdout, "%-4s %s: %s\n", f.Level, f.Area, f.Detail)
+		fmt.Fprintf(stdout, "%-4s %s: %s\n", f.Level, oneLine(f.Area), oneLine(f.Detail))
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "parity:", err)
+		fmt.Fprintln(stderr, "parity:", oneLine(err.Error()))
 		return 1
 	}
 	fmt.Fprintf(stdout, "%d same, %d info, %d differences\n", counts[parity.Same], counts[parity.Info], counts[parity.Diff])
