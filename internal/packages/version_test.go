@@ -47,3 +47,18 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestUsesThePythonOfTheServer(t *testing.T) {
+	f := newFakeRunner(t)
+	m := newTestManager(t, f)
+	for _, python := range []string{"3.13", ""} {
+		if _, err := m.Latest(t.Context(), pypiRef("tool", "1.0", "", python)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"3.13", DefaultPython} {
+		if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "--python-version "+want+" ") }) {
+			t.Errorf("calls = %q, want one with --python-version %s", f.calls, want)
+		}
+	}
+}

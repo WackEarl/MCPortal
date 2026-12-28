@@ -8,8 +8,9 @@ import (
 )
 
 // Latest asks the registry for the newest stable version of a package. It
-// installs nothing.
-func (m *Manager) Latest(ctx context.Context, spec Spec) (string, error) {
+// installs nothing. A PyPI package is looked up for the interpreter of ref.
+func (m *Manager) Latest(ctx context.Context, ref Ref) (string, error) {
+	spec := ref.Spec
 	ctx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 	switch spec.Ecosystem {
@@ -18,7 +19,7 @@ func (m *Manager) Latest(ctx context.Context, spec Spec) (string, error) {
 		// interpreter and is not a pre-release.
 		out, err := m.run.Run(ctx, Cmd{
 			Dir: os.TempDir(), Name: "uv", Env: m.installerEnv(), Stdin: spec.Name + "\n",
-			Args: []string{"pip", "compile", "--no-header", "--no-annotate", "--python-version", m.defPython, "-"},
+			Args: []string{"pip", "compile", "--no-header", "--no-annotate", "--python-version", m.pythonOf(ref), "-"},
 		})
 		if err != nil {
 			return "", installError("looking up "+spec.Name, out, err)

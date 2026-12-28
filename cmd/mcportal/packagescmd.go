@@ -217,7 +217,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	code = 0
 	newer := 0
 	for _, ref := range refs {
-		latest, err := m.Latest(ctx, ref.Spec)
+		latest, err := m.Latest(ctx, ref)
 		who := strings.Join(users[refKey(ref)], ", ")
 		if err != nil {
 			fmt.Fprintf(stdout, "error    %s (%s): %v\n", ref.Spec, who, err)
