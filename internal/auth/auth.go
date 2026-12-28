@@ -101,6 +101,10 @@ type Authenticator struct {
 	limiters map[string]*rate.Limiter
 	inflight map[string]int
 	touched  map[string]time.Time
+
+	// forwardedWarning limits the hint about a missing trusted proxy to one
+	// line per process.
+	forwardedWarning sync.Once
 }
 
 // New returns an Authenticator.
@@ -137,6 +141,9 @@ func (a *Authenticator) ClientIP(r *http.Request) netip.Addr {
 	}
 	addr = addr.Unmap()
 	if !a.trusted(addr) {
+		if slices.ContainsFunc(r.Header.Values("X-Forwarded-For"), func(v string) bool { return v != "" }) {
+			a.warnForwarded(addr)
+		}
 		return addr
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
@@ -152,6 +159,14 @@ func (a *Authenticator) ClientIP(r *http.Request) netip.Addr {
 		addr = hop
 	}
 	return addr
+}
+
+// warnForwarded says once that X-Forwarded-For was ignored. The header value
+// is not logged: the client chooses it.
+func (a *Authenticator) warnForwarded(remote netip.Addr) {
+	a.forwardedWarning.Do(func() {
+		a.log.Warn("X-Forwarded-For from an address that is not a trusted proxy was ignored; only if this address is your reverse proxy, add it to MCPORTAL_TRUSTED_PROXIES", "remote", remote.String())
+	})
 }
 
 func (a *Authenticator) trusted(addr netip.Addr) bool {
@@ -219,16 +234,21 @@ func (a *Authenticator) fail(addr, ip netip.Addr) {
 }
 
 // Authenticate checks the Bearer token of r and returns the bot name.
-// Failed attempts count against the client address.
+// Failed attempts count against the client address. An address with too many
+// of them gets errTooManyFailures for invalid tokens only: a valid token is
+// always accepted, so that others behind the same address cannot lock a bot
+// out.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (string, error) {
 	ip := a.ClientIP(r)
 	addr := ThrottleKey(ip)
-	if a.blocked(addr) {
-		return "", errTooManyFailures
-	}
 	bot, err := a.check(ctx, r.Header.Get("Authorization"))
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
+			// While blocked nothing is counted or logged, so that the
+			// block ends on time and cannot flood the log.
+			if a.blocked(addr) {
+				return "", errTooManyFailures
+			}
 			a.fail(addr, ip)
 		}
 		return "", err

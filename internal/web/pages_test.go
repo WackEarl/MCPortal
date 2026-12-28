@@ -533,6 +533,32 @@ func TestLoginWithoutTheCookieSaysSo(t *testing.T) {
 	}
 }
 
+func TestMissingCookieLogIsLimited(t *testing.T) {
+	e := newEnv(t, true)
+	post := func() {
+		t.Helper()
+		resp, _ := e.post("/login", url.Values{"csrf": {"x"}, "password": {"whatever"}})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST /login without the cookie = %d, want 403", resp.StatusCode)
+		}
+	}
+	lines := func() int { return strings.Count(e.logs.String(), "login without the sign-in cookie") }
+	for range 20 {
+		post()
+	}
+	if n := lines(); n != 1 {
+		t.Fatalf("warnings after 20 requests = %d, want 1", n)
+	}
+	if strings.Contains(e.logs.String(), "suppressed") {
+		t.Errorf("first warning counts suppressed ones: %s", e.logs.String())
+	}
+	e.clk.Advance(time.Minute)
+	post()
+	if n := lines(); n != 2 || !strings.Contains(e.logs.String(), `"suppressed":19`) {
+		t.Errorf("after a minute: %d warnings, want 2, the second with suppressed=19: %s", n, e.logs.String())
+	}
+}
+
 func TestLoginThrottle(t *testing.T) {
 	e := newEnv(t, true)
 	for i := range freeFailuresPerIP {
@@ -587,6 +613,48 @@ func TestThrottlePauseGrowsAndIsGlobal(t *testing.T) {
 	}
 	if d := th.begin(netip.MustParseAddr("203.0.113.9")); d <= 0 {
 		t.Error("no global pause after many failures from many addresses")
+	}
+}
+
+func TestThrottleGlobalCap(t *testing.T) {
+	clk := clock.NewFake(time.Unix(0, 0))
+	th := newLoginThrottle(clk)
+	n := 0
+	// failUpTo records failures, each from another address, until total.
+	failUpTo := func(total int) {
+		for n < total {
+			addr := netip.AddrFrom4([4]byte{10, 0, byte(n >> 8), byte(n)})
+			if d := th.begin(addr); d != 0 {
+				clk.Advance(d)
+				continue
+			}
+			n++
+		}
+	}
+	for i, total := range []int{30, 60} {
+		failUpTo(total)
+		fresh := netip.AddrFrom4([4]byte{203, 0, 113, byte(i + 1)})
+		d := th.begin(fresh)
+		if d <= 0 || d > 5*time.Second {
+			t.Fatalf("after %d failures a fresh address waits %v, want more than 0 and at most 5s", total, d)
+		}
+		clk.Advance(d)
+		if d := th.begin(fresh); d != 0 {
+			t.Fatalf("after %d failures a fresh address still waits %v after the pause", total, d)
+		}
+		n++
+	}
+	// The pause of a single address still grows up to 15 minutes.
+	a := netip.MustParseAddr("192.0.2.1")
+	for i := 0; i < 13; {
+		if d := th.begin(a); d != 0 {
+			clk.Advance(d)
+			continue
+		}
+		i++
+	}
+	if d := th.begin(a); d != 15*time.Minute {
+		t.Errorf("pause of one address after 13 failures = %v, want 15m", d)
 	}
 }
 
