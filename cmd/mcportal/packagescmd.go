@@ -166,7 +166,9 @@ func listPackages(m *packages.Manager, cfg *config.Config, stdout io.Writer) int
 func prunePackages(ctx context.Context, m *packages.Manager, cfg *config.Config, dryRun bool, stdout, stderr io.Writer) int {
 	var keep []packages.Ref
 	for _, s := range cfg.Servers {
-		if s.Package != nil && s.Error == "" {
+		// Also of a server with a config error: a variable that is missing in
+		// this environment must not cost the package.
+		if s.Package != nil {
 			keep = append(keep, *s.Package)
 		}
 	}
