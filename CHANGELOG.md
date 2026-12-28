@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
+- The process is hardened before the first installer command of a package installation, as before the first stdio server.
 
 ## [1.2.1] - 2026-12-27
 
