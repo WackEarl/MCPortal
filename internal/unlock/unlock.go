@@ -816,19 +816,38 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 		return r, err
 	}
 	d := store.Decision{RequestID: requestID, Grant: grant, Via: via, Actor: actor}
-	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) && r.Minutes == 0 && (minutes == nil || *minutes <= 0) && !ShownInFull(r) {
+	// Only a pending request is checked: a decided or expired one has lost its
+	// arguments (or, if the sweep has not ended it yet, is past its end) and
+	// must answer "not pending", which the store does.
+	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) {
+		window := r.Minutes > 0 || minutes != nil && *minutes > 0
+		if problem := s.noEffect(r.Server, window); problem != "" {
+			return r, fmt.Errorf("%w: %s", ErrNotAllowed, problem)
+		}
 		// A single call is bound to its arguments; nobody may grant it
-		// without having been able to read them. Only a pending request is
-		// checked: a decided or expired one has lost its arguments (or, if the
-		// sweep has not ended it yet, is past its end) and must answer
-		// "not pending", which the store does.
-		return r, ErrArgumentsNotShown
+		// without having been able to read them.
+		if !window && !ShownInFull(r) {
+			return r, ErrArgumentsNotShown
+		}
 	}
 	if grant {
 		d.Duration, d.Detail = s.duration(r, minutes)
 		d.Window = r.Minutes == 0 && minutes != nil && *minutes > 0
 	}
 	return s.opts.Store.Decide(ctx, d)
+}
+
+// noEffect says why a grant for server would change nothing, or "": the server
+// is not locked (any more), or a time window would end at once.
+func (s *Service) noEffect(server string, window bool) string {
+	maxMinutes, locked := s.opts.Limits(server)
+	switch {
+	case !locked:
+		return fmt.Sprintf("server %q is not locked, so a grant would change nothing", server)
+	case window && maxMinutes <= 0:
+		return fmt.Sprintf("server %q allows single calls only, so a time window would end at once", server)
+	}
+	return ""
 }
 
 // duration returns the grant duration for r, capped to the server's
@@ -918,6 +937,12 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 		if problem := s.mismatch(r, out); problem != "" {
 			s.log.Warn("approval does not match the request; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
 			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval did not match: "+problem)
+			break
+		}
+		if problem := s.noEffect(r.Server, r.Minutes > 0); problem != "" {
+			// Left open, the sweeper would read the same run again and again.
+			s.log.Warn("approval would have no effect; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
+			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval without effect: "+problem)
 			break
 		}
 		d := store.Decision{RequestID: r.ID, Grant: true, Via: "approk", Actor: "approk"}

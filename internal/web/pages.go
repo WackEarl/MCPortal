@@ -616,6 +616,9 @@ func (p *Pages) decide(w http.ResponseWriter, r *http.Request, _ store.Operator,
 	case errors.Is(err, store.ErrNotPending), errors.Is(err, store.ErrNotFound):
 		p.render(w, http.StatusConflict, "message.html", map[string]any{"Title": "Already decided", "Text": "The request is no longer open.", "Back": true})
 		return
+	case errors.Is(err, unlock.ErrNotAllowed):
+		p.render(w, http.StatusBadRequest, "message.html", map[string]any{"Title": "Not possible", "Text": err.Error(), "Back": true})
+		return
 	case err != nil:
 		p.fail(w, "deciding the request failed", err)
 		return
