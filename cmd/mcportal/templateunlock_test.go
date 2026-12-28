@@ -53,13 +53,21 @@ func TestTemplateUnlockQueries(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	sv, _ := templateSupervisor(t, db, `{"mcpServers": {
 		"tpl": {"url": "http://127.0.0.1:1/mcp?bot=${bot.name}", "unlock": {"tools": ["send"], "maxMinutes": 30}},
-		"broken": {"url": "http://${bot.name}.invalid/mcp", "unlock": {"tools": ["send"], "maxMinutes": 30}}}}`)
+		"broken": {"url": "http://${bot.name}.invalid/mcp", "unlock": {"tools": ["send"], "maxMinutes": 30}},
+		"faulty": {"url": "http://127.0.0.1:1/mcp?bot=${bot.name}", "image": "x", "unlock": {"tools": ["send"], "maxMinutes": 30}}}}`)
 
 	if limit, ok := limitsOf(sv)("tpl"); limit != 30 || !ok {
 		t.Errorf("limitsOf(tpl) = %d, %v, want 30, true", limit, ok)
 	}
 	if _, ok := limitsOf(sv)("broken"); ok {
 		t.Error("limitsOf(broken): a server with a config error has limits")
+	}
+	// A template with a config error of its own stays out of service.
+	if cfg, err := sv.OwnConfig("faulty"); err != nil || !cfg.PerBot || cfg.Error == "" {
+		t.Fatalf("OwnConfig(faulty) = %+v, %v, want a template with a config error", cfg, err)
+	}
+	if _, ok := limitsOf(sv)("faulty"); ok {
+		t.Error("limitsOf(faulty): a server with a config error has limits")
 	}
 	locked := toolLockedOf(sv)
 	if !locked("tpl", "send") || locked("tpl", "read") {
