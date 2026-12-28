@@ -14,9 +14,9 @@ import (
 	"github.com/WackEarl/mcportal/internal/supervisor"
 )
 
-// eventsCloseBudget is how long queued events get to be delivered when
-// MCPortal stops.
-const eventsCloseBudget = 5 * time.Second
+// eventsCloseTimeout is how long queued events get at most to be delivered when
+// MCPortal stops; it is less when the rest of the shutdown took its time.
+const eventsCloseTimeout = 5 * time.Second
 
 // portalEvents connects the signed events to what MCPortal does: server
 // status changes from the supervisor and grant changes from the store. All
@@ -45,9 +45,9 @@ func newPortalEvents(ctx context.Context, log *slog.Logger, version string) *por
 // setReceivers replaces the receivers (at start and on every reload).
 func (p *portalEvents) setReceivers(rs []events.Receiver) { p.d.SetReceivers(rs) }
 
-// close stops delivering; queued events get eventsCloseBudget.
-func (p *portalEvents) close(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventsCloseBudget)
+// close stops delivering; queued events get timeout.
+func (p *portalEvents) close(ctx context.Context, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	p.d.Close(ctx)
 }

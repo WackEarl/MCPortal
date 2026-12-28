@@ -35,9 +35,8 @@ import (
 )
 
 // drainTimeout is how long running requests get on SIGTERM before they are
-// cancelled. The whole shutdown (drain, closing the servers' sessions,
-// closing the store) has to fit into 8 s: a container runtime sends SIGKILL
-// after 10 s by default, which would end the process with exit code 137.
+// cancelled. It is a part of stopTimeout, which leaves the rest for closing the
+// servers' sessions, the queued events and the store.
 const drainTimeout = 5 * time.Second
 
 // newHTTPServer returns the HTTP server. Requests derive their context from
@@ -91,6 +90,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, getenv func(str
 
 func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings) error {
 	log.Info("starting", "version", version)
+	budget, release := newStopBudget(ctx, log)
+	defer release()
 	trusted, err := auth.ParsePrefixes(settings.TrustedProxies)
 	if err != nil {
 		return fmt.Errorf("MCPORTAL_TRUSTED_PROXIES: %w", err)
@@ -149,7 +150,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	// Signed events: created before the supervisor and the unlock service,
 	// whose callbacks emit them; closed after both have stopped.
 	pe := newPortalEvents(ctx, log, version)
-	defer pe.close(ctx)
+	defer func() { pe.close(ctx, budget.atMost(eventsCloseTimeout)) }()
 	pe.setReceivers(cfg.Events) //nolint:contextcheck // the dispatcher owns the lifetime of its deliveries; close ends them
 	if len(cfg.Events) > 0 {
 		log.Info("signed events enabled", "receivers", receiverNames(cfg.Events))
@@ -170,7 +171,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	}
 	// Closed last: the installs of packages end with the process.
 	pkgs := newPackageManager(ctx, log, settings)
-	defer pkgs.Close()
+	defer budget.wait("package installs", pkgs.Close)
 	pw := newPinWatch(db, log, pe.d.Emit)
 	sv := supervisor.New(supervisor.Options{
 		Containers: containers,
@@ -200,7 +201,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	var installs sync.WaitGroup
 	defer func() { // stop first: an install waits for its context
 		stopSupervisor()
-		installs.Wait()
+		budget.wait("background checks", installs.Wait)
 	}()
 	installs.Go(func() { preinstall(supCtx, log, pkgs, cfg) })
 
@@ -279,12 +280,17 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		log.Info("approk callbacks enabled", "path", "/approk/callback")
 	}
 
-	failStart := func(err error) error {
+	stopServices := func() {
 		stopSupervisor()
-		waitUnlock(log, unlockDone)
-		if err := <-supDone; err != nil {
-			log.Warn("supervisor stopped with an error", "error", err.Error())
-		}
+		budget.wait("unlock service", func() { waitUnlock(log, unlockDone) })
+		budget.wait("servers", func() {
+			if err := <-supDone; err != nil {
+				log.Warn("supervisor stopped with an error", "error", err.Error())
+			}
+		})
+	}
+	failStart := func(err error) error {
+		stopServices()
 		return err
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.Listen)
@@ -350,26 +356,22 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		if metricsSrv != nil {
 			_ = metricsSrv.Close()
 		}
-		stopSupervisor()
-		waitUnlock(log, unlockDone)
-		if err := <-supDone; err != nil {
-			log.Warn("supervisor stopped with an error", "error", err.Error())
-		}
+		stopServices()
 		wg.Wait()
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	var drain sync.WaitGroup
 	if metricsSrv != nil {
-		shutdownServer(ctx, log, metricsSrv, func() {}, time.Second) // its requests are tiny; never cancel the others
+		// Its requests are tiny; never cancel the others.
+		drain.Go(func() { shutdownServer(ctx, log, metricsSrv, func() {}, time.Second) })
 	}
-	shutdownServer(ctx, log, srv, cancelRequests, drainTimeout)
-	wg.Wait()
-	stopSupervisor()
-	waitUnlock(log, unlockDone)
-	if err := <-supDone; err != nil {
-		log.Warn("supervisor stopped with an error", "error", err.Error())
-	}
+	shutdownServer(ctx, log, srv, cancelRequests, budget.atMost(drainTimeout))
+	drain.Wait()
+	// The servers first: whatever else hangs, their processes are stopped.
+	stopServices()
+	budget.wait("config watcher", wg.Wait)
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -13,7 +13,7 @@ import (
 // starts before the metrics are created) are counted once it is attached.
 func TestEventDeliveriesBeforeAttachAreCounted(t *testing.T) {
 	p := newPortalEvents(t.Context(), nil, "test")
-	t.Cleanup(func() { p.close(t.Context()) })
+	t.Cleanup(func() { p.close(t.Context(), eventsCloseTimeout) })
 	p.onResult("ops", "delivered")
 	p.onResult("ops", "delivered")
 	p.onResult("ops", "failed")
@@ -47,7 +47,7 @@ func TestEventDeliveriesConcurrentWithAttachAreCounted(t *testing.T) {
 		}
 		wg.Go(func() { p.attach(m.reg) })
 		wg.Wait()
-		p.close(t.Context())
+		p.close(t.Context(), eventsCloseTimeout)
 		var buf bytes.Buffer
 		if _, err := m.reg.WriteTo(&buf); err != nil {
 			t.Fatal(err)

@@ -189,7 +189,7 @@ func TestGrantEvents(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	pe := newPortalEvents(ctx, nil, "test")
-	t.Cleanup(func() { pe.close(ctx) })
+	t.Cleanup(func() { pe.close(ctx, eventsCloseTimeout) })
 	pe.setReceivers([]events.Receiver{{Name: "ops", URL: sink.srv.URL, Secret: eventsSecret, Timeout: time.Second}})
 	db.SetGrantObserver(pe.onGrant)
 
@@ -259,7 +259,7 @@ func TestBotFilteredUnlockEvents(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	pe := newPortalEvents(ctx, nil, "test")
-	t.Cleanup(func() { pe.close(ctx) })
+	t.Cleanup(func() { pe.close(ctx, eventsCloseTimeout) })
 	pe.setReceivers(receivers("alpha", "beta"))
 	db.SetGrantObserver(pe.onGrant)
 
@@ -332,7 +332,7 @@ func TestEventReceiverFixedHeadersThroughConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	pe := newPortalEvents(ctx, nil, "test")
-	t.Cleanup(func() { pe.close(ctx) })
+	t.Cleanup(func() { pe.close(ctx, eventsCloseTimeout) })
 	pe.setReceivers(cfg.Events)
 	db.SetGrantObserver(pe.onGrant)
 
