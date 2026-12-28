@@ -28,6 +28,7 @@ install|ci)
   deps=$(sed -n 's/.*"dependencies":{\([^}]*\)}.*/\1/p' package.json)
   name=$(echo "$deps" | sed 's/^"\([^"]*\)":.*/\1/')
   ver=$(echo "$deps" | sed 's/^"[^"]*":"\([^"]*\)".*/\1/')
+  case "$name" in *broken*) echo "registry said no" >&2; exit 1 ;; esac
   mkdir -p "node_modules/$name"
   printf '{"name":"%s","version":"%s","bin":{"server":"server"}}' "$name" "$ver" > "node_modules/$name/package.json"
   cp "$(cat "$here/server.path")" "node_modules/$name/server"
@@ -141,8 +142,8 @@ func TestPackagesCommands(t *testing.T) {
 		t.Errorf("packages list before install = %d, %q; want both servers not installed", code, out)
 	}
 	code, out, errOut := runPkg("packages", "install", "--config", cfg)
-	if code != 0 || strings.Count(out, "installed  npm:@scope/tool@1.0.0 (other, pkg)") != 1 {
-		t.Errorf("packages install = %d, %q, %q; want one line for the shared package", code, out, errOut)
+	if code != 0 || strings.Count(out, "installed  npm:@scope/tool@1.0.0 (other)") != 1 || strings.Count(out, "installed  npm:@scope/tool@1.0.0 (pkg)") != 1 || len(e.npmCalls(t)) != 1 {
+		t.Errorf("packages install = %d, %q, %q; want one install and a line per bin", code, out, errOut)
 	}
 	if code, out, _ := runPkg("packages", "list", "--config", cfg); code != 0 || strings.Count(out, "installed") != 2 || strings.Contains(out, "not installed") {
 		t.Errorf("packages list after install = %d, %q; want both installed", code, out)
