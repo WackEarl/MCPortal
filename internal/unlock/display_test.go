@@ -27,6 +27,7 @@ func TestEscapeInvisibleFillersSelectorsAndMarks(t *testing.T) {
 		{"Burmese", "\u1019\u103c\u102d\u102f\u1037", "\u1019\u103c\u102d\u102f\u1037"},
 		{"four different marks", "a\u0300\u0301\u0302\u0303", "a\u0300\u0301\u0302\u0303"},
 		{"the same mark on two letters", "a\u0301e\u0301", "a\u0301e\u0301"},
+		{"five accented letters", "a\u0301e\u0301i\u0301o\u0301u\u0301", "a\u0301e\u0301i\u0301o\u0301u\u0301"},
 		{"a mark on a digit", "1\u0301", "1\u0301"},
 		{"a mark after a spacing mark", "\u0915\u093e\u0902", "\u0915\u093e\u0902"},
 	} {

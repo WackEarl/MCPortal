@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A read-only call that is repeated after a broken connection is checked again before it is sent. SPEC 4.3.
 - MCPortal ends within 8 s of SIGTERM also when a call, approk and an event receiver hang at the same time: all steps of the shutdown share one deadline. Before, it could take longer than the 10 s after which Docker kills the container (exit code 137). Queued events get what is left of that time, at most 5 s. SPEC 4.3, 12.5.
 - When the HTTP listener fails, MCPortal logs the cause and exits with code 1. Before, the process stayed without a port and without a log line. SPEC 4.3.
-- `call_tool` reads the tool list first for a name that `request_unlock` would not accept, while the tools of the server are not known. A made-up name with control characters no longer reaches an unlock request or the audit log. SPEC 5.3.
+- `call_tool` reads the tool list first for a name that `request_unlock` would not accept, while the tools of the server are not known. A made-up name with control characters no longer reaches an unlock request or the audit log. SPEC 5.2.
 - The last error of a server is shown on the servers page with invisible characters written out.
 - Variation selectors, fillers, other blank characters and baseless, doubled or stacked combining marks are written out wherever the operator decides. Arguments with many of them reach the limit of 8192 characters for approk sooner. SPEC 7.1.
 - `mcportal parity`, `packages install` and `update` escape text from upstream servers, registries and installers before they print it.
