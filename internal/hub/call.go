@@ -152,20 +152,29 @@ func (h *Hub) stageToolList(ctx context.Context, c *callCtx) *mcp.CallToolResult
 		// at most 128 bytes are stored.
 		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
 	}
+	return h.settleTool(ctx, ToolCallTool, c.a.Server, c.a.Tool, info, c.filter)
+}
+
+// settleTool answers for a tool that does not exist on the server: the part of
+// stageToolList that request_unlock shares with call_tool. It returns nil for a
+// tool that is on the list and when nothing says whether it exists (a server
+// without tool pinning whose list is not known). meta is the meta tool that
+// asks. The list of a pinned server is read into info.
+func (h *Hub) settleTool(ctx context.Context, meta, server, tool string, info *supervisor.Info, filter *toolfilter.Filter) *mcp.CallToolResult {
 	if info.Pins != nil && info.Pins.Unreadable {
-		return h.failResult(ctx, ToolCallTool, c.a.Server, supervisor.ErrPinsUnreadable)
+		return h.failResult(ctx, meta, server, supervisor.ErrPinsUnreadable)
 	}
 	if info.Pins != nil && !info.ToolsKnown {
 		// Read the list (this wakes the server, like list_tools does) and
 		// decide on what it says.
-		tools, err := h.b.Tools(ctx, c.a.Server)
+		tools, err := h.b.Tools(ctx, server)
 		if err != nil {
-			return h.failResult(ctx, ToolCallTool, c.a.Server, err)
+			return h.failResult(ctx, meta, server, err)
 		}
 		info.Tools, info.ToolsKnown = tools, true
 	}
-	if info.ToolsKnown && !hasTool(info.Tools, c.a.Tool) {
-		return errorResult(unknownTool(c.a.Server, c.a.Tool, c.filter, info.Tools))
+	if info.ToolsKnown && !hasTool(info.Tools, tool) {
+		return errorResult(unknownTool(server, tool, filter, info.Tools))
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,6 +76,12 @@ func pinTool(name, desc string, readOnly bool) *mcp.Tool {
 
 func newPinEnv(t *testing.T, servers map[string]any, tools map[string][]*mcp.Tool) *pinEnv {
 	t.Helper()
+	return newPinEnvWith(t, servers, tools, nil)
+}
+
+// newPinEnvWith is newPinEnv with the approvals read from pins (nil: the store).
+func newPinEnvWith(t *testing.T, servers map[string]any, tools map[string][]*mcp.Tool, pins supervisor.PinStore) *pinEnv {
+	t.Helper()
 	pe := &pinEnv{tools: tools, calls: &callLog{}}
 	js, _ := json.Marshal(map[string]any{"mcpServers": servers})
 	cfg, err := config.Parse(js, func(string) (string, bool) { return "", false })
@@ -87,7 +94,7 @@ func newPinEnv(t *testing.T, servers map[string]any, tools map[string][]*mcp.Too
 	}
 	t.Cleanup(func() { st.Close() })
 	sv := supervisor.New(supervisor.Options{
-		Store: st, Pins: st,
+		Store: st, Pins: cmp.Or[supervisor.PinStore](pins, st),
 		Connector: supervisor.ConnectFunc(func(_ context.Context, srv *config.Server, _ time.Duration) (supervisor.Conn, error) {
 			pe.mu.Lock()
 			defer pe.mu.Unlock()
