@@ -146,11 +146,15 @@ func NewConnector(opts Options) *Connector {
 	return &Connector{opts: opts}
 }
 
-// Connect starts or connects to srv and performs the MCP handshake within
-// the handshake budget. For stdio servers ctx is also the lifetime of the
-// child process: when it is cancelled, the child's process group is
-// terminated.
+// Connect starts or connects to srv and performs the MCP handshake. handshake
+// is the budget of all of it together: installing the package, creating and
+// starting the container and the handshake itself. For stdio and docker servers
+// ctx is also the lifetime of the child, which the budget never is: when ctx is
+// cancelled, the child's process group is terminated or its container removed.
 func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake time.Duration) (*Session, error) {
+	// start bounds the start only; what lives on after it gets ctx.
+	start, cancel := context.WithTimeout(ctx, handshake)
+	defer cancel()
 	progress := &progressRouter{handlers: map[string]func(){}}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcportal", Version: c.opts.Version}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
@@ -168,7 +172,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		var proc *process
 		run := srv
 		if srv.Package != nil {
-			if run, err = c.fromPackage(ctx, srv, handshake); err != nil {
+			if run, err = c.fromPackage(ctx, start, srv); err != nil {
 				return nil, err
 			}
 		}
@@ -179,7 +183,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		kid = proc
 	case config.KindDocker:
 		var sb *sandbox
-		sb, transport, err = startSandbox(ctx, srv, c.opts)
+		sb, transport, err = startSandbox(ctx, start, srv, c.opts)
 		if err != nil {
 			return nil, err
 		}
@@ -189,14 +193,12 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 	default:
 		return nil, fmt.Errorf("unsupported server kind %q", srv.Kind)
 	}
-	hctx, cancel := context.WithTimeout(ctx, handshake)
-	defer cancel()
 	scrub := newScrubber(srv)
-	cs, err := client.Connect(hctx, transport, nil)
+	cs, err := client.Connect(start, transport, nil)
 	if err != nil {
 		// A child that is gone by itself did not fail because we stopped it.
 		var exit string
-		if er, ok := kid.(exitReporter); ok && ctx.Err() == nil && hctx.Err() == nil {
+		if er, ok := kid.(exitReporter); ok && ctx.Err() == nil && start.Err() == nil {
 			exit = er.exitedWithin(exitWait)
 		}
 		if kid != nil {
@@ -212,7 +214,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 			return nil, ctx.Err()
 		}
 		c.logChildStderr(srv.Name, kid, scrub)
-		if hctx.Err() != nil {
+		if start.Err() != nil {
 			return nil, fmt.Errorf("handshake: %w", context.DeadlineExceeded)
 		}
 		// The cause (wrong token, TLS, DNS, a crashed child) is for the
@@ -289,17 +291,16 @@ func clip(s string, limit int) string {
 }
 
 // fromPackage returns a copy of srv that runs the executable of its installed
-// package. Installing is bounded by the start budget; an install that takes
-// longer carries on in the background, so that the next start finds it done.
-func (c *Connector) fromPackage(ctx context.Context, srv *config.Server, budget time.Duration) (*config.Server, error) {
+// package. Installing is bounded by start, the start budget; an install that
+// takes longer carries on in the background, so that the next start finds it
+// done.
+func (c *Connector) fromPackage(ctx, start context.Context, srv *config.Server) (*config.Server, error) {
 	if c.opts.Packages == nil {
 		return nil, fmt.Errorf("start %s: %w", srv.Name, ErrNoPackages)
 	}
-	ictx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	entry, err := c.opts.Packages.Ensure(ictx, *srv.Package)
+	entry, err := c.opts.Packages.Ensure(start, *srv.Package)
 	if err != nil {
-		if ictx.Err() != nil && ctx.Err() == nil {
+		if start.Err() != nil && ctx.Err() == nil {
 			return nil, fmt.Errorf("start %s: package %s is still being installed, try again in a moment: %w", srv.Name, srv.Package.Spec, context.DeadlineExceeded)
 		}
 		return nil, fmt.Errorf("start %s: %w", srv.Name, err)

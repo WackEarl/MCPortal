@@ -58,7 +58,7 @@ func TestPackageServerArgsFollowTheEntryArgs(t *testing.T) {
 	inst := &fakeInstaller{entry: packages.Entry{Command: "node", Args: []string{"/packages/x/index.js"}}}
 	srv := packageServer()
 	srv.Args = []string{"--flag", "value"}
-	got, err := NewConnector(Options{Packages: inst}).fromPackage(t.Context(), srv, time.Second)
+	got, err := NewConnector(Options{Packages: inst}).fromPackage(t.Context(), t.Context(), srv)
 	if err != nil {
 		t.Fatalf("fromPackage error = %v", err)
 	}

@@ -66,8 +66,9 @@ func sandboxSpec(srv *config.Server) dockerctl.SandboxSpec {
 
 // startSandbox creates and starts the container of srv and attaches to its
 // standard streams. ctx is the lifetime of the container: when it is
-// cancelled, the container is removed.
-func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
+// cancelled, the container is removed. start is ctx with the start budget and
+// bounds only the requests that start it.
+func startSandbox(ctx, start context.Context, srv *config.Server, opts Options) (*sandbox, mcp.Transport, error) {
 	if opts.Sandbox == nil {
 		return nil, nil, ErrNoSandbox
 	}
@@ -80,27 +81,27 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 
 	// A container of an earlier run (crash, kill -9) is removed, but only a
 	// container that MCPortal itself created for this server.
-	leftover, labels, err := client.Labels(ctx, spec.Name)
+	leftover, labels, err := client.Labels(start, spec.Name)
 	switch {
 	case err == nil:
 		if labels[dockerctl.LabelSandbox] != srv.Name {
 			return nil, nil, fmt.Errorf("container %q exists and is not the sandbox of server %q; remove or rename it", spec.Name, srv.Name)
 		}
 		log.Warn("removing a sandbox container left over from an earlier run", "container", spec.Name)
-		if err := client.Remove(ctx, leftover); err != nil {
+		if err := client.Remove(start, leftover); err != nil {
 			return nil, nil, err
 		}
 	case !errors.Is(err, dockerctl.ErrNoSuchContainer):
 		return nil, nil, err
 	}
 
-	id, err := client.CreateSandbox(ctx, spec)
+	id, err := client.CreateSandbox(start, spec)
 	if errors.Is(err, dockerctl.ErrNoSuchImage) {
 		log.Info("pulling the sandbox image", "image", spec.Image)
-		if perr := client.PullImage(ctx, spec.Image); perr != nil {
+		if perr := client.PullImage(start, spec.Image); perr != nil {
 			return nil, nil, fmt.Errorf("image %s is not on the Docker host and pulling it failed (pull it by hand or let the sandbox proxy allow IMAGES and POST): %w", spec.Image, perr)
 		}
-		id, err = client.CreateSandbox(ctx, spec)
+		id, err = client.CreateSandbox(start, spec)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -111,12 +112,12 @@ func startSandbox(ctx context.Context, srv *config.Server, opts Options) (*sandb
 		stderr: newRingBuffer(stderrLimit), stopped: make(chan struct{}),
 	}
 	// Attach before start, so that nothing the container writes is lost.
-	sb.stream, err = client.Attach(ctx, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
+	sb.stream, err = client.Attach(start, id, &stderrLog{ring: sb.stderr, log: log, scrub: newScrubber(srv)})
 	if err != nil {
 		sb.removeNow(ctx)
 		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
 	}
-	if _, err := client.Start(ctx, id); err != nil {
+	if _, err := client.Start(start, id); err != nil {
 		_ = sb.stream.Close()
 		sb.removeNow(ctx)
 		return nil, nil, fmt.Errorf("container %q: %w", spec.Name, err)
