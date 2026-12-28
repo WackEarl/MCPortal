@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,9 +82,7 @@ func TestReloadSwitchOfTheRunningProcess(t *testing.T) {
 	up := newSwitchUpstream(t, "/a")
 	srv := func(name string, extra m) m {
 		s := m{"url": up.url + "/" + name}
-		for k, v := range extra {
-			s[k] = v
-		}
+		maps.Copy(s, extra)
 		return s
 	}
 	deny := m{"denyTools": []string{"echo"}}

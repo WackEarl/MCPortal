@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,14 +33,13 @@ func TestReloadSwitchStoppedHalfway(t *testing.T) {
 }
 
 func testSwitchStoppedHalfway(t *testing.T, suffix string) {
+	t.Helper()
 	type m = map[string]any
 	up := newSwitchUpstream(t, "/removed"+strings.ReplaceAll(suffix, "${bot.name}", "alpha"))
 	pathOf := func(name string) string { return "/" + name + strings.ReplaceAll(suffix, "${bot.name}", "alpha") }
 	srv := func(name string, extra m) m {
 		s := m{"url": up.url + "/" + name + suffix}
-		for k, v := range extra {
-			s[k] = v
-		}
+		maps.Copy(s, extra)
 		return s
 	}
 	deny := m{"denyTools": []string{"echo"}}

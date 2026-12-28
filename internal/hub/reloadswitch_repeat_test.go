@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -80,9 +81,7 @@ func TestReloadSwitchRepeatedCallIsCheckedAgain(t *testing.T) {
 	settings := func(url string, extra map[string]any) map[string]any {
 		m := map[string]any{"url": url, "secretScan": map[string]any{"arguments": "warn"},
 			"rateLimit": map[string]any{"echo": map[string]any{"calls": 1, "perMinutes": 60}}}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return m
 	}
 	has := map[string]any{"alpha": map[string]any{"servers": []string{"rep"}}}

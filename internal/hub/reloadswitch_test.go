@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -112,9 +113,7 @@ func TestReloadSwitchBotVariables(t *testing.T) {
 	deny := map[string]any{"denyTools": []string{"echo"}}
 	srv := func(name string, extra map[string]any) map[string]any {
 		m := map[string]any{"url": url + "/${bot.name}-" + name}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return m
 	}
 	e.load(parseTop(t,
@@ -200,9 +199,7 @@ func TestReloadSwitchWhileAServerIsLookedUp(t *testing.T) {
 	cmd, args := fakemcp.StdioCommand()
 	z := func(extra map[string]any) map[string]any {
 		m := map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv()}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return map[string]any{"z": m}
 	}
 	deny := map[string]any{"denyTools": []string{"echo"}}
