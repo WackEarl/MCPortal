@@ -279,6 +279,34 @@ func TestToolList(t *testing.T) {
 	}
 }
 
+func TestToolListAlwaysLoad(t *testing.T) {
+	e := newEnv(t, nil)
+	loaded := map[string]bool{"list_servers": true, "list_tools": true, "get_tool_schema": true, "call_tool": true}
+	// With all eight tools, without request_unlock, and with it again.
+	for _, step := range []struct {
+		visible bool
+		tools   int
+	}{{true, 8}, {false, 7}, {true, 8}} {
+		e.hub.SetUnlockVisible(step.visible)
+		res, err := e.client.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Tools) != step.tools {
+			t.Fatalf("unlock visible %v: %d tools, want %d", step.visible, len(res.Tools), step.tools)
+		}
+		for _, tool := range res.Tools {
+			v, ok := tool.Meta["anthropic/alwaysLoad"]
+			if loaded[tool.Name] && v != true {
+				t.Errorf("%s: alwaysLoad = %v, want true", tool.Name, v)
+			}
+			if !loaded[tool.Name] && ok {
+				t.Errorf("%s: has alwaysLoad", tool.Name)
+			}
+		}
+	}
+}
+
 func sortedCopy(s []string) []string {
 	out := append([]string(nil), s...)
 	for i := range out {

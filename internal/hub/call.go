@@ -74,7 +74,8 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 // list, the canonical arguments, the schema check, the secret scan of the
 // arguments, the call limit, the unlock gate (the tool's lock and the unlock
 // rules for its arguments), then the wake, the check that all this still holds
-// (recheck) and the call, then the scan of the result.
+// (recheck) and the call, then the omission of binary data that the result
+// repeats, then the scan of the result.
 // Authentication happens before the request reaches the hub.
 //
 // This list is the one place that fixes the order, and TestCallToolStageOrder
@@ -99,7 +100,7 @@ func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 			return res
 		}
 	}
-	return h.stageResultScan(ctx, c, h.stageCall(ctx, c))
+	return h.stageResultScan(ctx, c, omitRepeatedBinary(h.stageCall(ctx, c)))
 }
 
 // stageRequest reads server, tool and arguments of the request.
