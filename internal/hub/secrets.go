@@ -115,14 +115,22 @@ func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, m
 // has the result replaced by an error (the tool has run by then); one that
 // warns gets the result back unchanged.
 func (h *Hub) guardResult(ctx context.Context, info supervisor.Info, a args, res *mcp.CallToolResult, mode config.ScanMode) *mcp.CallToolResult {
-	r := scanResult(res)
+	if withheld := h.withhold(ctx, info, a, scanResult(res), mode); withheld != nil {
+		return withheld
+	}
+	return res
+}
+
+// withhold reports what was found in a result and returns the error that takes
+// its place, or nil if the bot gets the result.
+func (h *Hub) withhold(ctx context.Context, info supervisor.Info, a args, r secretscan.Result, mode config.ScanMode) *mcp.CallToolResult {
 	if r.Clean() {
-		return res
+		return nil
 	}
 	block := mode == config.ScanBlock
 	h.reportSecret(ctx, secretEvent(ctx, info, a, DirectionResult, block, r))
 	if !block {
-		return res
+		return nil
 	}
 	return errorResult(errorf(CodeSecretDetected,
 		"the result of tool %q of server %q contains what looks like a secret (%s) and is withheld; the tool has already run. Tell the operator",

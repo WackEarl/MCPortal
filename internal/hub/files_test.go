@@ -148,7 +148,7 @@ func TestFileToolsExistOnlyWhenOn(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := json.Marshal(res.Tools)
-		for _, s := range []string{ToolCreateUpload} {
+		for _, s := range []string{ToolCreateUpload, "filesAsLinks"} {
 			if got := strings.Contains(string(data), s); got != (name == "on") {
 				t.Errorf("%s: tool list has %q: %v", name, s, got)
 			}

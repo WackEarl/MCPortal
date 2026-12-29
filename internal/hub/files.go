@@ -118,17 +118,22 @@ func findFiles(canon []byte) (spans []fileSpan, ok bool) {
 // until the call ends, so that one that expires or makes room meanwhile is
 // still there when the call is sent. The arguments keep the references: that is
 // what the schema check, the unlock rules, the operator and the approval see;
-// stageCall puts the content in. A call with files needs
+// stageCall puts the content in. A call with files, in either direction, needs
 // one of few slots; it is refused here, before it costs anything.
 func (h *Hub) stageFiles(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	if h.opts.Files == nil {
 		return nil
 	}
+	if raw := c.a.FilesAsLinks; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &c.links); err != nil {
+			return errorResult(errorf(CodeInvalidArguments, "\"filesAsLinks\" must be true or false"))
+		}
+	}
 	spans, ok := findFiles(c.a.Arguments)
 	if !ok {
 		return errorResult(errorf(CodeInvalidArguments, "the arguments hold a string that starts with %q but is no file reference; use the \"file\" value of an upload unchanged", fileref.Prefix))
 	}
-	if len(spans) == 0 {
+	if len(spans) == 0 && !c.links {
 		return nil
 	}
 	// A repeated reference puts the content in every time, so every time counts.

@@ -44,6 +44,7 @@ type callCtx struct {
 	sent             bool       // the call was sent at least once
 
 	// Set by the files stage.
+	links   bool            // the bot wants links instead of binary data
 	spans   []fileSpan      // where the arguments name files
 	files   []*files.Handle // these files, each once, open
 	cleanup []func()        // run when the call has ended, however it ends
@@ -91,7 +92,8 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 // files, the call limit, the unlock gate (the tool's lock and the unlock
 // rules for its arguments), then the wake, the check that all this still holds
 // (recheck) and the call, then the omission of binary data that the result
-// repeats, then the scan of the result.
+// repeats, then the scan of the result, then the links in the place of binary
+// data.
 // Authentication happens before the request reaches the hub.
 //
 // This list is the one place that fixes the order, and TestCallToolStageOrder
@@ -118,7 +120,7 @@ func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 			return res
 		}
 	}
-	return h.stageResultScan(ctx, c, omitRepeatedBinary(h.stageCall(ctx, c)))
+	return h.linkFiles(ctx, c, h.stageResultScan(ctx, c, omitRepeatedBinary(h.stageCall(ctx, c))))
 }
 
 // stageRequest reads server, tool and arguments of the request.

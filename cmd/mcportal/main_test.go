@@ -37,6 +37,9 @@ import (
 // can be tested as a real process with real signals.
 func TestMain(m *testing.M) {
 	fakemcp.MaybeRunStdio(context.Background())
+	if os.Getenv(envFileServer) == "1" {
+		runFileServer(context.Background())
+	}
 	if os.Getenv("MCPORTAL_TEST_AS_MAIN") == "1" {
 		os.Args = append([]string{"mcportal"}, strings.Fields(os.Getenv("MCPORTAL_TEST_ARGS"))...)
 		main()

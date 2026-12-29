@@ -83,7 +83,7 @@ type Options struct {
 	// withholding a result does not depend on it.
 	OnSecret func(context.Context, SecretEvent)
 	// Files transfers files over links (create_upload, references in the
-	// arguments). Nil: off, and none of it exists.
+	// arguments, filesAsLinks). Nil: off, and none of it exists.
 	Files *files.Store
 }
 
@@ -222,6 +222,7 @@ func (h *Hub) tools() []metaTool {
 	callDescription := "Call a tool on one of the MCP servers. Arguments must match the schema from get_tool_schema."
 	var fileTools []metaTool
 	if h.opts.Files != nil {
+		callProps["filesAsLinks"] = map[string]any{"type": "boolean", "description": "Answer with download links instead of base64 for images, audio and binary files"}
 		callDescription += " To pass a file as base64, upload it with create_upload and use the returned file value as the whole string."
 		fileTools = []metaTool{{&mcp.Tool{Name: ToolCreateUpload, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{}),
 			Description: "Get a one-time link to upload a file with curl. The upload answers with a file value; put it into the arguments of call_tool where a tool takes base64, and MCPortal sends the content of the file instead."}, h.createUpload}}
@@ -269,6 +270,9 @@ type args struct {
 	Arguments json.RawMessage `json:"arguments"`
 	Minutes   *int            `json:"minutes"`
 	Reason    string          `json:"reason"`
+	// FilesAsLinks is read by stageFiles only: without file links it is an
+	// unknown field like any other.
+	FilesAsLinks json.RawMessage `json:"filesAsLinks"`
 }
 
 func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *toolError) {
