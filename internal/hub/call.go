@@ -12,6 +12,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/fileref"
 	"github.com/WackEarl/mcportal/internal/files"
+	"github.com/WackEarl/mcportal/internal/redact"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 	"github.com/WackEarl/mcportal/internal/unlock"
@@ -42,6 +43,8 @@ type callCtx struct {
 	refused          *toolError // set when the call was no longer allowed by the time it was to be sent
 	called           bool       // the call was handed to the server (it may have been woken)
 	sent             bool       // the call was sent at least once
+
+	redactor *redact.Redactor // set by stageCall when the call is back; nil: nothing is redacted
 
 	// Set by the files stage.
 	links   bool            // the bot wants links instead of binary data
@@ -92,15 +95,17 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 // files, the call limit, the unlock gate (the tool's lock and the unlock
 // rules for its arguments), then the wake, the check that all this still holds
 // (recheck) and the call, then the omission of binary data that the result
-// repeats, then the scan of the result, then the links in the place of binary
-// data.
+// repeats, then the redaction of the listed fields, then the scan of the result,
+// then the links in the place of binary data.
 // Authentication happens before the request reaches the hub.
 //
 // This list is the one place that fixes the order, and TestCallToolStageOrder
 // pins it: the filter acts before any wake, the schema check and the secret
 // scan before the limit and the gate (a call that is refused for them uses no
 // call of the limit and no approval), the limit before the gate (a call over
-// the limit uses no approval), the gate before every wake or forward. A stage
+// the limit uses no approval), the gate before every wake or forward. Of the
+// steps for the result, the omission compares it as the server sent it, and the
+// links come last, so that no file has what the redaction took out. A stage
 // that cannot decide refuses the call (fail closed).
 func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	defer c.end()
@@ -120,7 +125,10 @@ func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 			return res
 		}
 	}
-	return h.linkFiles(ctx, c, h.stageResultScan(ctx, c, omitRepeatedBinary(h.stageCall(ctx, c))))
+	res := omitRepeatedBinary(h.stageCall(ctx, c))
+	res = h.stageRedact(ctx, c, res)
+	res = h.stageResultScan(ctx, c, res)
+	return h.linkFiles(ctx, c, res)
 }
 
 // stageRequest reads server, tool and arguments of the request.
@@ -423,11 +431,13 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	}
 	c.called = true
 	res, err := h.b.Call(ctx, c.a.Server, c.a.Tool, callArgs)
+	c.redactor = h.redactorOf(ctx, c)
 	if c.refused != nil {
 		c.release()
 		return errorResult(c.refused)
 	}
 	if err != nil {
+		err = h.redactError(ctx, c.a.Server, c.a.Tool, c.redactor, err)
 		te := h.failError(ctx, ToolCallTool, c.a.Server, err)
 		if c.useGrant && !c.granted {
 			te = h.approvalKept(c, te)

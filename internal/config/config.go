@@ -180,6 +180,9 @@ type Server struct {
 	// SecretScan is the detection of secrets in the arguments of calls and in
 	// results ("secretScan"); nil without.
 	SecretScan *SecretScan
+	// RedactResults are the fields whose values are taken out of results
+	// ("redactResults"); nil without.
+	RedactResults []RedactRule
 
 	// PerBot is set for a template: a server whose url or header values hold
 	// ${bot.…} references. URL and Headers then hold them as written, and
@@ -509,6 +512,19 @@ var serverFields = []serverField{
 		hint: `the secret detection is "secretScan"`,
 		parse: func(s *Server, raw json.RawMessage) (err error) {
 			s.SecretScan, err = parseSecretScan(raw)
+			return err
+		},
+	},
+	{
+		key: "redactResults",
+		typos: []string{"redactresults", "redactresult", "redact", "redacts", "redacted", "redacting", "redaction", "redactions",
+			"redactfield", "redactfields", "redactedfields", "redactkeys", "redactvalues", "redacttools", "redactrule", "redactrules",
+			"redactoutput", "redactoutputs", "redactresponse", "redactresponses", "redactanswers", "redactsecrets",
+			"resultredaction", "resultredactions", "resultsredaction", "redactionrules", "redactionfields",
+			"maskresult", "maskresults", "maskfields", "hidefields", "hideresults"},
+		hint: `the redaction of results is in "redactResults"`,
+		parse: func(s *Server, raw json.RawMessage) (err error) {
+			s.RedactResults, err = parseRedactResults(raw)
 			return err
 		},
 	},

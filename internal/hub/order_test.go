@@ -2,9 +2,11 @@ package hub
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -38,13 +40,17 @@ func orderServers() map[string]any {
 		// The last stage: the result is scanned after the call.
 		"ordres": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(),
 			"secretScan": map[string]any{"results": "block"}},
+		// The same with a field that is redacted before the scan.
+		"ordredact": map[string]any{"command": cmd, "args": args, "env": fakemcp.StdioEnv(),
+			"secretScan": map[string]any{"results": "block"}, "redactResults": redactRules("raw_args", "text")},
 	}
 }
 
 // This pins the order of the stages of call_tool (SPEC 5.3): authentication,
 // the bot's server list, the server, the tool filter, the tool list, canonical
 // arguments, the schema check, the secret scan of the arguments, the call
-// limit, the unlock gate, the wake, the call and the scan of the result. Every
+// limit, the unlock gate, the wake, the call, the redaction and the scan of the
+// result (the steps for files are in the test after this one). Every
 // call below breaks its own stage and every later one as well (a secret in the
 // arguments of a locked, limited tool), so a stage that moves up shows as an
 // effect that should not have happened: a woken server, a counted call, an
@@ -53,7 +59,7 @@ func TestCallToolStageOrder(t *testing.T) {
 	e := newEnv(t, orderServers())
 	rec := &secretRecorder{}
 	e.hub.opts.OnSecret = rec.on
-	e.hub.SetAccess(accessOf(t, `{"beta": {"servers": ["ordres"]}}`))
+	e.hub.SetAccess(accessOf(t, `{"beta": {"servers": ["ordres", "ordredact"]}}`))
 	beta := e.clientFor("beta")
 
 	snapshot := func() effects {
@@ -156,7 +162,40 @@ func TestCallToolStageOrder(t *testing.T) {
 	run([]step{
 		{"secret in the result", beta, map[string]any{"server": "ordres", "tool": "raw_args", "arguments": secretArg}, CodeSecretDetected,
 			effects{Awake: true, Forwards: 2, Requests: 1, Secrets: 3}},
+		{"secret in a redacted field", beta, map[string]any{"server": "ordredact", "tool": "raw_args", "arguments": secretArg}, "",
+			effects{Awake: true, Forwards: 3, Requests: 1, Secrets: 3}},
 	})
+}
+
+// The steps for a result: repeated binary data is replaced, then the listed fields
+// are redacted, then the result is scanned, then links are made. The base64 is only
+// recognized while the file is as the server sent it, the scan finds nothing
+// because the secret is redacted, and the link leads to the redacted file.
+func TestCallToolStageOrderOfTheResult(t *testing.T) {
+	e := newFileEnv(t, map[string]any{"ord": map[string]any{"command": "x",
+		"secretScan": map[string]any{"results": "block"}, "redactResults": redactRules("*", "key")}})
+	data := []byte("key: " + ghToken + "\n" + strings.Repeat("a: 1\n", 100))
+	h, call := e.resultHub(&mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.ImageContent{Data: data}},
+		StructuredContent: map[string]any{"data": base64.StdEncoding.EncodeToString(data)},
+	})
+	rec := &secretRecorder{}
+	h.opts.OnSecret = rec.on
+	out := call("ord", true)
+	if out.IsError || len(rec.events()) != 0 {
+		t.Fatalf("result = %s, findings %+v", text(out), rec.events())
+	}
+	if got := asJSON(t, out.StructuredContent); !strings.Contains(got, "base64 data omitted") {
+		t.Errorf("structuredContent = %.200s", got)
+	}
+	var l gotLink
+	if err := json.Unmarshal([]byte(text(out)), &l); err != nil {
+		t.Fatal(err)
+	}
+	want := "key: [redacted]\n" + strings.Repeat("a: 1\n", 100)
+	if got := e.transfer(http.MethodGet, l.Authorization, nil).Body.String(); got != want {
+		t.Errorf("download = %.100q, want the redacted file", got)
+	}
 }
 
 // The filter acts before the tool list. A pinned server whose tools are not

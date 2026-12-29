@@ -225,6 +225,14 @@ To stop a server from rewriting a tool after you have looked at it (a changed de
 
 To keep tokens and keys from reaching a server in the arguments of a call, or from coming back in a result, set `"secretScan": true` on the server. MCPortal then looks for what has the form of a secret (access tokens of common services, private key blocks, JWTs, URLs with a password, `Authorization` values) and reports each finding in the log, the audit log (`secret_warned`), the event `secret_detected` and the metric `mcportal_secret_findings_total`: the kind and the position in the JSON, never the value. Warn first, because a pattern can raise a false alarm. `"secretScan": "block"` refuses a call whose arguments carry a secret (error `secret_detected`, the server is never reached, no unlock request is created) and withholds a result that carries one (the tool has already run by then); `{"arguments": "block", "results": "warn"}` sets each direction on its own. It is off by default, a mistake in the setting (or a misspelt field) puts the server out of service, and a reload applies it at once. It finds secrets with a form of their own; an encoded or split secret, or a plain password, is not found, so treat it as a safety net. See [docs/SPEC.md](docs/SPEC.md#1211-secret-detection-in-v11).
 
+If you know which fields of an answer hold a password or a key, name them in `redactResults` on the server:
+
+```json
+"redactResults": [{"tools": ["get_config"], "fields": ["password", "api_key"]}]
+```
+
+Their values then reach neither the bot nor a file it downloads nor the log: they are replaced by `[redacted]` in JSON and in text such as YAML. An answer that cannot be redacted (for example one over 8 MiB) is withheld with the error `result_withheld`. It goes by the name of the field, so text that does not name it stays, and in doubt it takes out too much. **A bot that writes a redacted answer back overwrites the real value with `[redacted]`.** Limits and details: [SPEC](docs/SPEC.md), 12.14.
+
 `mcportal validate --config mcp.json` lists errors and warns about unpinned packages and about a config file that the stdio servers could read (keep it at mode `0600`, owned by root; `serve` and `mcportal doctor` warn about it too). It also reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` and a server with `wake` without `MCPORTAL_DOCKER_URL` as errors, because calls to them fail with `config_error`. Its exit code is `0` when every server is usable (warnings are fine), `1` when a server has an error or the file cannot be read, and `2` for a usage error or unusable settings, so it can gate a deployment in a script. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `rateLimit`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
 
 Settings come from environment variables; every `NAME` also accepts `NAME_FILE` for secrets:
@@ -307,6 +315,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 - Locks that depend on the arguments (`unlock.rules`: for example only paths outside `/files` need an approval)
 - Call limits per tool and bot (`rateLimit`: for example 3 `send_mail` calls per hour)
 - Tool pinning (`pinTools`): only tool definitions that you approved reach a bot; a tool that a server rewrites later stays as approved until you approve it
+- Redaction (`redactResults`): takes the values of fields you name, such as passwords in a configuration, out of what a tool answers
 - Secret detection (`secretScan`): finds tokens and keys in the arguments of calls and in results; warns (log, audit log, event, metric) or blocks, never shows the value
 - Fixed packages: servers start from `npm:` and `pypi:` packages that are installed once at an exact version from a lock file (hash-checked), without `npx` or `uvx`
 - Container wake for HTTP servers behind a Docker socket proxy

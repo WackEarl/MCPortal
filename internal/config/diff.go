@@ -83,6 +83,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	add("rateLimit", !maps.Equal(o.RateLimits, c.RateLimits))
 	add("pinTools", o.PinTools != c.PinTools)
 	add("secretScan", !secretScanEqual(o.SecretScan, c.SecretScan))
+	add("redactResults", !redactResultsEqual(o.RedactResults, c.RedactResults))
 	add("idleMinutes", o.IdleMinutes != c.IdleMinutes)
 	add("description", o.Description != c.Description)
 	add("wake", !wakeSettingsEqual(o.Wake, c.Wake))

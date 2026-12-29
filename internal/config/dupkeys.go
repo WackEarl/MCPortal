@@ -106,7 +106,7 @@ func findDuplicateKeys(data []byte) duplicateKeys {
 // the settings of "unlock" and of "wake" of a server. Every other object is
 // read as a map (the top level, the names under "mcpServers", "bots" and
 // "events", the fields of a server, "env", "headers", the tool names of
-// "rateLimit", the objects of "unlock.rules", "secretScan", "roles", "bots" and
+// "rateLimit", the objects of "unlock.rules", "redactResults", "secretScan", "roles", "bots" and
 // "events" entries and "provision"), where keys that differ in case are
 // different keys, and a config that has such keys works.
 func decodedIntoStruct(path []string) bool {

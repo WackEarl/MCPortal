@@ -116,12 +116,13 @@ func TestSlips(t *testing.T) {
 // table must not be what decides this.
 func TestSlipsOfProtectingFieldsAreRefused(t *testing.T) {
 	promised := map[string][]string{
-		"unlock":     {"unlokc", "unlok", "unlcok", "unlockk", "nulock", "unloc"},
-		"allowTools": {"alowtools", "allowtols", "allwotools", "allowtoolss"},
-		"denyTools":  {"denytols", "dennytools", "dneytools", "denytoolss"},
-		"rateLimit":  {"ratelimt", "ratelmiit", "raetlimit"},
-		"pinTools":   {"pintols", "pitnools", "pinntools"},
-		"secretScan": {"secretscn", "secertscan", "secretscann"},
+		"unlock":        {"unlokc", "unlok", "unlcok", "unlockk", "nulock", "unloc"},
+		"allowTools":    {"alowtools", "allowtols", "allwotools", "allowtoolss"},
+		"denyTools":     {"denytols", "dennytools", "dneytools", "denytoolss"},
+		"rateLimit":     {"ratelimt", "ratelmiit", "raetlimit"},
+		"pinTools":      {"pintols", "pitnools", "pinntools"},
+		"secretScan":    {"secretscn", "secertscan", "secretscann"},
+		"redactResults": {"redactreslts", "redcatresults", "reddactresults"},
 	}
 	for _, f := range serverFields {
 		if len(f.typos) == 0 {
