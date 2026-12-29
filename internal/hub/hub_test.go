@@ -24,6 +24,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/files"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
@@ -146,7 +147,9 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 	}
 	maxInstances, _ := extra["@instances"].(int)
 	logger, _ := extra["@log"].(*slog.Logger)
+	fileStore, _ := extra["@files"].(*files.Store)
 	extra = maps.Clone(extra)
+	delete(extra, "@files")
 	delete(extra, "@log")
 	delete(extra, "@instances")
 	delete(extra, "@top")
@@ -187,7 +190,7 @@ func newEnvClock(t *testing.T, extra map[string]any, wrap func(supervisor.Connec
 		return err == nil && info.Config.Error == "" && info.Lockable(tool)
 	}})
 	spy := &retrySpy{Backend: sv}
-	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us,
+	h := New(spy, Options{Version: "test", MaxBodyBytes: 1 << 20, Unlocker: us, Files: fileStore,
 		UnlockPage: func(_ context.Context, id string) string { return "https://portal.example/unlock/r/" + id }})
 	h.SetUnlockVisible(cfg.HasUnlock())
 	if withTop {

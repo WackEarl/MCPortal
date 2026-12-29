@@ -3,12 +3,15 @@ package hub
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/fileref"
+	"github.com/WackEarl/mcportal/internal/files"
 	"github.com/WackEarl/mcportal/internal/supervisor"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 	"github.com/WackEarl/mcportal/internal/unlock"
@@ -39,6 +42,18 @@ type callCtx struct {
 	refused          *toolError // set when the call was no longer allowed by the time it was to be sent
 	called           bool       // the call was handed to the server (it may have been woken)
 	sent             bool       // the call was sent at least once
+
+	// Set by the files stage.
+	spans   []fileSpan      // where the arguments name files
+	files   []*files.Handle // these files, each once, open
+	cleanup []func()        // run when the call has ended, however it ends
+}
+
+// end closes the files of the call and gives its slot back.
+func (c *callCtx) end() {
+	for _, f := range slices.Backward(c.cleanup) {
+		f()
+	}
 }
 
 // newCallCtx starts a call. release does nothing until the limit stage has
@@ -71,8 +86,9 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 
 // serveCall runs the stages of call_tool in the order of SPEC 5.3: the request
 // itself, the bot's server list and the server, the filter (unknown?), the tool
-// list, the canonical arguments, the schema check, the secret scan of the
-// arguments, the call limit, the unlock gate (the tool's lock and the unlock
+// list, the canonical arguments, the files they name (and the slot for a call
+// with files), the schema check, the secret scan of the arguments and of these
+// files, the call limit, the unlock gate (the tool's lock and the unlock
 // rules for its arguments), then the wake, the check that all this still holds
 // (recheck) and the call, then the omission of binary data that the result
 // repeats, then the scan of the result.
@@ -85,12 +101,14 @@ func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 // the limit uses no approval), the gate before every wake or forward. A stage
 // that cannot decide refuses the call (fail closed).
 func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
+	defer c.end()
 	for _, stage := range []callStage{
 		h.stageRequest,
 		h.stageServer,
 		h.stageFilter,
 		h.stageToolList,
 		h.stageCanonicalArguments,
+		h.stageFiles,
 		h.stageSchema,
 		h.stageSecretScan,
 		h.stageCallLimit,
@@ -223,7 +241,11 @@ func (h *Hub) stageSecretScan(ctx context.Context, c *callCtx) *mcp.CallToolResu
 	if c.argMode == config.ScanOff {
 		return nil
 	}
-	report, te := h.scanArguments(ctx, c.info, c.a, c.argMode)
+	inFiles, err := c.scanFiles()
+	if err != nil {
+		return errorResult(h.fileReadError(c, err))
+	}
+	report, te := h.scanArguments(ctx, c.info, c.a, c.argMode, inFiles)
 	if te != nil {
 		return errorResult(te)
 	}
@@ -367,12 +389,26 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		if c.reportWarned != nil {
 			c.reportWarned()
 		}
+		if len(c.files) > 0 {
+			refs := make([]fileref.Ref, len(c.files))
+			for i, f := range c.files {
+				refs[i] = f.Ref
+			}
+			h.reportFiles(ctx, c, files.EventSent, refs)
+		}
 		c.sent = true
 		return nil
 	})
 	var callArgs any
 	if hasArguments(c.a.Arguments) {
-		callArgs = c.a.Arguments
+		// The content of the files goes only to the server: c.a keeps the
+		// references for the checks before the call is sent.
+		full, err := c.withFiles()
+		if err != nil {
+			c.release()
+			return errorResult(h.fileReadError(c, err))
+		}
+		callArgs = full
 	}
 	if c.info.Pins != nil {
 		// The decisions above were made on this definition of the tool. The
@@ -397,6 +433,12 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		res = errorResult(te)
 	}
 	return res
+}
+
+// fileReadError is the answer for a file that cannot be read any more.
+func (h *Hub) fileReadError(c *callCtx, err error) *toolError {
+	h.log.Error("reading an uploaded file failed", "server", c.a.Server, "error", err.Error())
+	return errorf(CodeFileError, "an uploaded file could not be read, so the call was not sent; upload it again")
 }
 
 // recheckRepeat is recheck before a call is sent again. A call that is no longer

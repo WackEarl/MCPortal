@@ -92,10 +92,12 @@ func distinct(in []string) []string {
 // receives unchecked). A finding in a server that blocks answers with the
 // error that refuses the call. For a server that warns it returns a function
 // that reports the finding: the caller runs it when the call is sent, so a
-// call that the limit or the unlock gate stops is not reported as sent.
-func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, mode config.ScanMode) (report func(), te *toolError) {
+// call that the limit or the unlock gate stops is not reported as sent. inFiles
+// is what was found in the files that the arguments name.
+func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, mode config.ScanMode, inFiles secretscan.Result) (report func(), te *toolError) {
 	r := secretscan.ScanJSON(DirectionArguments, a.Arguments)
 	r.Add(secretscan.ScanText("tool", a.Tool))
+	r.Add(inFiles)
 	if r.Clean() {
 		return nil, nil
 	}
