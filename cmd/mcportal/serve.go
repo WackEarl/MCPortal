@@ -690,14 +690,19 @@ func connectorOptions(log *slog.Logger, settings *config.Settings, sandbox *dock
 	return upstream.Options{
 		Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 		Sandbox: sandbox, Packages: pkgs,
-		MaxResultBytes: maxResultBytes(settings.MaxBodyMB),
+		MaxResultBytes: maxResultBytes(settings.MaxBodyMB, settings.FileLinksMB),
 	}
 }
 
 // maxResultBytes is the largest answer read from a stdio or docker server:
 // MCPORTAL_MAX_BODY_MB, but at least the default, so that a small request limit
 // does not refuse answers, and at most 256 MiB, because an answer is held in
-// memory.
-func maxResultBytes(bodyMB int) int64 {
-	return min(max(int64(bodyMB)<<20, upstream.DefaultMaxResultBytes), 256<<20)
+// memory. With file links (fileMB is not 0) the largest file must fit in, also
+// from a server that sends its base64 twice (content and structuredContent).
+func maxResultBytes(bodyMB, fileMB int) int64 {
+	limit := min(max(int64(bodyMB)<<20, upstream.DefaultMaxResultBytes), 256<<20)
+	if fileMB > 0 {
+		limit = max(limit, int64(fileMB)<<20*8/3+1<<20)
+	}
+	return limit
 }

@@ -21,6 +21,9 @@ type Settings struct {
 	PublicURL   string
 	IdleMinutes int
 	MaxBodyMB   int
+	// FileLinksMB (MCPORTAL_FILE_LINKS_MB) is the largest file, in MiB, that
+	// bots may transfer over short-lived links (12.13); 0 turns the links off.
+	FileLinksMB int
 	// MaxBotInstances (MCPORTAL_MAX_BOT_INSTANCES) is the most upstream instances
 	// of servers with bot variables (12.3b).
 	MaxBotInstances int
@@ -85,6 +88,11 @@ type Settings struct {
 func (s *Settings) ParseOptions() []Option {
 	return []Option{WithSecretsDir(s.SecretsDir), WithChildIDs(s.ChildUID, s.ChildGID)}
 }
+
+// MaxFileLinksMB is the largest accepted MCPORTAL_FILE_LINKS_MB: a file is held
+// in memory as base64 while it is passed on, and the answer of a server that
+// sends it twice must stay below 256 MiB.
+const MaxFileLinksMB = 90
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
 const MinMetricsTokenLength = 16
@@ -156,6 +164,7 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	str(&s.PublicURL, "MCPORTAL_PUBLIC_URL", "")
 	num(&s.IdleMinutes, "MCPORTAL_IDLE_MINUTES", 60, 1, MaxIdleMinutes)
 	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1, MaxBodyMB)
+	num(&s.FileLinksMB, "MCPORTAL_FILE_LINKS_MB", 0, 0, MaxFileLinksMB)
 	num(&s.MaxBotInstances, "MCPORTAL_MAX_BOT_INSTANCES", 64, 1, 4096)
 	s.ChildUID = id("MCPORTAL_CHILD_UID")
 	s.ChildGID = id("MCPORTAL_CHILD_GID")
@@ -199,6 +208,9 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 		return nil, errors.New("MCPORTAL_PUBLIC_URL must start with https:// or http://")
 	}
 	s.PublicURL = strings.TrimRight(s.PublicURL, "/")
+	if s.FileLinksMB > 0 && s.PublicURL == "" {
+		return nil, errors.New("MCPORTAL_FILE_LINKS_MB needs MCPORTAL_PUBLIC_URL: the links for the bots are made from it")
+	}
 	if s.DockerURL != "" && !strings.HasPrefix(s.DockerURL, "http://") && !strings.HasPrefix(s.DockerURL, "https://") {
 		return nil, errors.New("MCPORTAL_DOCKER_URL must start with http:// or https:// (the address of the Docker socket proxy)")
 	}
