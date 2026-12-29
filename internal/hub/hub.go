@@ -85,6 +85,10 @@ type Options struct {
 	// Files transfers files over links (create_upload, references in the
 	// arguments, filesAsLinks). Nil: off, and none of it exists.
 	Files *files.Store
+	// OnFetched, if set, is told about every file that a server of type
+	// "download" has loaded. It does not depend on Files. An error is logged and
+	// does not change the answer of the call.
+	OnFetched func(context.Context, FetchedFile) error
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come

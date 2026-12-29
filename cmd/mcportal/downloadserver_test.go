@@ -106,6 +106,17 @@ func (h *dlHub) wantFail(want, server, url, dest string, more map[string]any) {
 	}
 }
 
+func (h *dlHub) audit() string {
+	h.t.Helper()
+	var out, errOut bytes.Buffer
+	if code := run(h.t.Context(), []string{"audit", "--bot", "test-bot"}, strings.NewReader(""), &out, &errOut, func(k string) string {
+		return map[string]string{"MCPORTAL_DATA": testData(h.t)}[k]
+	}); code != 0 {
+		h.t.Fatalf("audit = %d: %s", code, errOut.String())
+	}
+	return out.String()
+}
+
 // children are the running download servers of the serve process.
 func (h *dlHub) children() (pids []string) {
 	h.t.Helper()
@@ -184,6 +195,10 @@ func TestDownloadServerLargeFile(t *testing.T) {
 	kb, err := strconv.Atoi(strings.Fields(peak)[0])
 	if err != nil || kb <= 0 || kb >= 100_000 {
 		t.Errorf("peak memory of the child: %d kB, %v, want below 100 MB", kb, err)
+	}
+	// File links are off here.
+	if a := h.audit(); strings.Count(a, "file_fetched") != 1 || !strings.Contains(a, fmt.Sprintf("host=%s sha256=%s bytes=%d", dlHost, want, size)) {
+		t.Errorf("audit:\n%s", a)
 	}
 	t.Logf("%d bytes, SHA-256 %s, peak memory of the child %d kB", got.Size, got.SHA256, kb)
 }
@@ -278,8 +293,12 @@ func TestDownloadServerKeepsTheAddressSecret(t *testing.T) {
 		t.Errorf("files: %v", entries)
 	}
 	waitLog(t, "download failed") // the lines of the child are in the log
+	audit := h.audit()
+	if strings.Count(audit, "file_fetched") != 1 {
+		t.Errorf("audit:\n%s", audit)
+	}
 	h.stop()
-	places := map[string]string{"log": stateOf(t).logs.String()}
+	places := map[string]string{"log": stateOf(t).logs.String(), "audit": audit}
 	err := filepath.WalkDir(testData(t), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -288,7 +307,7 @@ func TestDownloadServerKeepsTheAddressSecret(t *testing.T) {
 		places[path] = string(b)
 		return err
 	})
-	if err != nil || len(places) < 2 {
+	if err != nil || len(places) < 3 {
 		t.Fatalf("%d places, %v", len(places), err)
 	}
 	for name, s := range places {
