@@ -165,7 +165,7 @@ func parseAccess(top map[string]json.RawMessage, servers map[string]*Server, dup
 		return acc, warnings, nil
 	}
 	var entries map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
 		return nil, nil, fmt.Errorf("%w: bots: must be an object of bot names", ErrInvalidConfig)
 	}
 	for _, bot := range slices.Sorted(maps.Keys(entries)) {
@@ -178,6 +178,7 @@ func parseAccess(top map[string]json.RawMessage, servers map[string]*Server, dup
 			warnings = append(warnings, fmt.Sprintf("bots.%s: %s; the bot gets no servers", bot, e.Error))
 			continue
 		}
+		warnings = append(warnings, unmatchedDeny("bots."+bot, e.deny, servers)...)
 		for _, s := range e.Servers {
 			if _, ok := servers[s]; !ok {
 				warnings = append(warnings, fmt.Sprintf("bots.%s: server %q does not exist", bot, s))

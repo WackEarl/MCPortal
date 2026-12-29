@@ -734,6 +734,26 @@ func (p *serverParser) readPlainFields() error {
 		}
 		return nil
 	}
+	// A pattern that can never match would leave the server with more tools than
+	// the operator meant, and so would an empty allowTools, which allows all.
+	patterns := func(key string, dst *[]string) error {
+		if err := strs(key, dst); err != nil {
+			return err
+		}
+		if !validToolPatterns(*dst) {
+			return fmt.Errorf("field %q %s", key, invalidToolPattern)
+		}
+		return nil
+	}
+	allowTools := func() error {
+		if err := patterns("allowTools", &s.AllowTools); err != nil {
+			return err
+		}
+		if _, ok := p.fields["allowTools"]; ok && len(s.AllowTools) == 0 {
+			return errors.New("field \"allowTools\" must not be empty (leave it out to allow every tool)")
+		}
+		return nil
+	}
 	strMap := func(key string, dst *map[string]string) error {
 		if v, ok := p.fields[key]; ok {
 			if err := json.Unmarshal(v, dst); err != nil {
@@ -745,7 +765,7 @@ func (p *serverParser) readPlainFields() error {
 	for _, step := range []error{
 		str("command", &s.Command), strs("args", &s.Args), strMap("env", &s.Env),
 		str("type", &p.typ), str("url", &s.URL), strMap("headers", &s.Headers),
-		strs("allowTools", &s.AllowTools), strs("denyTools", &s.DenyTools),
+		allowTools(), patterns("denyTools", &s.DenyTools),
 		str("description", &s.Description),
 		str("image", &p.sbImage), str("network", &p.sbNetwork), str("memory", &p.sbMemory), str("user", &p.sbUser),
 		str("package", &p.pkgSpec), str("bin", &p.pkgBin), str("python", &p.pkgPython),
@@ -753,6 +773,34 @@ func (p *serverParser) readPlainFields() error {
 		if step != nil {
 			return step
 		}
+	}
+	return nil
+}
+
+// invalidToolPattern says what is wrong with a list of tool patterns.
+const invalidToolPattern = `holds an invalid tool name (use an exact name or a prefix ending in "*", without spaces)`
+
+// validToolPatterns reports whether every element of list is a tool pattern. A
+// ${bot.…} reference passes here: rejectBotRefs refuses it with a message of its
+// own, for every list that is checked with this function.
+func validToolPatterns(list []string) bool {
+	return !slices.ContainsFunc(list, func(p string) bool { return !toolfilter.ValidPattern(p) && !hasBotRef(p) })
+}
+
+// checkHeaderNames refuses a header that cannot be sent and one that is given
+// twice in different case: which of the two values is sent would be chance. An
+// invalid name is not repeated, it may be a value in the wrong place.
+func checkHeaderNames(headers map[string]string) error {
+	seen := make(map[string]bool, len(headers))
+	for _, k := range slices.Sorted(maps.Keys(headers)) {
+		if !validHeaderName(k) {
+			return errors.New("headers: a name is not a valid HTTP header name")
+		}
+		id := strings.ToLower(k)
+		if seen[id] {
+			return fmt.Errorf("headers: %q is listed twice (upper and lower case are the same)", k)
+		}
+		seen[id] = true
 	}
 	return nil
 }
@@ -766,6 +814,11 @@ func (p *serverParser) checkKind(rs *resolver) error {
 	}
 	if err := p.setKind(rs.files.o); err != nil {
 		return err
+	}
+	if s.Kind == KindHTTP {
+		if err := checkHeaderNames(s.Headers); err != nil {
+			return err
+		}
 	}
 	if s.Kind != KindStdio {
 		for _, k := range packageFields {
@@ -846,6 +899,11 @@ func (p *serverParser) rejectBotRefs() error {
 			for _, t := range r.Tools {
 				checks = append(checks, struct{ field, v string }{"unlock.rules", t})
 			}
+		}
+	}
+	for _, r := range s.RedactResults {
+		for _, t := range r.Tools {
+			checks = append(checks, struct{ field, v string }{"redactResults", t})
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.RateLimits)) {
@@ -1064,6 +1122,9 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 	if obj.Tools != nil {
 		if len(*obj.Tools) == 0 {
 			return nil, errors.New("\"tools\" must not be empty")
+		}
+		if !validToolPatterns(*obj.Tools) {
+			return nil, errors.New(`"tools" ` + invalidToolPattern)
 		}
 		u.Tools = *obj.Tools
 	}

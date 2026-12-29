@@ -117,11 +117,37 @@ func parseRoles(raw json.RawMessage, servers map[string]*Server, dupErr map[stri
 	resolveRoleChains(roles)
 	var warnings []string
 	for _, name := range slices.Sorted(maps.Keys(roles)) {
-		if r := roles[name]; !r.usable() {
+		r := roles[name]
+		if !r.usable() {
 			warnings = append(warnings, fmt.Sprintf("roles.%s: %s; bots with this role get no servers", name, r.problem()))
 		}
+		warnings = append(warnings, unmatchedDeny("roles."+name, r.deny, servers)...)
 	}
 	return roles, warnings, nil
+}
+
+// unmatchedDeny warns about the patterns of a "servers.deny" that match no
+// server: nearly always a typo, and the server that was meant stays open. It is
+// no error, because the server may be added later. A pattern with a placeholder
+// is left out: what it matches depends on the bot.
+func unmatchedDeny(where string, deny []string, servers map[string]*Server) []string {
+	var warnings []string
+	for _, p := range deny {
+		if strings.Contains(p, "${") {
+			continue
+		}
+		matched := false
+		for name := range servers {
+			if toolfilter.Match(p, name) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			warnings = append(warnings, fmt.Sprintf("%s: \"servers.deny\": %q matches no server", where, p))
+		}
+	}
+	return warnings
 }
 
 func parseRole(raw json.RawMessage, servers map[string]*Server) *role {

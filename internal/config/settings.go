@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -105,13 +106,16 @@ func (s *Settings) MetricsEnabled() bool { return s.MetricsToken != "" || s.Metr
 type GetenvFunc func(string) string
 
 // LoadSettings reads the settings. For every variable NAME, NAME_FILE may
-// name a file with the value instead.
+// name a file with the value instead; a file without a value is an error.
 func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	get := func(name, def string) (string, error) {
 		if f := getenv(name + "_FILE"); f != "" {
 			b, err := os.ReadFile(f)
 			if err != nil {
 				return "", fmt.Errorf("%s_FILE: %w", name, err)
+			}
+			if len(bytes.TrimSpace(b)) == 0 {
+				return "", fmt.Errorf("%s_FILE: the file is empty", name)
 			}
 			return strings.TrimRight(string(b), "\r\n"), nil
 		}

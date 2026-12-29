@@ -2,7 +2,13 @@
 // name or a prefix followed by "*".
 package toolfilter
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
+
+// MaxPatternBytes is the longest tool pattern of the configuration.
+const MaxPatternBytes = 256
 
 // Filter decides which tools of a server are visible. The zero value and a
 // nil *Filter allow everything.
@@ -64,6 +70,26 @@ func MatchAny(patterns []string, tool string) bool {
 		}
 	}
 	return false
+}
+
+// ValidPattern reports whether p can be meant as a tool pattern: an exact name
+// or a prefix followed by "*" (just "*" is every tool), at most MaxPatternBytes
+// long. A "*" elsewhere would be compared as text, and a space or a character
+// that is not seen is a slip: such a pattern matches no tool and does nothing.
+func ValidPattern(p string) bool {
+	if p == "" || len(p) > MaxPatternBytes || strings.Contains(strings.TrimSuffix(p, "*"), "*") {
+		return false
+	}
+	return !strings.ContainsFunc(p, blank)
+}
+
+// blank reports whether r is white space or is not seen in a name.
+func blank(r rune) bool {
+	switch r {
+	case ' ', 0x2800, 0x16FE4, 0x1D159: // the last three are blanks that count as printable
+		return true
+	}
+	return !unicode.IsPrint(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // Match reports whether tool matches pattern ("name" or "prefix*").
