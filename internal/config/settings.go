@@ -83,10 +83,11 @@ type Settings struct {
 }
 
 // ParseOptions are the options of Parse, Load and NewWatcher that come from
-// the settings: the directory of the ${file:...} references and the IDs of
-// the servers (for the permission warning of the secret files).
+// the settings: the directory of the ${file:...} references, the IDs of the
+// servers (for the permission warning of the secret files) and the directories
+// that a download server must not write to.
 func (s *Settings) ParseOptions() []Option {
-	return []Option{WithSecretsDir(s.SecretsDir), WithChildIDs(s.ChildUID, s.ChildGID)}
+	return []Option{WithSecretsDir(s.SecretsDir), WithChildIDs(s.ChildUID, s.ChildGID), WithProtectedDirs(s.DataDir, s.PackagesDir, s.SecretsDir)}
 }
 
 // MaxFileLinksMB is the largest accepted MCPORTAL_FILE_LINKS_MB: a file is held

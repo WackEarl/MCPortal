@@ -85,10 +85,13 @@ func (f SecretFile) equal(o SecretFile) bool {
 	return f.Path == o.Path && f.Sum == o.Sum && f.Failure == o.Failure
 }
 
-// secretOptions are the settings of the reader.
+// secretOptions are what Parse knows beyond the file: the settings of the reader
+// of the secret files and the directories that no download may go to.
 type secretOptions struct {
 	dir                string
 	childUID, childGID *uint32
+	// protected are absolute paths, see WithProtectedDirs.
+	protected []string
 	// afterResolve runs between the check of the symbolic links and the
 	// opening of the file. Tests change the file there, to show that the
 	// opening itself cannot leave the directory.

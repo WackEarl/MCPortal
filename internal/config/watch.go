@@ -24,7 +24,7 @@ func Load(ctx context.Context, path string, lookup LookupFunc, opts ...Option) (
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	return Parse(data, lookup, opts...)
+	return Parse(data, lookup, protectConfig(path, opts)...)
 }
 
 // Watcher polls a config file on size, mtime and content hash, and the secret
@@ -82,7 +82,7 @@ func (w *Watcher) Load(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	cfg, err := Parse(data, w.lookup, w.opts...)
+	cfg, err := Parse(data, w.lookup, protectConfig(w.path, w.opts)...)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (w *Watcher) check(ctx context.Context) (*Config, bool, error) {
 	if bytes.Equal(sum[:], w.sum[:]) && !pending {
 		return nil, false, nil
 	}
-	cfg, err := Parse(data, w.lookup, w.opts...)
+	cfg, err := Parse(data, w.lookup, protectConfig(w.path, w.opts)...)
 	if err != nil {
 		// Keep the old hash so that the next valid write is detected, and
 		// the old files: they are what the active config was made with.
