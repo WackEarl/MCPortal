@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `call_tool` sends binary data only once. A server may send an image, audio or a blob in `content` and the same base64 again in `structuredContent`, where a model reads it as text; the second copy is now replaced by a short reference to the item in `content`. SPEC 5.1.
+
 ## [1.2.2] - 2026-12-29
 
 Bug fix release after 1.2.1. It is the code of `v1.2.2-rc1`, unchanged. It fixes the order of a config reload, the shutdown, the start of servers that hang, unlock requests and grants without an effect, the throttles for logins and tokens, large answers of stdio and docker servers, the package commands, and dead ends on the password page. No new settings and no database migration.
