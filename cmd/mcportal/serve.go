@@ -136,6 +136,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		Rate: float64(settings.BotRate), Burst: settings.BotBurst, MaxConcurrent: settings.BotConcurrency,
 	})
 
+	transfers, err := newTransfers(log, settings, db, authn)
+	if err != nil {
+		return err
+	}
+
 	var secretKey *auth.SecretKey
 	if settings.SecretKey != "" {
 		if secretKey, err = auth.ParseSecretKey(settings.SecretKey); err != nil {
@@ -245,6 +250,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	mux.Handle("GET /version", web.Version(version))
 	mux.Handle("GET /health", healthHandler(authn, sv, version, hb.Allows))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
+	if transfers != nil {
+		mux.Handle("/files", transfers)
+		installs.Go(func() { transfers.Run(supCtx) })
+		log.Info("file links enabled", "path", "/files", "maxFileMB", settings.FileLinksMB)
+	}
 	var reader approvalReader
 	if c, ok := approver.(*approk.Client); ok {
 		reader = c
