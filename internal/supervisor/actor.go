@@ -178,7 +178,13 @@ func (a *actor) woken() bool { return a.cfg.Kind == config.KindHTTP && a.cfg.Wak
 
 // onDemand reports whether the server only runs while it is used.
 func (a *actor) onDemand() bool {
-	return a.s.lazy || a.cfg.Kind == config.KindStdio || a.cfg.Kind == config.KindDocker || a.woken()
+	return a.s.lazy || startsChild(a.cfg) || a.woken()
+}
+
+// startsChild reports whether MCPortal starts the server itself, as a process or
+// a container, and stops it when it is idle.
+func startsChild(cfg *config.Server) bool {
+	return cfg.Kind == config.KindStdio || cfg.Kind == config.KindDocker || cfg.Kind == config.KindDownload
 }
 
 // alwaysConnected reports whether the server is connected from the start
@@ -324,7 +330,7 @@ func (a *actor) startConnect(ctx context.Context) {
 	a.bg.Go(func() {
 		var conn Conn
 		var err error
-		var begin time.Time // of a stdio or docker start, for what is left of budget
+		var begin time.Time // of the start of a child, for what is left of budget
 		switch {
 		case woken:
 			conn, r.started, err = a.wakeConnect(sctx, cfg, stops)
@@ -339,10 +345,10 @@ func (a *actor) startConnect(ctx context.Context) {
 			conn, err = connector.Connect(sctx, cfg, budget)
 		}
 		if err == nil {
-			// A stdio or docker start has one budget for all of it, so listing
+			// The start of a child has one budget for all of it, so listing
 			// gets the rest. HTTP servers and wake keep budget for each step.
 			listing := budget
-			if cfg.Kind == config.KindStdio || cfg.Kind == config.KindDocker {
+			if startsChild(cfg) {
 				listing = max(budget-clk.Now().Sub(begin), time.Millisecond)
 			}
 			tctx, tcancel := context.WithTimeout(sctx, listing)

@@ -430,7 +430,9 @@ func (h *Hub) stageCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 		}
 	}
 	c.called = true
-	res, err := h.b.Call(ctx, c.a.Server, c.a.Tool, callArgs)
+	sendCtx, cancel := untilBotLeaves(ctx, c)
+	res, err := h.b.Call(sendCtx, c.a.Server, c.a.Tool, callArgs)
+	cancel()
 	c.redactor = h.redactorOf(ctx, c)
 	if c.refused != nil {
 		c.release()

@@ -180,12 +180,12 @@ func (h *Hub) SetUnlockVisible(visible bool) {
 // Handler returns the HTTP handler for /hub: stateless Streamable HTTP, every
 // request on its own.
 func (h *Hub) Handler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return h.server }, &mcp.StreamableHTTPOptions{
+	return keepRequest(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return h.server }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
 		MaxRequestBodyBytes: h.opts.MaxBodyBytes,
 		Logger:              h.log,
-	})
+	}))
 }
 
 type metaTool struct {
