@@ -44,8 +44,8 @@ func TestPromisedMisspellingsAreRefused(t *testing.T) {
 func TestKnownFieldsAreTheDocumentedOnes(t *testing.T) {
 	want := []string{
 		"allowTools", "args", "bin", "command", "cpus", "denyTools", "description", "env", "headers", "idleMinutes",
-		"image", "memory", "network", "package", "pinTools", "python", "rateLimit", "secretScan", "type", "unlock",
-		"url", "user", "wake",
+		"image", "memory", "network", "package", "pinTools", "python", "rateLimit", "redactResults", "secretScan", "type",
+		"unlock", "url", "user", "wake",
 	}
 	slices.Sort(want)
 	want = slices.Compact(want)
