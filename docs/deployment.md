@@ -57,7 +57,48 @@ Or hand them over as files and let MCPortal create them at start, see [Provision
 
 ## Memory for large answers
 
-A stdio or docker server may answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB). MCPortal holds an answer in memory, and reading it takes about six times its size: about 400 MB for 64 MiB and 1.3 GB for 255 MiB, per answer, and passing it on to the bot needs more on top. Answers that arrive at the same time add up. If the container has a memory limit, set it accordingly or lower `MCPORTAL_MAX_BODY_MB` (which also limits request bodies).
+A stdio or docker server may answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB). MCPortal holds an answer in memory, and reading it takes about six times its size: about 400 MB for 64 MiB and 1.3 GB for 255 MiB, per answer, and passing it on to the bot needs more on top. Answers that arrive at the same time add up. If the container has a memory limit, set it accordingly or lower `MCPORTAL_MAX_BODY_MB` (which also limits request bodies). [File links](#file-links) raise the limit for answers and need memory of their own.
+
+## File links
+
+Bots can upload a file for a tool, and download the files of an answer, with `curl` instead of sending base64 through the model. It is off by default; set the largest file in MiB (up to 90) and the public address:
+
+```yaml
+    environment:
+      MCPORTAL_PUBLIC_URL: https://mcportal.example.com
+      MCPORTAL_FILE_LINKS_MB: "50"
+```
+
+**Upload.** The bot calls `create_upload`, runs the `curl` command of the answer and uses the `file` value as the whole string of an argument that takes base64:
+
+```sh
+curl -sS --fail-with-body -T report.pdf -H 'Authorization: Bearer mcpf_...' 'https://mcportal.example.com/files'
+# {"expiresAt":"...","file":"mcportal-file:sha256:9f86d081...:48213"}
+```
+
+```json
+{"server": "files", "tool": "write_binary_file", "arguments": {"path": "/files/report.pdf", "content_base64": "mcportal-file:sha256:9f86d081...:48213"}}
+```
+
+**Download.** With `"filesAsLinks": true` next to `arguments`, `call_tool` answers with a link for each image, audio or binary resource:
+
+```sh
+curl -sS --fail-with-body -o report.pdf -H 'Authorization: Bearer mcpf_...' 'https://mcportal.example.com/files'
+```
+
+A token works once and for 10 minutes. An uploaded file can be used for 60 minutes. The call itself is checked like any other: filters, call limits, unlocks and the audit log see the reference with the SHA-256 and the size of the file. The details are in [SPEC 12.13](SPEC.md#1213-file-links-in-v13).
+
+**Limits.**
+
+- The server behind MCPortal has limits of its own, and base64 is a third larger than the file. SuperGateway, for example, accepts 4 MB per request (a file of about 3 MB), and servers built with the official Go SDK accept by default 4 MiB per HTTP request and 16 MiB per line on stdio. If an HTTP server answers 413, the bot is told that the target server refused the size.
+- A server that is locked by rules on its arguments asks for an approval whenever a rule compares an argument that holds a file.
+- With `secretScan`, only files that are text (valid UTF-8) are scanned. Archives, images and other binary files are passed on unchecked.
+
+**Memory.** A call with a file holds it as base64 several times over. With a file of 50 MB the MCPortal process peaked at about 770 MB for an upload and 1.3 GB for a download from a server that sends the data twice. At most two such calls run at the same time (one per bot), so plan for two of them if the container has a memory limit.
+
+**Disk.** The files are in `transfers` inside `MCPORTAL_DATA`, together at most 16 times the limit (800 MiB for 50). They are deleted when they expire and at every start; leave the directory out of backups.
+
+**Reverse proxy.** Let `/files` through, allow request bodies of the file limit (nginx: `client_max_body_size 50m;`) and transfers of up to 10 minutes, and do not log the `Authorization` header. The tokens are never part of the address.
 
 ## Default mcp.json
 
@@ -461,4 +502,4 @@ The binaries of a release and the image carry the commit and its date. A build w
 
 ## Behind a reverse proxy
 
-Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the address of the proxy (a single address or the smallest range that contains it, not a whole Docker range such as `172.16.0.0/12`: any container in a trusted range can set `X-Forwarded-For` and thereby get around the login throttle), otherwise all clients share the proxy's address for the login throttle and the audit log. Without this setting MCPortal warns once in the log when such a request arrives. Only `/hub` (bots), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.
+Set `MCPORTAL_PUBLIC_URL` to the public address (links to the password page) and `MCPORTAL_TRUSTED_PROXIES` to the address of the proxy (a single address or the smallest range that contains it, not a whole Docker range such as `172.16.0.0/12`: any container in a trusted range can set `X-Forwarded-For` and thereby get around the login throttle), otherwise all clients share the proxy's address for the login throttle and the audit log. Without this setting MCPortal warns once in the log when such a request arrives. Only `/hub` (bots), `/files` (bots, only with [file links](#file-links); its body size and time limits are described there), `/unlock`, `/servers`, `/status`, `/login`, `/logout` and `/static/` (operator) and `/approk/callback` (approk) need to be reachable; `/livez`, `/readyz`, `/version` and `/health` are for monitoring.

@@ -45,6 +45,7 @@ services:
       - "127.0.0.1:8080:8080"
     environment:
       MCPORTAL_PUBLIC_URL: http://localhost:8080
+      MCPORTAL_FILE_LINKS_MB: "5" # ignored by versions without file links
       MCPORTAL_TRUSTED_PROXIES: 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       MCPORTAL_SECRET_KEY_FILE: /secrets/mcportal_secret_key
       MCPORTAL_OPERATOR_PASSWORD_FILE: /secrets/mcportal_operator_password
