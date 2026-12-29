@@ -64,6 +64,7 @@ stack, which is gone when the job ends; still they should not be lying around.
 | 6 | `s06_login_test.go` | Login of approk: wrong password, second factor, throttling; A3/A5 (#392) |
 | 7 | `s07_callback_test.go` | A callback with a wrong, malformed, stale or future signature is refused |
 | 8 | `s08_ui_test.go` | Approval with the keyboard (desktop) and with a tap (390 px); axe-core, sideways scrolling, touch targets, console errors on the pages of both apps in light and dark theme; screenshots and traces |
+| 9 | `s09_files_test.go` | File links: an uploaded file goes through a locked call; the approver sees its hash and size, the tool gets its base64 (skipped for versions without `create_upload`) |
 
 The three slow scenarios (expiry of a request, 10 min 20 s; end of the cooldown,
 2 min 15 s; end of a one-minute time window) run in parallel with the others.

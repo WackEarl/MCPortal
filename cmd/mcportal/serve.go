@@ -136,6 +136,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 		Rate: float64(settings.BotRate), Burst: settings.BotBurst, MaxConcurrent: settings.BotConcurrency,
 	})
 
+	transfers, err := newTransfers(log, settings, db, authn)
+	if err != nil {
+		return err
+	}
+
 	var secretKey *auth.SecretKey
 	if settings.SecretKey != "" {
 		if secretKey, err = auth.ParseSecretKey(settings.SecretKey); err != nil {
@@ -220,7 +225,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	hubOpts := hub.Options{
 		Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us,
-		UnlockPage: unlockPage(db, settings.PublicURL),
+		UnlockPage: unlockPage(db, settings.PublicURL), Files: transfers,
 	}
 	var pm *portalMetrics
 	sw := newSecretWatch(log, db.Audit, pe.d.Emit)
@@ -245,6 +250,11 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	mux.Handle("GET /version", web.Version(version))
 	mux.Handle("GET /health", healthHandler(authn, sv, version, hb.Allows))
 	mux.Handle("/hub", authn.Middleware(hb.Handler()))
+	if transfers != nil {
+		mux.Handle("/files", transfers)
+		installs.Go(func() { transfers.Run(supCtx) })
+		log.Info("file links enabled", "path", "/files", "maxFileMB", settings.FileLinksMB)
+	}
 	var reader approvalReader
 	if c, ok := approver.(*approk.Client); ok {
 		reader = c
@@ -690,14 +700,19 @@ func connectorOptions(log *slog.Logger, settings *config.Settings, sandbox *dock
 	return upstream.Options{
 		Logger: log, Version: version, ChildUID: settings.ChildUID, ChildGID: settings.ChildGID,
 		Sandbox: sandbox, Packages: pkgs,
-		MaxResultBytes: maxResultBytes(settings.MaxBodyMB),
+		MaxResultBytes: maxResultBytes(settings.MaxBodyMB, settings.FileLinksMB),
 	}
 }
 
 // maxResultBytes is the largest answer read from a stdio or docker server:
 // MCPORTAL_MAX_BODY_MB, but at least the default, so that a small request limit
 // does not refuse answers, and at most 256 MiB, because an answer is held in
-// memory.
-func maxResultBytes(bodyMB int) int64 {
-	return min(max(int64(bodyMB)<<20, upstream.DefaultMaxResultBytes), 256<<20)
+// memory. With file links (fileMB is not 0) the largest file must fit in, also
+// from a server that sends its base64 twice (content and structuredContent).
+func maxResultBytes(bodyMB, fileMB int) int64 {
+	limit := min(max(int64(bodyMB)<<20, upstream.DefaultMaxResultBytes), 256<<20)
+	if fileMB > 0 {
+		limit = max(limit, int64(fileMB)<<20*8/3+1<<20)
+	}
+	return limit
 }

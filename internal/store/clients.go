@@ -304,6 +304,15 @@ func (s *Store) ClientsByPrefix(ctx context.Context, prefix string) ([]Client, e
 	return out, rows.Err()
 }
 
+// ClientActive reports whether a bot of this name exists and is not disabled.
+func (s *Store) ClientActive(ctx context.Context, name string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM clients WHERE name = ? AND disabled = 0`, name).Scan(&n); err != nil {
+		return false, fmt.Errorf("find client: %w", err)
+	}
+	return n > 0, nil
+}
+
 // ListClients returns all bots by name.
 func (s *Store) ListClients(ctx context.Context) ([]Client, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+clientCols+` FROM clients ORDER BY name`)

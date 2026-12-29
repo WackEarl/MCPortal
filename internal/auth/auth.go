@@ -239,22 +239,31 @@ func (a *Authenticator) fail(addr, ip netip.Addr) {
 // always accepted, so that others behind the same address cannot lock a bot
 // out.
 func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (string, error) {
-	ip := a.ClientIP(r)
-	addr := ThrottleKey(ip)
 	bot, err := a.check(ctx, r.Header.Get("Authorization"))
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
-			// While blocked nothing is counted or logged, so that the
-			// block ends on time and cannot flood the log.
-			if a.blocked(addr) {
-				return "", errTooManyFailures
-			}
-			a.fail(addr, ip)
+			return "", a.Reject(r)
 		}
 		return "", err
 	}
 	a.touch(ctx, bot)
 	return bot, nil
+}
+
+// Reject counts r as a failed attempt of its address and returns the error to
+// answer it with (WriteError): ErrInvalidToken, or errTooManyFailures for an
+// address with too many of them. Endpoints with tokens of their own use it, so
+// that all of them count together.
+func (a *Authenticator) Reject(r *http.Request) error {
+	ip := a.ClientIP(r)
+	addr := ThrottleKey(ip)
+	// While blocked nothing is counted or logged, so that the block ends on
+	// time and cannot flood the log.
+	if a.blocked(addr) {
+		return errTooManyFailures
+	}
+	a.fail(addr, ip)
+	return ErrInvalidToken
 }
 
 var errTooManyFailures = errors.New("too many failed attempts")
@@ -329,6 +338,16 @@ func (a *Authenticator) release(bot string) {
 	}
 }
 
+// Acquire applies the limits of bot to a request outside of Middleware. If ok,
+// release must be called when the request ends.
+func (a *Authenticator) Acquire(bot string) (release func(), ok bool) {
+	if !a.acquire(bot) {
+		a.log.Info("bot over its request limits", "bot", bot)
+		return nil, false
+	}
+	return sync.OnceFunc(func() { a.release(bot) }), true
+}
+
 // Middleware authenticates every request (stateless: no sessions) and puts
 // the bot name into the request context. Answers: 401 for a missing or
 // invalid token, 429 after too many failures from the address or when the
@@ -340,13 +359,13 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			a.WriteError(w, err)
 			return
 		}
-		if !a.acquire(bot) {
-			a.log.Info("bot over its request limits", "bot", bot)
+		release, ok := a.Acquire(bot)
+		if !ok {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
-		defer a.release(bot)
+		defer release()
 		next.ServeHTTP(w, r.WithContext(WithBot(r.Context(), bot)))
 	})
 }

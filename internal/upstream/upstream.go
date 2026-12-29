@@ -41,6 +41,9 @@ var (
 	// ErrProtocol: the upstream answered with a JSON-RPC error; the session
 	// is still usable.
 	ErrProtocol = errors.New("upstream protocol error")
+	// ErrRequestTooLarge: an HTTP server refused a request with status 413; it
+	// did not read it, and the session is still usable.
+	ErrRequestTooLarge = errors.New("request too large for the server")
 )
 
 // DefaultMaxResultBytes is the largest answer of a stdio or docker server when
@@ -455,12 +458,15 @@ func (s *Session) Close(ctx context.Context) error {
 	return s.closeErr
 }
 
-// classify maps SDK errors to ErrProtocol or ErrTransport. Context errors of
+// classify maps SDK errors to ErrProtocol, ErrRequestTooLarge or ErrTransport. Context errors of
 // the caller are returned unchanged. The result is built from parts without
 // the configured values (see scrubber).
 func (s *Session) classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, ErrRequestTooLarge) {
+		return ErrRequestTooLarge
 	}
 	// -32005 is the SDK's "rejected by transport": the request never
 	// reached the server.

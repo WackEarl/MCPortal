@@ -32,6 +32,13 @@ func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = res.Body.Close()
 		res.Body = http.NoBody
 	}
+	// A server that finds a request too large is not broken. The SDK would end
+	// the session on this status; an error of the round trip fails only the one
+	// request.
+	if err == nil && res.StatusCode == http.StatusRequestEntityTooLarge {
+		_ = res.Body.Close()
+		return nil, ErrRequestTooLarge
+	}
 	return res, err
 }
 

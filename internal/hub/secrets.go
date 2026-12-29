@@ -92,10 +92,12 @@ func distinct(in []string) []string {
 // receives unchecked). A finding in a server that blocks answers with the
 // error that refuses the call. For a server that warns it returns a function
 // that reports the finding: the caller runs it when the call is sent, so a
-// call that the limit or the unlock gate stops is not reported as sent.
-func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, mode config.ScanMode) (report func(), te *toolError) {
+// call that the limit or the unlock gate stops is not reported as sent. inFiles
+// is what was found in the files that the arguments name.
+func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, mode config.ScanMode, inFiles secretscan.Result) (report func(), te *toolError) {
 	r := secretscan.ScanJSON(DirectionArguments, a.Arguments)
 	r.Add(secretscan.ScanText("tool", a.Tool))
+	r.Add(inFiles)
 	if r.Clean() {
 		return nil, nil
 	}
@@ -113,14 +115,22 @@ func (h *Hub) scanArguments(ctx context.Context, info supervisor.Info, a args, m
 // has the result replaced by an error (the tool has run by then); one that
 // warns gets the result back unchanged.
 func (h *Hub) guardResult(ctx context.Context, info supervisor.Info, a args, res *mcp.CallToolResult, mode config.ScanMode) *mcp.CallToolResult {
-	r := scanResult(res)
+	if withheld := h.withhold(ctx, info, a, scanResult(res), mode); withheld != nil {
+		return withheld
+	}
+	return res
+}
+
+// withhold reports what was found in a result and returns the error that takes
+// its place, or nil if the bot gets the result.
+func (h *Hub) withhold(ctx context.Context, info supervisor.Info, a args, r secretscan.Result, mode config.ScanMode) *mcp.CallToolResult {
 	if r.Clean() {
-		return res
+		return nil
 	}
 	block := mode == config.ScanBlock
 	h.reportSecret(ctx, secretEvent(ctx, info, a, DirectionResult, block, r))
 	if !block {
-		return res
+		return nil
 	}
 	return errorResult(errorf(CodeSecretDetected,
 		"the result of tool %q of server %q contains what looks like a secret (%s) and is withheld; the tool has already run. Tell the operator",

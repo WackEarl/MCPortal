@@ -37,6 +37,9 @@ const (
 	// CodeSecretDetected is a call that was not sent, or a result that was
 	// withheld, because it contains what looks like a secret ("secretScan").
 	CodeSecretDetected Code = "secret_detected"
+	// CodeFileError is a transfer over a link that is not possible: too many
+	// open uploads, or an answer whose files cannot be handed out.
+	CodeFileError Code = "file_error"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
@@ -100,6 +103,8 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 		return errorf(CodeUpstreamError, "server %q sent an answer that is larger than MCPortal accepts (%d MiB), so the connection was closed; the call may have run; ask for less data", server, limit>>20)
 	case errors.Is(err, supervisor.ErrCallInterrupted):
 		return errorf(CodeUpstreamError, "the connection to server %q failed during the call, so it may or may not have run; check its effect before repeating it (the server reconnects in the background)", server)
+	case errors.Is(err, upstream.ErrRequestTooLarge):
+		return errorf(CodeUpstreamError, "server %q refused the request because it is too large (HTTP 413), so the tool did not run; the server has a size limit of its own, send less data", server)
 	case errors.Is(err, upstream.ErrCallTimeout):
 		return errorf(CodeTimeout, "server %q did not answer in time (no result and no progress); the call was cancelled", server)
 	case errors.Is(err, upstream.ErrProtocol):

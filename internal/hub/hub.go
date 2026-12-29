@@ -22,6 +22,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/argrules"
 	"github.com/WackEarl/mcportal/internal/auth"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/files"
 	"github.com/WackEarl/mcportal/internal/ratelimit"
 	"github.com/WackEarl/mcportal/internal/secretscan"
 	"github.com/WackEarl/mcportal/internal/store"
@@ -81,6 +82,9 @@ type Options struct {
 	// goroutine and must be fast. It is a notification: refusing a call or
 	// withholding a result does not depend on it.
 	OnSecret func(context.Context, SecretEvent)
+	// Files transfers files over links (create_upload, references in the
+	// arguments, filesAsLinks). Nil: off, and none of it exists.
+	Files *files.Store
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come
@@ -114,6 +118,8 @@ type Hub struct {
 	// limits counts the calls of tools that have a call limit. It lives as
 	// long as the hub: a config reload keeps it, a restart empties it.
 	limits *ratelimit.Limiter
+	// fileSlots bounds the calls with files that run at the same time.
+	fileSlots fileSlots
 
 	mu            sync.Mutex
 	unlockVisible bool
@@ -129,6 +135,7 @@ const (
 	ToolSleepServer   = "sleep_server"
 	ToolRequestUnlock = "request_unlock"
 	ToolLockServer    = "lock_server"
+	ToolCreateUpload  = "create_upload"
 )
 
 // New returns a hub. request_unlock is only listed after SetUnlockVisible.
@@ -208,18 +215,27 @@ const metaAlwaysLoad = "anthropic/alwaysLoad"
 
 func (h *Hub) tools() []metaTool {
 	alwaysLoad := mcp.Meta{metaAlwaysLoad: true}
-	return []metaTool{
+	callProps := map[string]any{
+		"server": serverProp, "tool": toolProp,
+		"arguments": map[string]any{"type": "object", "description": "Tool arguments matching its input schema"},
+	}
+	callDescription := "Call a tool on one of the MCP servers. Arguments must match the schema from get_tool_schema."
+	var fileTools []metaTool
+	if h.opts.Files != nil {
+		callProps["filesAsLinks"] = map[string]any{"type": "boolean", "description": "Answer with download links instead of base64 for images, audio and binary files"}
+		callDescription += " To pass a file as base64, upload it with create_upload and use the returned file value as the whole string."
+		fileTools = []metaTool{{&mcp.Tool{Name: ToolCreateUpload, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{}),
+			Description: "Get a one-time link to upload a file with curl. The upload answers with a file value; put it into the arguments of call_tool where a tool takes base64, and MCPortal sends the content of the file instead."}, h.createUpload}}
+	}
+	return append([]metaTool{
 		{&mcp.Tool{Name: ToolListServers, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{}),
 			Description: "List the MCP servers with status and tool count. Never starts anything."}, h.listServers},
 		{&mcp.Tool{Name: ToolListTools, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
 			Description: "List the tools of a server: names, one-line descriptions and annotations."}, h.listTools},
 		{&mcp.Tool{Name: ToolGetToolSchema, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp, "tool": toolProp}, "server", "tool"),
 			Description: "Get the full description, input schema and output schema of one tool."}, h.getToolSchema},
-		{&mcp.Tool{Name: ToolCallTool, Meta: alwaysLoad, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{
-			"server": serverProp, "tool": toolProp,
-			"arguments": map[string]any{"type": "object", "description": "Tool arguments matching its input schema"},
-		}, "server", "tool"),
-			Description: "Call a tool on one of the MCP servers. Arguments must match the schema from get_tool_schema."}, h.callTool},
+		{&mcp.Tool{Name: ToolCallTool, Meta: alwaysLoad, Annotations: notReadOnly, InputSchema: objectSchema(callProps, "server", "tool"),
+			Description: callDescription}, h.callTool},
 		{&mcp.Tool{Name: ToolWakeServer, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
 			Description: "Start an on-demand server and wait until it is up (up to 2 minutes)."}, h.wakeServer},
 		{&mcp.Tool{Name: ToolSleepServer, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
@@ -233,7 +249,7 @@ func (h *Hub) tools() []metaTool {
 			Description: "Ask the operator to unlock one locked tool of a server for some minutes. The unlock covers that tool and no other. Answers with a code to tell the operator. A locked call without unlock creates a request for exactly that call."}, h.requestUnlock},
 		{&mcp.Tool{Name: ToolLockServer, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
 			Description: "End your own unlocks of a server. Never unlocks anything."}, h.lockServer},
-	}
+	}, fileTools...)
 }
 
 // result returns v both as structured content and as JSON text.
@@ -254,6 +270,9 @@ type args struct {
 	Arguments json.RawMessage `json:"arguments"`
 	Minutes   *int            `json:"minutes"`
 	Reason    string          `json:"reason"`
+	// FilesAsLinks is read by stageFiles only: without file links it is an
+	// unknown field like any other.
+	FilesAsLinks json.RawMessage `json:"filesAsLinks"`
 }
 
 func parseArgs(req *mcp.CallToolRequest, needServer, needTool bool) (args, *toolError) {

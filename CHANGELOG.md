@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- File links: bots upload files for a tool and download the files of an answer with `curl`, so that no base64 goes through the model. The new meta-tool `create_upload` gives a one-time link; the reference that the upload returns stands for the base64 of the file in the arguments of `call_tool`, and `filesAsLinks` replaces the images, audio and binary resources of an answer by links. Filters, call limits, unlocks and the audit log work as for any call. Off by default; turn it on with `MCPORTAL_FILE_LINKS_MB` (up to 90). SPEC 12.13.
+
+### Changed
+
+- An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
+
+### Fixed
+
+- A server that refuses a request as too large (HTTP 413) is no longer taken for broken, and the bot is told the reason.
+
 ## [1.2.3] - 2026-12-29
 
 Small release after 1.2.2. It is the code of `v1.2.3-rc1`, unchanged. An image that a server sends twice reaches the bot only once, and clients that know the mark load the four basic tools without a search. No new settings and no database migration.
