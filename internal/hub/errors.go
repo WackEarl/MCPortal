@@ -40,6 +40,9 @@ const (
 	// CodeFileError is a transfer over a link that is not possible: too many
 	// open uploads, or an answer whose files cannot be handed out.
 	CodeFileError Code = "file_error"
+	// CodeResultWithheld is a result that was withheld because the fields of
+	// "redactResults" could not be redacted in it.
+	CodeResultWithheld Code = "result_withheld"
 )
 
 // toolError is a meta-tool failure with a code and a message for the bot.
