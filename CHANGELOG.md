@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-29
+
+Small release after 1.2.2. It is the code of `v1.2.3-rc1`, unchanged. An image that a server sends twice reaches the bot only once, and clients that know the mark load the four basic tools without a search. No new settings and no database migration.
+
+> **Upgrading from 1.2.2:** nothing has to change. A client that reads base64 data out of `structuredContent` takes it from `content` instead.
+>
+> **Going back to 1.2.2:** possible with the same data.
+>
+> **Upgrading from 1.2.3-rc1:** nothing to do, the code is the same.
+
+### Changed
+
+- `list_servers`, `list_tools`, `get_tool_schema` and `call_tool` are marked with `_meta` `anthropic/alwaysLoad`, so a client that knows the mark has them at hand without searching for them first. Other clients ignore it. SPEC 5.1.
+
+### Fixed
+
+- `call_tool` sends binary data only once. A server may send an image, audio or a blob in `content` and the same base64 again in `structuredContent`, where a model reads it as text; the second copy is now replaced by a short reference to the item in `content`. SPEC 5.1.
+
 ## [1.2.3-rc1] - 2026-12-29
 
 Small release after 1.2.2, release candidate. An image that a server sends twice reaches the bot only once, and clients that know the mark load the four basic tools without a search. No new settings and no database migration.
@@ -610,6 +628,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.2.3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3
 [1.2.3-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3-rc1
 [1.2.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2
 [1.2.2-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2-rc1
