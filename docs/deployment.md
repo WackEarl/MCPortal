@@ -100,6 +100,48 @@ A token works once and for 10 minutes. An uploaded file can be used for 60 minut
 
 **Reverse proxy.** Let `/files` through, allow request bodies of the file limit (nginx: `client_max_body_size 50m;`) and transfers of up to 10 minutes, and do not log the `Authorization` header. The tokens are never part of the address.
 
+## Downloads from allowed hosts
+
+A server of the type `download` lets bots load files from the internet directly into a directory of the server. MCPortal brings it along and starts it like a stdio server, under the same unprivileged user. It has one tool, `download_file`, and does not exist until you add it to `mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "download": {
+      "type": "download",
+      "hosts": ["downloads.example.com", "cdn*.example.net"],
+      "directories": ["/downloads"],
+      "maxMB": 100,
+      "timeoutMinutes": 15,
+      "rateLimit": {"download_file": {"calls": 20, "perMinutes": 60}},
+      "unlock": {
+        "rules": [
+          {"tools": ["download_file"], "when": [{"arg": "/overwrite", "in": [true], "ifMissing": "pass"}]},
+          {"tools": ["download_file"], "when": [{"arg": "/dest_path", "notUnder": "/downloads/incoming"}]},
+          {"tools": ["download_file"], "when": [{"arg": "/url", "notGlob": "https://downloads.example.com/public/*"}]}
+        ]
+      }
+    }
+  }
+}
+```
+
+The rules in this example ask for an approval when a bot wants to replace a file, to write outside `/downloads/incoming` or to load something from elsewhere than the public part of the first host. Leave out what you do not need; without `unlock` every bot that sees the server may load files within `hosts` and `directories`.
+
+**Directory.** Mount every directory of the list into the container (`- ./downloads:/downloads`) and let the user of the servers write to it: `chown 10001:10001 ./downloads`. If the directory is missing, the call fails; MCPortal does not create it, because then a mount is missing. Directories below it are created with mode 0755, files get 0644 and belong to that user. Directories that overlap with `/config`, `/data`, `/packages` or `/secrets` are refused with a `config_error`.
+
+**Hosts.** Name every host that takes part, also those that the first one redirects to. `*` stands for one or more letters, digits or hyphens inside one label, not in the last two labels. **Be careful with it where anyone can choose the name:** at a cloud storage that gives every customer a host name, `*.storage.example.com` also allows the files of strangers. Write the full name of your own account there.
+
+**What to know.**
+
+- The addresses are not limited beyond the host: use unlock rules on `url` if only a part of a host is meant.
+- MCPortal does not look into the files. Do not let anything run what lies there without a check; bots that know the SHA-256 can pass it as `sha256`.
+- There is no way through an outgoing proxy, and private addresses are always refused, also those of your own network.
+- After a crash or a `SIGKILL` an unfinished file can stay behind as `.mcportal-*.part`. It is safe to delete while no download is running.
+- `file_fetched` in `mcportal audit` shows who loaded what: the host, the SHA-256 and the size, but not the rest of the address, which may hold credentials.
+
+The details are in [SPEC 12.15](SPEC.md#1215-downloads-from-allowed-hosts-in-v13).
+
 ## Default mcp.json
 
 You do not have to write an `mcp.json` before the first start. At the start of `mcportal serve`, MCPortal looks at the config file (`MCPORTAL_CONFIG`, `/config/mcp.json` in the image):
