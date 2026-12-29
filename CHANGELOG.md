@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-29
+
+Bug fix release after 1.2.1. It is the code of `v1.2.2-rc1`, unchanged. It fixes the order of a config reload, the shutdown, the start of servers that hang, unlock requests and grants without an effect, the throttles for logins and tokens, large answers of stdio and docker servers, the package commands, and dead ends on the password page. No new settings and no database migration.
+
+> **Upgrading from 1.2.1:** nothing has to change. A stdio or docker server may now answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB); an answer needs several times its size in memory for a moment, so check the memory limit of the container if that setting is high.
+>
+> **Going back to 1.2.1:** possible with the same data.
+>
+> **Upgrading from 1.2.2-rc1:** nothing to do, the code is the same.
+
+### Fixed
+
+- On the request page, Deny no longer asks for a duration. Before, a request whose arguments are too large for a single call could only be denied after choosing one, and with `maxMinutes: 0` not at all.
+- The box of the arguments on the request page can be reached and scrolled with the keyboard, and a note above it says when an open request has more than fits into it.
+- "Not signed in", "Form expired" and "Sign-in cookie missing" link to the way on.
+- "Too many attempts" says the pause in words ("2 minutes" instead of "1m4s"), rounded up.
+- A stdio or docker server may answer with up to `MCPORTAL_MAX_BODY_MB` (at least 16, at most 256 MiB) instead of 16 MiB. A larger answer gives the bot an error that says so, and the call is not repeated, also for a read-only tool. Before, the bot only read that the connection had failed. SPEC 3.3, 4.3.
+- `mcportal doctor` looks for the Python versions as the servers' user and with the environment of the installers. A version that it cannot check is reported as such, not as missing. SPEC 12.7.
+- `mcportal packages prune` goes on when a path cannot be removed and lists only what is gone, waits for a running install, removes files in `.mcportal` that have no install directory, and keeps the packages of servers with a config error. SPEC 12.7.
+- `mcportal update` no longer offers or installs a version older than the configured one, and looks up PyPI packages for the server's `python`. SPEC 12.7.
+- `packages install`, `update --install` and the install at start check the executable of every `bin` of a package, not only of the first server. SPEC 12.7.
+- `request_unlock` answers `unknown_tool` for a tool that `call_tool` would call unknown, instead of asking the operator about it. For a server with tool pinning whose list is not known yet it reads the list first. SPEC 7.1.
+- A grant that would have no effect (a time window with `maxMinutes: 0`, a server that is not locked any more) is refused on the password page and by the CLI, and an approval from approk ends the request. Before, it was reported as granted, had expired at once and had used up the request. SPEC 7.1.
+- A request that approk refuses for good (400, 403, 404, 422, unusable values) is not submitted again, and one refused otherwise or whose run cannot be stored waits a minute. Before, both were repeated every 5 s, each time with a warning or a new run at approk. SPEC 8.2.
+- The start of a server has one time limit of 120 s for all its steps. Before, a docker server behind a hanging sandbox proxy stayed `starting` without any limit, and package installation, handshake and tool listing got 120 s each. The pull of a sandbox image carries on in the background, for at most 30 minutes. SPEC 4.2, 12.2.
+- A valid bot token is accepted while its address is blocked for failed attempts; the block applies to invalid tokens only. SPEC 6.
+- The global pause of the login page is at most 5 s (before: up to 15 min). The pause for a single address is unchanged. SPEC 9.
+- MCPortal warns once when it ignores `X-Forwarded-For` from an address that is not a trusted proxy.
+- The warning about a login without the sign-in cookie is logged at most once a minute, with the number of suppressed ones.
+- Error texts of upstream servers and of `${...}` expressions are built from cleaned parts, without configured values.
+- The process is hardened before the first installer command of a package installation, as before the first stdio server.
+- A reload switches access lists and server settings together: what a bot loses is gone at once, what it gains follows when every server has its new settings, and a server that ends slowly delays neither. SPEC 3.4.
+- A read-only call that is repeated after a broken connection is checked again before it is sent. SPEC 4.3.
+- MCPortal ends within 8 s of SIGTERM also when a call, approk and an event receiver hang at the same time: all steps of the shutdown share one deadline. Before, it could take longer than the 10 s after which Docker kills the container (exit code 137). Queued events get what is left of that time, at most 5 s. SPEC 4.3, 12.5.
+- When the HTTP listener fails, MCPortal logs the cause and exits with code 1. Before, the process stayed without a port and without a log line. SPEC 4.3.
+- `call_tool` reads the tool list first for a name that `request_unlock` would not accept, while the tools of the server are not known. A made-up name with control characters no longer reaches an unlock request or the audit log. SPEC 5.2.
+- The last error of a server is shown on the servers page with invisible characters written out.
+- Variation selectors, fillers, other blank characters and baseless, doubled or stacked combining marks are written out wherever the operator decides. Arguments with many of them reach the limit of 8192 characters for approk sooner. SPEC 7.1.
+- `mcportal parity`, `packages install` and `update` escape text from upstream servers, registries and installers before they print it.
+
 ## [1.2.2-rc1] - 2026-12-28
 
 Bug fix release after 1.2.1, release candidate. It fixes the order of a config reload, the shutdown, the start of servers that hang, unlock requests and grants without an effect, the throttles for logins and tokens, large answers of stdio and docker servers, the package commands, and dead ends on the password page. No new settings and no database migration.
@@ -554,6 +594,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.2.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2
 [1.2.2-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2-rc1
 [1.2.1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1
 [1.2.1-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.1-rc1
