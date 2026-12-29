@@ -201,15 +201,21 @@ var (
 	notReadOnly = &mcp.ToolAnnotations{}
 )
 
+// metaAlwaysLoad is the _meta key of a tool that a client should load at the
+// start of a session instead of looking it up first. Clients that do not know
+// it ignore it.
+const metaAlwaysLoad = "anthropic/alwaysLoad"
+
 func (h *Hub) tools() []metaTool {
+	alwaysLoad := mcp.Meta{metaAlwaysLoad: true}
 	return []metaTool{
-		{&mcp.Tool{Name: ToolListServers, Annotations: readOnly, InputSchema: objectSchema(map[string]any{}),
+		{&mcp.Tool{Name: ToolListServers, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{}),
 			Description: "List the MCP servers with status and tool count. Never starts anything."}, h.listServers},
-		{&mcp.Tool{Name: ToolListTools, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
+		{&mcp.Tool{Name: ToolListTools, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp}, "server"),
 			Description: "List the tools of a server: names, one-line descriptions and annotations."}, h.listTools},
-		{&mcp.Tool{Name: ToolGetToolSchema, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp, "tool": toolProp}, "server", "tool"),
+		{&mcp.Tool{Name: ToolGetToolSchema, Meta: alwaysLoad, Annotations: readOnly, InputSchema: objectSchema(map[string]any{"server": serverProp, "tool": toolProp}, "server", "tool"),
 			Description: "Get the full description, input schema and output schema of one tool."}, h.getToolSchema},
-		{&mcp.Tool{Name: ToolCallTool, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{
+		{&mcp.Tool{Name: ToolCallTool, Meta: alwaysLoad, Annotations: notReadOnly, InputSchema: objectSchema(map[string]any{
 			"server": serverProp, "tool": toolProp,
 			"arguments": map[string]any{"type": "object", "description": "Tool arguments matching its input schema"},
 		}, "server", "tool"),

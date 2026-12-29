@@ -152,6 +152,8 @@ stdio children are third-party code with access to shell, mail or DNS. If a chil
 Streamable HTTP via the go-sdk, **stateless** (every request authenticated on its own, no session state), both protocol revisions of the SDK. Answers come both as `structuredContent` and as JSON text.
 
 ### 5.1 Tools
+`list_servers`, `list_tools`, `get_tool_schema` and `call_tool` carry `"_meta": {"anthropic/alwaysLoad": true}` in `tools/list`: a hint for clients to load them without looking them up first; other clients ignore it.
+
 | Tool | Arguments | Answer / behaviour |
 |---|---|---|
 | `list_servers` | – | `servers[]`: `name`, `description` (config text, otherwise server name), `status`, `toolCount`, `memoryBytes` (resident memory of the process tree of a running stdio server, in bytes; absent otherwise, see 12.8), `cpuPercent` (its CPU use since the previous status request, in percent of one core; absent otherwise, 12.8); for locks additionally `locked`, `lockedTools`, `lockedUnlessReadOnly` (present and `true` if the server has `lockUnlessReadOnly`, 7.4), `argumentLockedTools` (the tool patterns of the unlock rules, of which a call is locked if its arguments match, 12.12), `unlockedTools` (for the calling bot: the tools it holds a time window for, each as `{tool, unlockedUntil}`); for a server with `pinTools` additionally `pinned` (`true`) and `pendingTools` (how many tools wait for the operator's approval, 12.10; absent while 0 or while the tools are not known). Never wakes anything. |

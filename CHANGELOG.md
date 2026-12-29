@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `list_servers`, `list_tools`, `get_tool_schema` and `call_tool` are marked with `_meta` `anthropic/alwaysLoad`, so a client that knows the mark has them at hand without searching for them first. Other clients ignore it. SPEC 5.1.
+
 ### Fixed
 
 - `call_tool` sends binary data only once. A server may send an image, audio or a blob in `content` and the same base64 again in `structuredContent`, where a model reads it as text; the second copy is now replaced by a short reference to the item in `content`. SPEC 5.1.
