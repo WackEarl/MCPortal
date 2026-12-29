@@ -148,6 +148,11 @@ func (d *Downloader) fetch(ctx context.Context, raw string, limit int64, sink fu
 		return fetched{}, err
 	}
 	f, err := receive(w, res.Body, res.ContentLength, limit, alive)
+	if err == nil && ctx.Err() != nil {
+		// Given up, but the server ended its answer properly when it saw that: what
+		// is there is not the whole file.
+		f, err = fetched{}, ctx.Err()
+	}
 	return f, d.explain(ctx, err)
 }
 
