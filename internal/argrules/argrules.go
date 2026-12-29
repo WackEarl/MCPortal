@@ -39,7 +39,7 @@ const (
 	// MaxValues is the most values (patterns, roots, set members) of a
 	// condition.
 	MaxValues = 32
-	// MaxValueBytes is the longest value or tool pattern of the configuration.
+	// MaxValueBytes is the longest value of the configuration.
 	MaxValueBytes = 256
 	// MaxPointerBytes and MaxPointerSegments bound an argument pointer;
 	// MaxWildcards the "*" segments of one.
@@ -239,7 +239,7 @@ func parseRule(raw json.RawMessage) (Rule, error) {
 		return Rule{}, fmt.Errorf("\"tools\" must be a list of 1 to %d tool names or prefixes", MaxValues)
 	}
 	for _, p := range r.Tools {
-		if !validToolPattern(p) {
+		if !toolfilter.ValidPattern(p) {
 			return Rule{}, errors.New("\"tools\" holds an invalid tool name (use an exact name or a prefix ending in \"*\")")
 		}
 	}
@@ -259,19 +259,6 @@ func parseRule(raw json.RawMessage) (Rule, error) {
 		r.When = append(r.When, cond)
 	}
 	return r, nil
-}
-
-func validToolPattern(p string) bool {
-	body := strings.TrimSuffix(p, "*")
-	if p == "" || len(p) > MaxValueBytes || strings.Contains(body, "*") {
-		return false
-	}
-	for _, r := range p {
-		if r < 0x21 || r == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func parseCond(raw json.RawMessage) (Cond, error) {
@@ -380,11 +367,11 @@ func unescapePointer(s string) (string, bool) {
 
 func (c *Cond) parseValues(name string, raw json.RawMessage) error {
 	if c.op == opExists {
-		var v bool
-		if err := decodeStrict(raw, &v); err != nil {
+		var v *bool // a pointer, because null would otherwise be read as false
+		if err := decodeStrict(raw, &v); err != nil || v == nil {
 			return errors.New("\"exists\" must be true or false")
 		}
-		c.exists = v
+		c.exists = *v
 		return nil
 	}
 	items, err := valueList(raw)

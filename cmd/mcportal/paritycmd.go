@@ -85,7 +85,11 @@ func secretEnv(getenv func(string) string, name string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s_FILE: %w", name, err)
 		}
-		return strings.TrimSpace(string(b)), nil
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			return "", fmt.Errorf("%s_FILE: the file is empty", name)
+		}
+		return v, nil
 	}
 	if v := getenv(name); v != "" {
 		return v, nil

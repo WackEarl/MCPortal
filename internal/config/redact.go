@@ -81,10 +81,8 @@ func parseRedactRule(raw json.RawMessage) (r RedactRule, err error) {
 	if r.Tools, err = redactNames(fields["tools"]); err != nil {
 		return r, errors.New(`"tools" of a rule must be a list of tool names, not empty, without spaces around a name`)
 	}
-	for _, t := range r.Tools {
-		if strings.Contains(strings.TrimSuffix(t, "*"), "*") {
-			return r, errors.New(`"tools" of a rule: "*" is only allowed at the end of a name`)
-		}
+	if !validToolPatterns(r.Tools) {
+		return r, errors.New(`"tools" of a rule ` + invalidToolPattern)
 	}
 	if r.Fields, err = redactNames(fields["fields"]); err != nil || len(r.Fields) > maxRedactFields {
 		return r, errors.New(`"fields" of a rule must be a list of 1 to 64 field names, without spaces around a name`)

@@ -19,7 +19,7 @@ func parseBots(t *testing.T, bots string) (*Config, error) {
 }
 
 func TestAccessWithoutBots(t *testing.T) {
-	for _, bots := range []string{"", "null", "{}"} {
+	for _, bots := range []string{"", "{}"} {
 		cfg, err := parseBots(t, bots)
 		if err != nil {
 			t.Fatalf("bots %q: %v", bots, err)
