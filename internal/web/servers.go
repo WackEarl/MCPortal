@@ -14,7 +14,7 @@ import (
 // ServerStatus is one server as the status page shows it.
 type ServerStatus struct {
 	Name   string
-	Kind   string // stdio, http or docker
+	Kind   string // stdio, http, docker or download
 	Status string // starting, up, down, sleeping, stopped or config_error
 	// Since is when the current session came up; zero if none is up.
 	Since time.Time

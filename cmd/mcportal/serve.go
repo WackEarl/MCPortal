@@ -226,6 +226,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	hubOpts := hub.Options{
 		Logger: log, Version: version, MaxBodyBytes: int64(settings.MaxBodyMB) << 20, Unlocker: us,
 		UnlockPage: unlockPage(db, settings.PublicURL), Files: transfers,
+		OnFetched: auditFetched(db),
 	}
 	var pm *portalMetrics
 	sw := newSecretWatch(log, db.Audit, pe.d.Emit)

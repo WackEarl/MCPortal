@@ -73,6 +73,7 @@ func diffServer(o, c *Server) (Change, bool) {
 	add("headers", !maps.Equal(o.Headers, c.Headers))
 	add("error", o.Error != c.Error)
 	add("sandbox", !sandboxEqual(o.Sandbox, c.Sandbox))
+	add("download", !downloadEqual(o.Download, c.Download))
 	add("wake.containers", !slices.Equal(wakeContainers(o), wakeContainers(c)))
 	if len(ch.Fields) > 0 {
 		ch.Kind = Restart

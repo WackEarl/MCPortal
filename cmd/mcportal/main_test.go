@@ -27,6 +27,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/approk"
 	"github.com/WackEarl/mcportal/internal/auth"
+	"github.com/WackEarl/mcportal/internal/download"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/testutil/approkfake"
 	"github.com/WackEarl/mcportal/internal/testutil/fakemcp"
@@ -39,6 +40,10 @@ func TestMain(m *testing.M) {
 	fakemcp.MaybeRunStdio(context.Background())
 	if os.Getenv(envFileServer) == "1" {
 		runFileServer(context.Background())
+	}
+	if len(os.Args) > 1 && os.Args[1] == download.Command {
+		downloadDial = dialTestHost
+		main()
 	}
 	if os.Getenv("MCPORTAL_TEST_AS_MAIN") == "1" {
 		os.Args = append([]string{"mcportal"}, strings.Fields(os.Getenv("MCPORTAL_TEST_ARGS"))...)

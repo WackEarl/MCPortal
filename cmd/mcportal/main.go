@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/WackEarl/mcportal/internal/download"
 )
 
 // version is set at build time.
@@ -70,6 +72,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return packagesCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "update":
 		return updateCmd(ctx, args[1:], stdout, stderr, getenv)
+	case download.Command: // started by MCPortal itself, so not in the usage
+		return downloadServer(ctx, stderr, getenv)
 	case "healthcheck":
 		return healthcheckCmd(ctx, args[1:], stderr, getenv)
 	case "parity":

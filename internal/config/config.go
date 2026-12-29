@@ -32,6 +32,9 @@ const (
 	KindHTTP  Kind = "http"
 	// KindDocker is a stdio server in a locked-down container (sandbox).
 	KindDocker Kind = "docker"
+	// KindDownload is a server that MCPortal runs itself: it loads files from
+	// the allowed hosts into the allowed directories.
+	KindDownload Kind = "download"
 )
 
 // Limits of the unlock settings.
@@ -168,8 +171,9 @@ type Server struct {
 	DenyTools   []string
 	Unlock      *Unlock
 	Wake        *Wake
-	Sandbox     *Sandbox // set for KindDocker only
-	IdleMinutes int      // 0 means: use the global default
+	Sandbox     *Sandbox  // set for KindDocker only
+	Download    *Download // set for KindDownload only
+	IdleMinutes int       // 0 means: use the global default
 	Description string
 	// RateLimits are the call limits by exact tool name ("rateLimit"); nil
 	// without.
@@ -273,6 +277,7 @@ func (c *Config) Names() []string {
 var plainFields = []string{
 	"command", "args", "env", "type", "url", "headers", "idleMinutes", "description",
 	"image", "network", "memory", "user", "cpus", "package", "bin", "python",
+	"hosts", "directories", "maxMB", "timeoutMinutes",
 }
 
 // knownFields is every field of a server: the plain fields and the keys of
@@ -621,7 +626,7 @@ type serverParser struct {
 }
 
 // parseServer reads one server in three steps: its fields (what each says),
-// its kind (stdio, http or docker, and what that kind needs) and what holds
+// its kind (stdio, http, docker or download, and what that kind needs) and what holds
 // only once the whole server is known. A mistake in any step puts the server
 // out of service (Error is set, and the warnings so far stay): nothing is
 // skipped or defaulted.
@@ -759,7 +764,7 @@ func (p *serverParser) checkKind(rs *resolver) error {
 	if err := p.rejectBotRefs(); err != nil {
 		return err
 	}
-	if err := p.setKind(); err != nil {
+	if err := p.setKind(rs.files.o); err != nil {
 		return err
 	}
 	if s.Kind != KindStdio {
@@ -787,6 +792,13 @@ func (p *serverParser) checkKind(rs *resolver) error {
 		for _, k := range sandboxFields {
 			if _, ok := p.fields[k]; ok {
 				return fmt.Errorf("field %q needs type \"docker\"", k)
+			}
+		}
+	}
+	if s.Kind != KindDownload {
+		for _, k := range downloadFields {
+			if _, ok := p.fields[k]; ok {
+				return fmt.Errorf("field %q needs type \"download\"", k)
 			}
 		}
 	}
@@ -849,7 +861,7 @@ func (p *serverParser) rejectBotRefs() error {
 
 // setKind reads "type" (or infers it from command, package and url) and checks
 // the fields of that kind.
-func (p *serverParser) setKind() error {
+func (p *serverParser) setKind(o *secretOptions) error {
 	s, typ := p.s, p.typ
 	switch {
 	case typ == "sse" || typ == "unix" || typ == "tcp":
@@ -861,6 +873,11 @@ func (p *serverParser) setKind() error {
 		}
 		var err error
 		s.Sandbox, err = parseSandbox(p.fields, p.sbImage, p.sbNetwork, p.sbMemory, p.sbUser)
+		return err
+	case typ == "download":
+		s.Kind = KindDownload
+		var err error
+		s.Download, err = parseDownload(p.fields, o)
 		return err
 	case typ == "http" || typ == "streamable-http" || (typ == "" && s.URL != ""):
 		s.Kind = KindHTTP
@@ -1255,7 +1272,9 @@ func hashStart(s *Server) string {
 		Sandbox *Sandbox `json:",omitempty"`
 		// Omitted for servers with a command, for the same reason.
 		Package *packages.Ref `json:",omitempty"`
-	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s), s.Sandbox, s.Package})
+		// Omitted for all other servers.
+		Download *Download `json:",omitempty"`
+	}{s.Kind, s.Command, s.Args, s.Env, s.URL, s.Headers, wakeContainers(s), s.Sandbox, s.Package, s.Download})
 	h.Write(enc)
 	return hex.EncodeToString(h.Sum(nil))
 }

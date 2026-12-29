@@ -85,6 +85,10 @@ type Options struct {
 	// Files transfers files over links (create_upload, references in the
 	// arguments, filesAsLinks). Nil: off, and none of it exists.
 	Files *files.Store
+	// OnFetched, if set, is told about every file that a server of type
+	// "download" has loaded. It does not depend on Files. An error is logged and
+	// does not change the answer of the call.
+	OnFetched func(context.Context, FetchedFile) error
 }
 
 // CallEvent describes one finished call_tool for metrics. Its fields come
@@ -180,12 +184,12 @@ func (h *Hub) SetUnlockVisible(visible bool) {
 // Handler returns the HTTP handler for /hub: stateless Streamable HTTP, every
 // request on its own.
 func (h *Hub) Handler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return h.server }, &mcp.StreamableHTTPOptions{
+	return keepRequest(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return h.server }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
 		MaxRequestBodyBytes: h.opts.MaxBodyBytes,
 		Logger:              h.log,
-	})
+	}))
 }
 
 type metaTool struct {

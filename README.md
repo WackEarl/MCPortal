@@ -233,6 +233,20 @@ If you know which fields of an answer hold a password or a key, name them in `re
 
 Their values then reach neither the bot nor a file it downloads nor the log: they are replaced by `[redacted]` in JSON and in text such as YAML. An answer that cannot be redacted (for example one over 8 MiB) is withheld with the error `result_withheld`. It goes by the name of the field, so text that does not name it stays, and in doubt it takes out too much. **A bot that writes a redacted answer back overwrites the real value with `[redacted]`.** Limits and details: [SPEC](docs/SPEC.md), 12.14.
 
+To let bots load files from the internet straight onto the server, add a server of the type `download`. MCPortal runs it itself; it has one tool, `download_file`:
+
+```json
+"download": {
+  "type": "download",
+  "hosts": ["downloads.example.com", "cdn*.example.net"],
+  "directories": ["/downloads"],
+  "maxMB": 100,
+  "timeoutMinutes": 15
+}
+```
+
+It loads files only over HTTPS, only from these hosts (redirects included) at public addresses, and writes only below these directories. Mount them and make them writable for the user of the servers. A `*` in a host stands for any characters inside one label: **do not use it where strangers can choose the name** (cloud storage, for example). See [Downloads from allowed hosts](docs/deployment.md#downloads-from-allowed-hosts).
+
 `mcportal validate --config mcp.json` lists errors and warns about unpinned packages and about a config file that the stdio servers could read (keep it at mode `0600`, owned by root; `serve` and `mcportal doctor` warn about it too). It also reports a docker server without `MCPORTAL_DOCKER_SANDBOX_URL` and a server with `wake` without `MCPORTAL_DOCKER_URL` as errors, because calls to them fail with `config_error`. Its exit code is `0` when every server is usable (warnings are fine), `1` when a server has an error or the file cannot be read, and `2` for a usage error or unusable settings, so it can gate a deployment in a script. All fields (HTTP servers with `url`, `allowTools`/`denyTools`, `unlock`, `rateLimit`, `wake`, `idleMinutes`) are described in [docs/SPEC.md](docs/SPEC.md#3-config).
 
 Settings come from environment variables; every `NAME` also accepts `NAME_FILE` for secrets:
@@ -333,6 +347,7 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 - One Bearer token per bot, stored hashed, rotatable and revocable
 - Per-bot rate and concurrency limits
 - [File links](docs/deployment.md#file-links) (opt-in): files up to 90 MiB go to and from tools with `curl` and one-time tokens, not as base64 through the model
+- [Downloads](docs/deployment.md#downloads-from-allowed-hosts) (opt-in): a built-in server loads files from the hosts you allow into the directories you allow
 - Login throttle per client address, also behind a proxy
 
 </td>

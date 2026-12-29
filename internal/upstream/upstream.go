@@ -1,14 +1,17 @@
 // Package upstream connects to MCP servers: stdio children (own process
-// group, restricted environment, optional separate UID/GID) and Streamable
-// HTTP servers with fixed headers.
+// group, restricted environment, optional separate UID/GID), one of which is
+// MCPortal's own download server, and Streamable HTTP servers with fixed
+// headers.
 package upstream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +26,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/dockerctl"
+	"github.com/WackEarl/mcportal/internal/download"
 	"github.com/WackEarl/mcportal/internal/packages"
 )
 
@@ -193,13 +197,17 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		err       error
 	)
 	switch srv.Kind {
-	case config.KindStdio:
+	case config.KindStdio, config.KindDownload:
 		var proc *process
 		run := srv
-		if srv.Package != nil {
-			if run, err = c.fromPackage(ctx, start, srv); err != nil {
-				return nil, err
-			}
+		switch {
+		case srv.Kind == config.KindDownload:
+			run, err = c.downloadServer(srv)
+		case srv.Package != nil:
+			run, err = c.fromPackage(ctx, start, srv)
+		}
+		if err != nil {
+			return nil, err
 		}
 		proc, transport, err = startProcess(ctx, run, c.opts)
 		if err != nil {
@@ -333,6 +341,30 @@ func (c *Connector) fromPackage(ctx, start context.Context, srv *config.Server) 
 	run := *srv
 	run.Command = entry.Command
 	run.Args = append(slices.Clone(entry.Args), srv.Args...)
+	return &run, nil
+}
+
+// downloadServer returns a copy of srv that runs MCPortal's own program as the
+// download server. It is a child like any other, under the UID of the children:
+// it can write only where they can, and it cannot read MCPortal's data.
+func (c *Connector) downloadServer(srv *config.Server) (*config.Server, error) {
+	if srv.Download == nil {
+		return nil, fmt.Errorf("download server %q has no settings", srv.Name)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("start %s: %w", srv.Name, err)
+	}
+	opts, err := json.Marshal(download.Options{
+		Hosts: srv.Download.Hosts, Directories: srv.Download.Directories,
+		MaxBytes: int64(srv.Download.MaxMB) << 20, Timeout: time.Duration(srv.Download.TimeoutMinutes) * time.Minute,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("start %s: %w", srv.Name, err)
+	}
+	run := *srv
+	run.Command, run.Args = exe, []string{download.Command}
+	run.Env = map[string]string{download.EnvOptions: string(opts)}
 	return &run, nil
 }
 
