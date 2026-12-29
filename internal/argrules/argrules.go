@@ -10,9 +10,10 @@
 //
 // Every doubt locks. A rule exists to lock calls, so whatever cannot be decided
 // counts as "the condition holds": an argument that is missing, has another
-// type than the comparison needs, is too long, a path that cannot be put in a
-// canonical form, or a decision that costs more than the budget. A mistake in
-// this package can therefore only lock too much, never too little.
+// type than the comparison needs, is too long, stands for an uploaded file, a
+// path that cannot be put in a canonical form, or a decision that costs more
+// than the budget. A mistake in this package can therefore only lock too much,
+// never too little.
 package argrules
 
 import (
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WackEarl/mcportal/internal/fileref"
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
 
@@ -712,8 +714,13 @@ func arrayIndex(key string, n int) (int, bool) {
 }
 
 // test compares one argument value. decided is false if the comparison cannot
-// be made (the caller then locks).
+// be made (the caller then locks). That is also so for a reference to an
+// uploaded file, whether file links are on or not: the server gets the content
+// of the file in its place, which no comparison here has seen.
 func (e *evaluator) test(c *Cond, v any) (holds, decided bool) {
+	if s, ok := v.(string); ok && fileref.Is(s) {
+		return false, false
+	}
 	switch c.op {
 	case opIn, opNotIn:
 		in, ok := e.inSet(c, v)
