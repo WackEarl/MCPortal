@@ -168,6 +168,7 @@ func (sv *Supervisor) startInstance(name, key string, cfg *config.Server) *insta
 		cmds:   make(chan any),
 		done:   make(chan struct{}),
 		cancel: cancel,
+		run:    sv.runCtx.Done(),
 		cfg:    cfg,
 		status: StatusSleeping,
 	}

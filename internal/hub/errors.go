@@ -116,6 +116,8 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 			msg = fmt.Sprintf("the request was rejected (code %d: %s)", je.Code, truncate(je.Message, 200))
 		}
 		return errorf(CodeUpstreamError, "server %q: %s", server, msg)
+	case errors.Is(err, supervisor.ErrServerRemoved):
+		return errorf(CodeServerDown, "server %q was stopped by a change of the configuration; call list_servers for the available servers, and try again if it is still there", server)
 	case errors.Is(err, supervisor.ErrStopped):
 		return errorf(CodeServerDown, "MCPortal is shutting down; try again shortly")
 	case errors.Is(err, supervisor.ErrServerDown), errors.Is(err, upstream.ErrTransport):

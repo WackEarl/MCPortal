@@ -180,12 +180,15 @@ const (
 	ClientRevoked
 )
 
-// ErrTokenInUse means the token already belongs to another active bot.
+// ErrTokenInUse means the token already belongs to another bot, active or
+// revoked.
 var ErrTokenInUse = errors.New("the token already belongs to another bot")
 
 // EnsureClient makes sure a bot exists, without ever changing or
 // re-enabling one: only a name that is not in the table gets a record. It
-// is what startup provisioning uses, so it can run at every start.
+// is what startup provisioning uses, so it can run at every start. The token of
+// another bot is refused (ErrTokenInUse), also when that bot is revoked: a
+// revoked token never works again.
 func (s *Store) EnsureClient(ctx context.Context, name, tokenHash, prefix, actor string) (EnsureResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -203,11 +206,13 @@ func (s *Store) EnsureClient(ctx context.Context, name, tokenHash, prefix, actor
 	case !errors.Is(err, ErrNotFound):
 		return 0, err
 	}
-	var other string
-	switch err := tx.QueryRowContext(ctx, `SELECT name FROM clients WHERE token_hash = ? AND disabled = 0`, tokenHash).Scan(&other); {
+	other, err := scanClient(tx.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE token_hash = ?`, tokenHash))
+	switch {
+	case err == nil && other.Disabled:
+		return 0, fmt.Errorf("%w, the revoked bot %q; a revoked token cannot be used again, create a new one", ErrTokenInUse, other.Name)
 	case err == nil:
 		return 0, ErrTokenInUse
-	case !errors.Is(err, sql.ErrNoRows):
+	case !errors.Is(err, ErrNotFound):
 		return 0, fmt.Errorf("ensure client: %w", err)
 	}
 	now := s.clock.Now()
@@ -215,10 +220,20 @@ func (s *Store) EnsureClient(ctx context.Context, name, tokenHash, prefix, actor
 		name, tokenHash, prefix, ms(now)); err != nil {
 		return 0, fmt.Errorf("ensure client: %w", err)
 	}
+	// As in CreateClient: the new bot inherits nothing that is left under its
+	// name.
+	gone, _, err := endBotState(ctx, tx, name, now)
+	if err != nil {
+		return 0, fmt.Errorf("ensure client: end stray state: %w", err)
+	}
 	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_created", Bot: name, Detail: "prefix=" + prefix}); err != nil {
 		return 0, err
 	}
-	return ClientCreated, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("ensure client: %w", err)
+	}
+	s.notify(endedEvents(gone, GrantRevoked, actor)...)
+	return ClientCreated, nil
 }
 
 // RotateClient replaces the token of an active bot; the old token stops

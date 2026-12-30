@@ -498,6 +498,7 @@ func TestMapError(t *testing.T) {
 		{supervisor.ErrWakeTimeout, false, CodeWakeTimeout},
 		{supervisor.ErrServerDown, false, CodeServerDown},
 		{supervisor.ErrStopped, false, CodeServerDown},
+		{supervisor.ErrServerRemoved, false, CodeServerDown},
 		{fmt.Errorf("x: %w", supervisor.ErrCallInterrupted), false, CodeUpstreamError},
 		{upstream.ErrCallTimeout, false, CodeTimeout},
 		{fmt.Errorf("%w: %w", upstream.ErrProtocol, &jsonrpc.Error{Code: -32602, Message: "bad params"}), false, CodeUpstreamError},

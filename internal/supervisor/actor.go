@@ -71,6 +71,7 @@ type actor struct {
 	pinging       bool
 
 	idle, ping, backoff clock.Timer
+	idleSince           time.Time // when the idle timer was last restarted
 	pingFailures        int
 	attempt             int
 	upSince             time.Time
@@ -282,12 +283,28 @@ func (a *actor) resetIdle() {
 	if !a.onDemand() || a.current == nil {
 		return
 	}
+	a.idleSince = a.opts().Clock.Now()
 	if a.idle == nil {
 		a.idle = a.opts().Clock.NewTimer(a.idleDuration())
 		return
 	}
 	a.idle.Stop()
 	a.idle.Reset(a.idleDuration())
+}
+
+// adjustIdle applies a changed idle time to the running idle timer: it counts
+// from the last call, not from the reload.
+func (a *actor) adjustIdle(ctx context.Context) {
+	if a.idle == nil {
+		return
+	}
+	a.idle.Stop()
+	left := a.idleDuration() - a.opts().Clock.Now().Sub(a.idleSince)
+	if left <= 0 {
+		a.idleFired(ctx)
+		return
+	}
+	a.idle.Reset(left)
 }
 
 func (a *actor) idleFired(ctx context.Context) {
@@ -661,6 +678,7 @@ func (a *actor) cancelConnect(waiterErr error) {
 func (a *actor) reload(ctx context.Context, cfg *config.Server, restart bool) {
 	a.cfg = cfg
 	if !restart {
+		a.adjustIdle(ctx)
 		return
 	}
 	waiting := a.waiters
@@ -718,11 +736,12 @@ func (a *actor) pinged(ctx context.Context, r pingResult) {
 	a.ping = a.opts().Clock.NewTimer(a.opts().PingInterval)
 }
 
-// shutdown closes every session within ShutdownTimeout: the process has to
+// shutdown ends the actor, with the supervisor or because the server was
+// removed. It closes every session within ShutdownTimeout: the process has to
 // exit before the container runtime sends SIGKILL.
 func (a *actor) shutdown(ctx context.Context) {
-	a.cancelConnect(ErrStopped)
-	a.failWaiters(ErrStopped)
+	a.cancelConnect(a.s.stopped())
+	a.failWaiters(a.s.stopped())
 	stopTimer(&a.backoff)
 	stopTimer(&a.idle)
 	stopTimer(&a.ping)

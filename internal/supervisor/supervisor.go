@@ -47,6 +47,9 @@ var (
 	ErrConfig        = errors.New("server has a config error")
 	ErrAlwaysRunning = errors.New("server is always running")
 	ErrStopped       = errors.New("supervisor stopped")
+	// ErrServerRemoved: a reload removed the server, or replaced the instance
+	// of the bot, while the caller waited for it. MCPortal itself goes on.
+	ErrServerRemoved = errors.New("server removed by a config change")
 	// ErrNoDocker is returned when a server has "wake" but no Docker socket
 	// proxy is configured (MCPORTAL_DOCKER_URL). It wraps ErrConfig.
 	ErrNoDocker = fmt.Errorf("%w: container wake needs MCPORTAL_DOCKER_URL", ErrConfig)
@@ -425,6 +428,7 @@ func (sv *Supervisor) add(ctx context.Context, wg *sync.WaitGroup, cfg *config.S
 		cmds:   make(chan any),
 		done:   make(chan struct{}),
 		cancel: cancel,
+		run:    ctx.Done(),
 		cfg:    cfg,
 		status: StatusSleeping,
 	}
@@ -723,7 +727,7 @@ func sleepServer(ctx context.Context, s *server) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.done:
-		return ErrStopped
+		return s.stopped()
 	}
 }
 
@@ -758,7 +762,7 @@ func (sv *Supervisor) SleepAfterUnlock(ctx context.Context, name string, ended, 
 // sleepFailure drops the errors that only say that there is nothing left to
 // put to sleep.
 func sleepFailure(err error) error {
-	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, ErrUnknownServer) || errors.Is(err, ErrStopped) || errors.Is(err, ErrServerRemoved) || errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err

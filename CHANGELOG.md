@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A server that refuses a request as too large (HTTP 413) is no longer taken for broken, and the bot is told the reason.
+- The check of the arguments against a tool's input schema compares integers exactly. Two different IDs from 2^53 on are no longer refused as equal (`uniqueItems`), and a value just over a `maximum` is no longer let through. The server always got the exact value.
+- A changed `idleMinutes` applies to a running server at once, counted from its last call, not only after the next call.
+- A call that waits for a server while a reload removes it is told so, not that MCPortal is shutting down.
+- Provisioning from files: the token of a revoked bot under a new name stops the start with a clear message instead of `UNIQUE constraint failed`, and a bot that is created no longer takes over an unlock window or an open request that was left under its name.
 
 ## [1.2.3] - 2026-12-29
 
