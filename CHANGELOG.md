@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
 - An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
 - An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
+- npm of the package install reads only the configuration that the operator sets. `/cache/home/.npmrc` is no longer read when a `package` is installed or looked up. If you keep a private registry there, put the settings into a file that the servers cannot write to and name it in `NPM_CONFIG_USERCONFIG`; `NPM_CONFIG_REGISTRY` works as before (`docs/deployment.md`).
 
 ### Fixed
 

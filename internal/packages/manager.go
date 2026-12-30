@@ -360,7 +360,8 @@ func (m *Manager) readResolved(ref Ref, old bool) (string, error) {
 }
 
 // installerEnv is the environment of npm and uv: what the servers get, plus
-// the proxy and registry settings that downloads need.
+// the proxy and registry settings that downloads need. npm reads only the user
+// configuration that the operator names, never the one in HOME.
 func (m *Manager) installerEnv() []string {
 	names := []string{
 		"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR",
@@ -375,6 +376,16 @@ func (m *Manager) installerEnv() []string {
 		if v, ok := m.lookup(k); ok {
 			env = append(env, k+"="+v)
 		}
+	}
+	userConfig := false
+	for _, k := range []string{"NPM_CONFIG_USERCONFIG", "npm_config_userconfig"} {
+		// npm ignores an empty value and would read the file in HOME.
+		if v, ok := m.lookup(k); ok && v != "" {
+			env, userConfig = append(env, k+"="+v), true
+		}
+	}
+	if !userConfig {
+		env = append(env, "NPM_CONFIG_USERCONFIG="+os.DevNull)
 	}
 	// Fixed: no interpreter downloads (they would end up in a directory that
 	// is not persistent and make a start depend on the network), no prompts
