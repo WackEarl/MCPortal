@@ -99,6 +99,7 @@ func TestMetricsWithToken(t *testing.T) {
 	cfg := `{"mcpServers": {"s1": {"url": "` + up.URL + `"}, "s2": {"url": "` + up.URL + `"}, "s3": {"command": "x"}},
 		"bots": {"test-bot": {"servers": ["s1", "s3"]}}}`
 	_, base, _ := startServe(t, writeConfig(t, cfg), "MCPORTAL_METRICS_TOKEN="+testMetricsToken)
+	waitServersUp(t, base, "s1", "s2") // no call waits for s2: the bot may not use it
 	cs := connectHub(t, base)
 	call := func(server, tool string, args map[string]any) {
 		t.Helper()
