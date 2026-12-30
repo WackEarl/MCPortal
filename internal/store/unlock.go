@@ -347,9 +347,9 @@ func encodeTools(r UnlockRequest) (string, error) {
 }
 
 // supersedes reports whether the new request replaces the open one: a time
-// window (minutes > 0) for the tool (or a list with the tool) of an open single-call request (minutes
-// 0) of the same bot and server. Anything else leaves the open request as it
-// is.
+// window (minutes > 0) for the tool, or a list with the tool, of an open
+// single-call request (minutes 0) of the same bot and server. Anything else
+// leaves the open request as it is.
 func supersedes(open, next UnlockRequest) bool {
 	return open.Minutes == 0 && next.Minutes > 0 && slices.Contains(next.AllTools(), open.Tool) && open.Bot == next.Bot && open.Server == next.Server
 }

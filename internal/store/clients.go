@@ -63,7 +63,7 @@ func (s *Store) CreateClient(ctx context.Context, name, tokenHash, prefix, actor
 	}
 	// Rows that a run wrote under this name while it was not an active bot
 	// (for example during a rename) must not pass to the new bot.
-	gone, _, err := endBotState(ctx, tx, name, actor, now)
+	gone, _, err := endBotState(ctx, tx, name, now)
 	if err != nil {
 		return fmt.Errorf("create client: end stray state: %w", err)
 	}
@@ -79,7 +79,7 @@ func (s *Store) CreateClient(ctx context.Context, name, tokenHash, prefix, actor
 
 // endBotState ends the unlock grants of a bot name and expires its pending
 // unlock requests. It returns the ended grants and the number of requests.
-func endBotState(ctx context.Context, tx *sql.Tx, name, actor string, now time.Time) ([]Grant, int64, error) {
+func endBotState(ctx context.Context, tx *sql.Tx, name string, now time.Time) ([]Grant, int64, error) {
 	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING `+goneCols, []any{name})
 	if err != nil {
 		return nil, 0, fmt.Errorf("end grants: %w", err)
@@ -121,7 +121,7 @@ func (s *Store) RenameClient(ctx context.Context, oldName, newName, actor string
 	}
 	now := s.clock.Now()
 	// What was left under the new name, without a bot, must not be inherited.
-	stray, _, err := endBotState(ctx, tx, newName, actor, now)
+	stray, _, err := endBotState(ctx, tx, newName, now)
 	if err != nil {
 		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
 	}
