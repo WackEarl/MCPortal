@@ -86,7 +86,7 @@ func writeKnownReport() {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", k.ticket, k.what, state)
 	}
-	_ = os.WriteFile(filepath.Join(stack.artifacts, "known-issues.md"), []byte(b.String()), 0o644) //nolint:gosec // a report, not a secret
+	_ = os.WriteFile(filepath.Join(stack.artifacts, "known-issues.md"), []byte(b.String()), 0o644) // a report, not a secret
 }
 
 func oneLine(s string) string {
