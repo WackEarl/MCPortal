@@ -73,14 +73,14 @@ func (s *Store) CreateClient(ctx context.Context, name, tokenHash, prefix, actor
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
-	s.notify(gone...)
+	s.notify(endedEvents(gone, GrantRevoked, actor)...)
 	return nil
 }
 
 // endBotState ends the unlock grants of a bot name and expires its pending
 // unlock requests. It returns the ended grants and the number of requests.
-func endBotState(ctx context.Context, tx *sql.Tx, name, actor string, now time.Time) ([]GrantEvent, int64, error) {
-	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING kind, bot, server, tool, via, request_id`, []any{name}, actor)
+func endBotState(ctx context.Context, tx *sql.Tx, name, actor string, now time.Time) ([]Grant, int64, error) {
+	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING `+goneCols, []any{name})
 	if err != nil {
 		return nil, 0, fmt.Errorf("end grants: %w", err)
 	}
@@ -160,7 +160,7 @@ func (s *Store) RenameClient(ctx context.Context, oldName, newName, actor string
 	if err := tx.Commit(); err != nil {
 		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
 	}
-	s.notify(stray...)
+	s.notify(endedEvents(stray, GrantRevoked, actor)...)
 	return out, nil
 }
 
@@ -246,7 +246,7 @@ func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
 		return ErrNotFound
 	}
 	now := ms(s.clock.Now())
-	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING kind, bot, server, tool, via, request_id`, []any{name}, actor)
+	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING `+goneCols, []any{name})
 	if err != nil {
 		return fmt.Errorf("token_revoked: end grants: %w", err)
 	}
@@ -263,7 +263,7 @@ func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("token_revoked: %w", err)
 	}
-	s.notify(gone...)
+	s.notify(endedEvents(gone, GrantRevoked, actor)...)
 	return nil
 }
 

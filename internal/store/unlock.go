@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -35,11 +37,16 @@ const (
 
 // UnlockRequest is a bot's request to unlock a server.
 type UnlockRequest struct {
-	ID      string
-	Code    string
-	Bot     string
-	Server  string
-	Tool    string
+	ID     string
+	Code   string
+	Bot    string
+	Server string
+	// Tool is the tool of the request; empty if it names several (Tools).
+	// AllTools and ToolNames cover both.
+	Tool string
+	// Tools are the tools of a request for a time window that names more than
+	// one; nil otherwise.
+	Tools   []string
 	ArgHash string // set for single-call requests
 	// Minutes is the requested duration; 0 means only one call.
 	Minutes     int
@@ -86,6 +93,33 @@ func (r UnlockRequest) GrantKind() string {
 		return KindWindow
 	}
 	return KindOnce
+}
+
+// AllTools returns the tools the request is for: one, or those of its list.
+func (r UnlockRequest) AllTools() []string {
+	switch {
+	case len(r.Tools) > 0:
+		return r.Tools
+	case r.Tool != "":
+		return []string{r.Tool}
+	}
+	return nil
+}
+
+// ToolNames returns the names of all tools of the request for one line of
+// text, separated by a comma and a space.
+func (r UnlockRequest) ToolNames() string { return strings.Join(r.AllTools(), ", ") }
+
+// auditDetail adds the tools of a list to the detail of an audit entry, whose
+// tool column is empty then.
+func (r UnlockRequest) auditDetail(detail string) string {
+	if len(r.Tools) == 0 {
+		return detail
+	}
+	if detail != "" {
+		detail += " "
+	}
+	return detail + "tools=" + r.ToolNames()
 }
 
 // AuditEntry is one line of the audit log.
@@ -183,20 +217,26 @@ func (s *Store) AuditPage(ctx context.Context, limit, offset int) ([]AuditEntry,
 }
 
 const requestCols = `id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at,
-	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size, reason`
+	decided_at, decided_via, COALESCE(approk_run_id, ''), approval_url, arguments, args_size, reason, tools`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanRequest(row scanner) (UnlockRequest, error) {
 	var r UnlockRequest
 	var created, expires, decided int64
+	var tools string
 	err := row.Scan(&r.ID, &r.Code, &r.Bot, &r.Server, &r.Tool, &r.ArgHash, &r.Minutes, &r.State,
-		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL, &r.Arguments, &r.ArgsSize, &r.Reason)
+		&created, &expires, &decided, &r.DecidedVia, &r.RunID, &r.ApprovalURL, &r.Arguments, &r.ArgsSize, &r.Reason, &tools)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
 	if err != nil {
 		return r, fmt.Errorf("read unlock request: %w", err)
+	}
+	if tools != "" {
+		if err := json.Unmarshal([]byte(tools), &r.Tools); err != nil {
+			return r, fmt.Errorf("read the tools of an unlock request: %w", err)
+		}
 	}
 	r.CreatedAt, r.ExpiresAt, r.DecidedAt = fromMS(created), fromMS(expires), fromMS(decided)
 	return r, nil
@@ -232,7 +272,7 @@ func (s *Store) expireDue(ctx context.Context, tx *sql.Tx, bot, server string) e
 		if _, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE id = ? AND state = 'pending'`, now, r.ID); err != nil {
 			return fmt.Errorf("expire request: %w", err)
 		}
-		if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "expired", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID}); err != nil {
+		if err := s.audit(ctx, tx, AuditEntry{Actor: "mcportal", Event: "expired", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: r.auditDetail("")}); err != nil {
 			return err
 		}
 	}
@@ -244,8 +284,13 @@ func (s *Store) expireDue(ctx context.Context, tx *sql.Tx, bot, server string) e
 // time window for the tool of an open single-call request: it replaces that
 // request (see supersede), in the same transaction. Due requests are
 // expired first. CreatedAt is the store's current time; r.ExpiresAt must be
-// set by the caller.
+// set by the caller. A request for several tools has them in r.Tools and no
+// r.Tool, and is for a time window.
 func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockRequest, created bool, _ error) {
+	tools, err := encodeTools(r)
+	if err != nil {
+		return r, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return r, false, fmt.Errorf("create request: %w", err)
@@ -270,13 +315,13 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 	if len(r.Arguments) > MaxStoredArguments {
 		r.Arguments = ""
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at, arguments, args_size, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
-		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt), r.Arguments, r.ArgsSize, r.Reason); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO unlock_requests (id, code, bot, server, tool, arg_hash, minutes, state, created_at, expires_at, arguments, args_size, reason, tools)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Code, r.Bot, r.Server, r.Tool, r.ArgHash, r.Minutes, ms(r.CreatedAt), ms(r.ExpiresAt), r.Arguments, r.ArgsSize, r.Reason, tools); err != nil {
 		return r, false, fmt.Errorf("create request: %w", err)
 	}
 	if err := s.audit(ctx, tx, AuditEntry{Actor: r.Bot, Event: "request_created", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID,
-		Detail: fmt.Sprintf("minutes=%d", r.Minutes)}); err != nil {
+		Detail: r.auditDetail(fmt.Sprintf("minutes=%d", r.Minutes))}); err != nil {
 		return r, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -285,12 +330,28 @@ func (s *Store) CreateRequest(ctx context.Context, r UnlockRequest) (_ UnlockReq
 	return r, true, nil
 }
 
+// encodeTools returns the list of r as it is stored: JSON, or empty for a
+// request for one tool.
+func encodeTools(r UnlockRequest) (string, error) {
+	if len(r.Tools) == 0 {
+		return "", nil
+	}
+	if len(r.Tools) == 1 || r.Tool != "" || r.Minutes <= 0 || slices.Contains(r.Tools, "") {
+		return "", errors.New("create request: a list of tools is for a time window of two or more named tools")
+	}
+	data, err := json.Marshal(r.Tools)
+	if err != nil {
+		return "", fmt.Errorf("create request: %w", err)
+	}
+	return string(data), nil
+}
+
 // supersedes reports whether the new request replaces the open one: a time
-// window (minutes > 0) for the tool of an open single-call request (minutes
+// window (minutes > 0) for the tool (or a list with the tool) of an open single-call request (minutes
 // 0) of the same bot and server. Anything else leaves the open request as it
 // is.
 func supersedes(open, next UnlockRequest) bool {
-	return open.Minutes == 0 && next.Minutes > 0 && open.Tool == next.Tool && open.Bot == next.Bot && open.Server == next.Server
+	return open.Minutes == 0 && next.Minutes > 0 && slices.Contains(next.AllTools(), open.Tool) && open.Bot == next.Bot && open.Server == next.Server
 }
 
 // supersede ends the open single-call request that next replaces, in the
@@ -364,11 +425,14 @@ const (
 // GrantEvent describes one change of a grant. It never contains the hash of
 // tool arguments.
 type GrantEvent struct {
-	Change    string // GrantGranted, GrantExpired or GrantRevoked
-	Kind      string // KindWindow or KindOnce
-	Bot       string
-	Server    string
-	Tool      string
+	Change string // GrantGranted, GrantExpired or GrantRevoked
+	Kind   string // KindWindow or KindOnce
+	Bot    string
+	Server string
+	Tool   string
+	// Tools replaces Tool in the one event for the grants of a request that
+	// named several tools: those whose grants changed.
+	Tools     []string
 	Via       string // how it was granted: approk, password, cli
 	Actor     string // who ended it (revoked only)
 	RequestID string
@@ -413,7 +477,8 @@ type Decision struct {
 
 // Decide moves a pending, not yet expired request to granted or denied and
 // creates the grant, atomically: exactly one decision wins, every other
-// gets ErrNotPending.
+// gets ErrNotPending. A request for several tools gets one grant per tool, all
+// or none.
 func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -437,34 +502,58 @@ func (s *Store) Decide(ctx context.Context, d Decision) (UnlockRequest, error) {
 	if err != nil {
 		return r, err
 	}
-	event := "denied"
+	entry := AuditEntry{At: now, Actor: d.Actor, Event: "denied", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: d.Detail}
 	if d.Grant {
-		event = "granted_via_" + d.Via
-		g := Grant{ID: d.RequestID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Via: d.Via}
-		if r.Minutes == 0 && !d.Window {
-			g.Kind, g.ArgHash = KindOnce, r.ArgHash
-		}
-		if g.Kind == KindWindow && g.Tool == "" {
-			return r, ErrToolRequired // rolls back: the request stays pending
-		}
-		if err := s.insertGrant(ctx, tx, g, now, now.Add(d.Duration)); err != nil {
-			return r, err
-		}
+		entry.Event = "granted_via_" + d.Via
+		err = s.grantRequest(ctx, tx, r, d, entry)
+	} else {
+		entry.Detail = r.auditDetail(d.Detail)
+		err = s.audit(ctx, tx, entry)
 	}
-	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: d.Actor, Event: event, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: d.Detail}); err != nil {
-		return r, err
+	if err != nil {
+		return r, err // rolls back: the request stays pending
 	}
 	if err := tx.Commit(); err != nil {
 		return r, fmt.Errorf("decide request: %w", err)
 	}
 	if d.Grant {
-		ev := GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, Via: d.Via, RequestID: r.ID, ExpiresAt: now.Add(d.Duration)}
+		ev := GrantEvent{Change: GrantGranted, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, Tools: r.Tools, Via: d.Via, RequestID: r.ID, ExpiresAt: now.Add(d.Duration)}
 		if r.Minutes == 0 && !d.Window {
 			ev.Kind = KindOnce
 		}
 		s.notify(ev)
 	}
 	return r, nil
+}
+
+// grantRequest creates the grants of a request in the transaction that decides
+// it, with one audit entry each: one grant with the ID of the request, or, for
+// a list of tools, one grant per tool with IDs of their own.
+func (s *Store) grantRequest(ctx context.Context, tx *sql.Tx, r UnlockRequest, d Decision, entry AuditEntry) error {
+	g := Grant{ID: r.ID, Kind: KindWindow, Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Via: d.Via}
+	if r.Minutes == 0 && !d.Window {
+		g.Kind, g.ArgHash = KindOnce, r.ArgHash
+	}
+	tools := []string{r.Tool}
+	if len(r.Tools) > 0 {
+		tools = r.Tools
+	}
+	for i, tool := range tools {
+		if g.Kind == KindWindow && tool == "" {
+			return ErrToolRequired
+		}
+		g.Tool, entry.Tool = tool, tool
+		if len(r.Tools) > 0 {
+			g.ID = fmt.Sprintf("%s-%d", r.ID, i+1)
+		}
+		if err := s.insertGrant(ctx, tx, g, entry.At, entry.At.Add(d.Duration)); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, tx, entry); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ListCancelable returns up to limit requests that MCPortal ended itself
@@ -518,7 +607,7 @@ func (s *Store) EndRequest(ctx context.Context, requestID, actor, detail string)
 	if err != nil {
 		return err
 	}
-	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "expired", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: detail}); err != nil {
+	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "expired", Bot: r.Bot, Server: r.Server, Tool: r.Tool, RequestID: r.ID, Detail: r.auditDetail(detail)}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -652,7 +741,7 @@ func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Dura
 	if maxMS > 0 {
 		q, args = q+` AND created_at + ? <= ?`, append(args, maxMS, now)
 	}
-	gone, err := deleteReturning(ctx, tx, q+` RETURNING kind, bot, server, tool, via, request_id`, args, "mcportal")
+	gone, err := deleteReturning(ctx, tx, q+` RETURNING `+goneCols, args)
 	if err != nil {
 		return nil, 0, fmt.Errorf("clamp grants: %w", err)
 	}
@@ -679,9 +768,9 @@ func (s *Store) ClampWindows(ctx context.Context, server string, limit time.Dura
 	if err := tx.Commit(); err != nil {
 		return nil, 0, fmt.Errorf("clamp grants: %w", err)
 	}
-	s.notify(gone...)
-	for _, e := range gone {
-		if p := (BotServer{Bot: e.Bot, Server: e.Server}); !slices.Contains(ended, p) {
+	s.notify(endedEvents(gone, GrantRevoked, "mcportal")...)
+	for _, g := range gone {
+		if p := (BotServer{Bot: g.Bot, Server: g.Server}); !slices.Contains(ended, p) {
 			ended = append(ended, p)
 		}
 	}
@@ -748,11 +837,12 @@ func (s *Store) LastDenial(ctx context.Context, bot, server string) (time.Time, 
 }
 
 // LastDeniedCall returns when the latest denial of a request of bot for
-// tool on server was decided.
+// tool on server was decided, also of a request that named the tool in a list.
 func (s *Store) LastDeniedCall(ctx context.Context, bot, server, tool string) (time.Time, bool, error) {
 	var at sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MAX(decided_at) FROM unlock_requests WHERE bot = ? AND server = ? AND tool = ? AND state = 'denied'`,
-		bot, server, tool).Scan(&at)
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(decided_at) FROM unlock_requests WHERE bot = ? AND server = ? AND state = 'denied'
+		AND (tool = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN tools = '' THEN '[]' ELSE tools END) WHERE value = ?))`,
+		bot, server, tool, tool).Scan(&at)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read denials: %w", err)
 	}
@@ -774,7 +864,7 @@ func (s *Store) RevokeGrants(ctx context.Context, bot, server, actor string) (in
 	if bot != "" {
 		q, args = q+` AND bot = ?`, append(args, bot)
 	}
-	gone, err := deleteReturning(ctx, tx, q+` RETURNING kind, bot, server, tool, via, request_id`, args, actor)
+	gone, err := deleteReturning(ctx, tx, q+` RETURNING `+goneCols, args)
 	if err != nil {
 		return 0, fmt.Errorf("revoke grants: %w", err)
 	}
@@ -786,27 +876,63 @@ func (s *Store) RevokeGrants(ctx context.Context, bot, server, actor string) (in
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("revoke grants: %w", err)
 	}
-	s.notify(gone...)
+	s.notify(endedEvents(gone, GrantRevoked, actor)...)
 	return len(gone), nil
 }
 
-// deleteReturning runs a DELETE of grants with a RETURNING clause (kind,
-// bot, server, tool, via, request_id) and describes the rows as revoked.
-func deleteReturning(ctx context.Context, tx *sql.Tx, q string, args []any, actor string) ([]GrantEvent, error) {
+// goneCols are the columns that deleteReturning reads.
+const goneCols = `id, kind, bot, server, tool, via, request_id`
+
+// deleteReturning runs a DELETE of grants that returns goneCols and returns the
+// deleted rows.
+func deleteReturning(ctx context.Context, tx *sql.Tx, q string, args []any) ([]Grant, error) {
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []GrantEvent
+	var out []Grant
 	for rows.Next() {
-		e := GrantEvent{Change: GrantRevoked, Actor: actor}
-		if err := rows.Scan(&e.Kind, &e.Bot, &e.Server, &e.Tool, &e.Via, &e.RequestID); err != nil {
+		var g Grant
+		if err := rows.Scan(&g.ID, &g.Kind, &g.Bot, &g.Server, &g.Tool, &g.Via, &g.RequestID); err != nil {
 			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// endedEvents describes grants that ended together: one event per grant, but
+// only one for the grants of a request that named several tools, with exactly
+// the tools that ended. Such grants have IDs of their own (see grantRequest); a
+// grant given in advance has no request and stays on its own.
+func endedEvents(gone []Grant, change, actor string) []GrantEvent {
+	lists := map[string][]Grant{}
+	fromList := func(g Grant) bool { return g.RequestID != "" && strings.HasPrefix(g.ID, g.RequestID+"-") }
+	for _, g := range gone {
+		if fromList(g) {
+			lists[g.RequestID] = append(lists[g.RequestID], g)
+		}
+	}
+	var out []GrantEvent
+	for _, g := range gone {
+		e := GrantEvent{Change: change, Kind: g.Kind, Bot: g.Bot, Server: g.Server, Tool: g.Tool, Via: g.Via, Actor: actor, RequestID: g.RequestID}
+		if fromList(g) {
+			list, ok := lists[g.RequestID]
+			if !ok {
+				continue // told with the first one
+			}
+			delete(lists, g.RequestID)
+			// The IDs count up in the order of the request.
+			slices.SortFunc(list, func(a, b Grant) int { return strings.Compare(a.ID, b.ID) })
+			e.Tool = ""
+			for _, l := range list {
+				e.Tools = append(e.Tools, l.Tool)
+			}
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out
 }
 
 // ListGrants returns the active grants.
@@ -866,30 +992,17 @@ func (s *Store) Sweep(ctx context.Context) ([]BotServer, error) {
 		return nil, err
 	}
 	now := s.clock.Now()
-	rows, err := tx.QueryContext(ctx, `DELETE FROM grants WHERE expires_at <= ? RETURNING kind, bot, server, tool, via, request_id`, ms(now))
+	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE expires_at <= ? RETURNING `+goneCols, []any{ms(now)})
 	if err != nil {
 		return nil, fmt.Errorf("sweep grants: %w", err)
 	}
-	type ended struct{ kind, bot, server, tool, via, requestID string }
-	var gone []ended
-	for rows.Next() {
-		var e ended
-		if err := rows.Scan(&e.kind, &e.bot, &e.server, &e.tool, &e.via, &e.requestID); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("sweep grants: %w", err)
-		}
-		gone = append(gone, e)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("sweep grants: %w", err)
-	}
 	var pairs []BotServer
-	for _, e := range gone {
-		if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: "mcportal", Event: "grant_expired", Bot: e.bot, Server: e.server, Tool: e.tool, RequestID: e.requestID,
-			Detail: "kind=" + e.kind}); err != nil {
+	for _, g := range gone {
+		if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: "mcportal", Event: "grant_expired", Bot: g.Bot, Server: g.Server, Tool: g.Tool, RequestID: g.RequestID,
+			Detail: "kind=" + g.Kind}); err != nil {
 			return nil, err
 		}
-		if p := (BotServer{Bot: e.bot, Server: e.server}); !slices.Contains(pairs, p) {
+		if p := (BotServer{Bot: g.Bot, Server: g.Server}); !slices.Contains(pairs, p) {
 			pairs = append(pairs, p)
 		}
 	}
@@ -899,9 +1012,7 @@ func (s *Store) Sweep(ctx context.Context) ([]BotServer, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("sweep: %w", err)
 	}
-	for _, e := range gone {
-		s.notify(GrantEvent{Change: GrantExpired, Kind: e.kind, Bot: e.bot, Server: e.server, Tool: e.tool, Via: e.via, RequestID: e.requestID})
-	}
+	s.notify(endedEvents(gone, GrantExpired, "")...)
 	return pairs, nil
 }
 
