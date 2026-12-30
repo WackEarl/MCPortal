@@ -86,7 +86,8 @@ func printAccess(w io.Writer, cfg *config.Config, bot string) int {
 	}
 	code := 0
 	for _, name := range allowed {
-		if cfg.Servers[name].PerBot && !printInstance(w, width, cfg, name, bot) {
+		s := cfg.Servers[name]
+		if (s.PerBot || s.BrokenTemplate) && !printInstance(w, width, cfg, name, bot) {
 			code = 1
 		}
 	}

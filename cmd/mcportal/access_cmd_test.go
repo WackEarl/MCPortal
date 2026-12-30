@@ -286,3 +286,43 @@ func TestAccessCmdInstanceOutOfService(t *testing.T) {
 		}
 	}
 }
+
+// A template whose own check fails, or is not reached, is out of service too. A
+// server without bot variables gets no line, also with an error.
+func TestAccessCmdInstanceBrokenTemplate(t *testing.T) {
+	const header = `"headers": {"Authorization": "Bearer ${file:DIR/svc-gary.token}"}`
+	tests := map[string]struct {
+		server string
+		want   string // part of the error, "" for no line
+	}{
+		"variable not set":        {`"url": "http://UPSTREAM/${MCPORTAL_TEST_UNSET}?n=${bot.name}", ` + header, "MCPORTAL_TEST_UNSET"},
+		"unknown reference":       {`"url": "http://UPSTREAM/mcp?n=${bot.foo}", ` + header, "url"},
+		"reference in the host":   {`"url": "http://${bot.name}.UPSTREAM/mcp", ` + header, "after the host"},
+		"wake":                    {`"url": "http://UPSTREAM/mcp?n=${bot.name}", "wake": {"container": "x"}, ` + header, "wake"},
+		"idleMinutes":             {`"url": "http://UPSTREAM/mcp?n=${bot.name}", "idleMinutes": "x", ` + header, "idleMinutes"},
+		"reference in a header":   {`"url": "http://UPSTREAM/mcp", "idleMinutes": "x", "headers": {"X-Bot": "${bot.name}"}`, "idleMinutes"},
+		"error without variables": {`"url": "http://UPSTREAM/mcp", "idleMinutes": "x", ` + header, ""},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := accessVars(t, `{"mcpServers": {"v": {`+tc.server+`}}}`, "gary", map[string]string{"svc-gary.token": "TOKENVALUE"})
+			head := "bot gary role - (no entry: all servers allowed)\nallow  v\n"
+			line, ok := strings.CutPrefix(out, head)
+			switch {
+			case !ok:
+				t.Errorf("output = %q, want it to start with %q", out, head)
+			case tc.want == "":
+				if code != 0 || line != "" {
+					t.Errorf("access = %d, %q; want 0 and no instance line", code, line)
+				}
+			case code != 1 || !strings.HasPrefix(line, "instance v  error ") || !strings.Contains(line, tc.want):
+				t.Errorf("access = %d, %q; want 1 and an error with %q", code, line, tc.want)
+			}
+			for _, secret := range []string{"TOKENVALUE", "UPSTREAM"} {
+				if strings.Contains(out+errOut, secret) {
+					t.Errorf("the output has %q:\n%s%s", secret, out, errOut)
+				}
+			}
+		})
+	}
+}

@@ -40,11 +40,11 @@ exit codes:
 	"access": `usage: mcportal access --bot NAME [--config FILE]
 
 Dry run of the access rules: show which servers the bot may use, from the
-config file alone (no token, no database, no connection). It prints a header and one line for
-each server of the config, sorted: "allow", or "deny" with the reason (the
-pattern and the role or bot entry it comes from, or "not in allow"). Below
-those, "tools" lines show the tool filters (allow or deny patterns, each with
-where it comes from) of the servers the bot may use.
+config file alone (no token, no database, no connection). It prints a header
+and one line for each server of the config, sorted: "allow", or "deny" with the
+reason (the pattern and the role or bot entry it comes from, or "not in
+allow"). Below those, "tools" lines show the tool filters (allow or deny
+patterns, each with where it comes from) of the servers the bot may use.
 
 For each server with bot variables (${bot....}) that the bot may use, an
 "instance" line shows whether it can be resolved for the bot: "ok", with
