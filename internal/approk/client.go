@@ -74,6 +74,12 @@ func ValidServerName(name string) bool { return namePattern.MatchString(name) }
 // unlock.MaxShownArguments (see docs/approk.md).
 const argumentsParam = "arguments"
 
+// requestParam is the optional parameter of the unlock action that carries the
+// first characters of MCPortal's request ID, for display only. An action that
+// has it shows server, tool and duration by itself, so the reason of the run
+// is then only what the bot wrote.
+const requestParam = "request"
+
 // toolsParam is the optional parameter of the unlock action that carries the
 // names of all tools of a request for more than one.
 const toolsParam = "tools"
@@ -106,8 +112,12 @@ type Client struct {
 	// noArguments is set when approk answered that the unlock action has no
 	// "arguments" parameter: the arguments of a single call then go into the
 	// reason, which every action has.
-	noArguments atomic.Bool
-	warnOnce    sync.Once
+	noArguments   atomic.Bool
+	warnArguments sync.Once
+	// noRequest is set when approk answered that the action has no "request"
+	// parameter: the reason then names the request itself.
+	noRequest   atomic.Bool
+	warnRequest sync.Once
 	// warnTools limits the warning about an action without "tools" to one.
 	warnTools sync.Once
 }
@@ -176,7 +186,9 @@ type runResponse struct {
 // code and bot. For a single call the approver also sees what will run: the
 // canonical arguments in the parameter "arguments", or, when they are too
 // large, the statement that they are too large to show. The arguments are
-// display only; the grant stays bound to their hash in MCPortal.
+// display only; the grant stays bound to their hash in MCPortal. So is the
+// parameter "request", the first characters of the request ID; with it the
+// reason of the run is only the quoted reason of the bot.
 //
 // A request for several tools has their names in the parameter "tools" and an
 // empty "tool". An action without that parameter cannot show the list, so there
@@ -200,22 +212,16 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 		// Never ask an approver to decide on a call that they cannot read.
 		return unlock.RunRef{}, unlock.ErrArgumentsNotShown
 	}
-	short := r.RequestID
-	if len(short) > 8 {
-		short = short[:8]
-	}
 	var out runResponse
-	err := c.create(ctx, r, short, !c.noArguments.Load(), &out)
-	if err != nil && !c.noArguments.Load() && rejectsParam(err, argumentsParam) {
-		// An action defined before this parameter existed: ask again with
-		// the arguments in the reason.
-		c.noArguments.Store(true)
-		c.warnOnce.Do(func() {
-			c.log.Warn("the approk unlock action has no \"arguments\" parameter; the arguments of a single call are shown in the reason instead. Add the parameter to the action (docs/approk.md)", "action", c.action)
-		})
-		err = c.create(ctx, r, short, false, &out)
+	sent := optionalParams{request: !c.noRequest.Load(), arguments: !c.noArguments.Load()}
+	err := c.create(ctx, r, sent, &out)
+	if known := c.knownParams(sent, err); known != sent && !rejectsParam(err, toolsParam) {
+		// An action defined before these parameters existed: ask again with
+		// their content in the reason. approk names all unknown parameters in
+		// one answer, so once is enough.
+		err = c.create(ctx, r, known, &out)
 	}
-	if err != nil && len(r.Tools) > 0 && rejectsParam(err, toolsParam) {
+	if len(r.Tools) > 0 && rejectsParam(err, toolsParam) {
 		c.warnTools.Do(func() {
 			c.log.Warn("the approk unlock action has no \"tools\" parameter, so requests for several tools are not sent to approk. Add the parameter to the action (docs/approk.md)", "action", c.action)
 		})
@@ -237,28 +243,63 @@ func validToolList(r unlock.ApprovalRequest) bool {
 		!slices.ContainsFunc(r.Tools, func(tool string) bool { return !listedToolPattern.MatchString(tool) })
 }
 
-// create posts one run request. withParam sends the arguments of a single
-// call as the parameter "arguments"; otherwise they are part of the reason.
-func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short string, withParam bool, out *runResponse) error {
+// optionalParams are the parameters that an unlock action may lack without
+// harm, because the reason can take their content.
+type optionalParams struct{ request, arguments bool }
+
+// knownParams returns the parameters of sent that the action has, going by
+// approk's answer err. A missing one is remembered and logged once.
+func (c *Client) knownParams(sent optionalParams, err error) optionalParams {
+	known := sent
+	if sent.request && rejectsParam(err, requestParam) {
+		known.request = false
+		c.noRequest.Store(true)
+		c.warnRequest.Do(func() {
+			c.log.Warn("the approk unlock action has no \"request\" parameter; the request is named in the reason instead. Add the parameter to the action (docs/approk.md) and restart MCPortal", "action", c.action)
+		})
+	}
+	if sent.arguments && rejectsParam(err, argumentsParam) {
+		known.arguments = false
+		c.noArguments.Store(true)
+		c.warnArguments.Do(func() {
+			c.log.Warn("the approk unlock action has no \"arguments\" parameter; the arguments of a single call are shown in the reason instead. Add the parameter to the action (docs/approk.md) and restart MCPortal", "action", c.action)
+		})
+	}
+	return known
+}
+
+// create posts one run request. What with leaves out goes into the reason.
+func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, with optionalParams, out *runResponse) error {
 	params := map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot}
 	if len(r.Tools) > 0 {
 		params[toolsParam] = strings.Join(r.Tools, unlock.ToolSeparator)
 	}
-	text, _, single := shownArguments(r)
-	reason := "MCPortal unlock request " + short
-	if r.Minutes == 0 {
-		reason += ": one call of " + r.Tool + " on " + r.Server
+	short := r.RequestID[:min(len(r.RequestID), 8)]
+	var reason []string // joined by "; "
+	if with.request {
+		params[requestParam] = short
+	} else {
+		intro := "MCPortal unlock request " + short
+		if r.Minutes == 0 {
+			intro += ": one call of " + r.Tool + " on " + r.Server
+		}
+		reason = append(reason, intro)
 	}
 	if r.Reason != "" {
-		reason += `; reason, written by the bot: "` + unlock.QuoteForDisplay(r.Reason) + `"`
+		quoted := `"` + unlock.QuoteForDisplay(r.Reason) + `"`
+		if !with.request {
+			quoted = "reason, written by the bot: " + quoted
+		}
+		reason = append(reason, quoted)
 	}
-	switch {
-	case single && withParam:
-		params[argumentsParam] = text
-	case single:
-		reason += "; arguments: " + text
+	if text, _, single := shownArguments(r); single {
+		if with.arguments {
+			params[argumentsParam] = text
+		} else {
+			reason = append(reason, "arguments: "+text)
+		}
 	}
-	body, err := json.Marshal(runRequest{Params: params, Reason: reason, ApprovalTTL: approvalTTL(r.TTL)})
+	body, err := json.Marshal(runRequest{Params: params, Reason: strings.Join(reason, "; "), ApprovalTTL: approvalTTL(r.TTL)})
 	if err != nil {
 		return err
 	}

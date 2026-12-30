@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 >
 > With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours). For requests with several tools, add the parameter `tools` to the unlock action in approk (`docs/approk.md`) **before** you update MCPortal. Without it such requests are not sent to approk; everything else works as before.
 >
+> The unlock action in `docs/approk.md` also has a new parameter `request` and a block `display`, both optional. `request` works with every approk; `display` needs approk 1.3.0, and an older approk refuses a file that has it. So update approk first, then change the action while no unlock request is open, then update MCPortal. If you change the action after the update, restart MCPortal: it remembers until then that `request` is missing.
+>
 > The database is migrated at the start (migration 0010, one new column, additive), and an older version cannot open it afterwards: back up `/data` first; the way back is the backup. An older version also refuses a server whose `unlock` has `maxTools`.
 
 ### Added
@@ -30,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The approval in approk is tidier. If the unlock action has the new parameter `request`, the reason of a run is only what the bot wrote, in quotes, and the start of the request ID is in that parameter; server, tool and duration are parameters already. The example action also shows them at the top with the block `display` of approk 1.3.0, with the title "Unlock SERVER" and the bot that asks. With an unchanged action the text stays as it was. SPEC 7.1, 8.2.
 - Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
 - An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
 - An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.

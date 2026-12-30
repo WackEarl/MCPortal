@@ -53,8 +53,8 @@ func TestS01UnlockSingleCall(t *testing.T) {
 	if info.State != "pending" || info.Params["bot"] != b.name || info.Params["code"] != u.Code || info.Params["tool"] != "echo" || info.Params["minutes"] != "0" {
 		t.Fatalf("the approval in approk does not show the request: %+v", info)
 	}
-	if !strings.Contains(info.Reason, "one call of echo on dummy") {
-		t.Errorf("the reason does not name the call: %q", info.Reason)
+	if info.Reason != "" || u.RequestID == "" || info.Params["request"] != u.RequestID[:8] {
+		t.Errorf("reason %q, request %v; want no reason, because the bot gave none, and the start of %q", info.Reason, info.Params["request"], u.RequestID)
 	}
 	if args, _ := info.Params["arguments"].(string); args != `{"text":"s01 hello"}` {
 		t.Errorf("the approver does not see the arguments: %q", args)
@@ -91,8 +91,8 @@ func TestS01UnlockWindow(t *testing.T) {
 	if info.Params["minutes"] != "5" || info.Params["tool"] != "echo" {
 		t.Fatalf("the approval does not show the window: %+v", info.Params)
 	}
-	if !strings.Contains(info.Reason, `reason, written by the bot: "s01 window"`) {
-		t.Errorf("the reason of the bot is not marked as the bot's: %q", info.Reason)
+	if info.Reason != `"s01 window"` {
+		t.Errorf("reason = %q, want only the quoted reason of the bot", info.Reason)
 	}
 	ap.mustApprove(u.ApprovalURL)
 
