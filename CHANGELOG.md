@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commands refuse arguments and options that they do not take, with exit code 2 and a message. Before, `mcportal validate new.json` checked the default config and reported success, and `mcportal unlock revoke --server S --tool T` ended the grants of every tool of the server. A script that passes such an extra argument now fails; use `--config FILE` for another config.
 - `mcportal audit --limit 0` says what is wrong, and the flag help of `pin approve --hash` asks for the whole hash.
 - `mcportal parity` follows no redirect to another origin, so its tokens stay with the two hubs you name. This now includes `http` to `https` on the same host: give the `https` address.
+- The pull of a sandbox image is no longer cut off after 16 MiB of progress messages, which stopped the download of large images. Only a single message has a limit (1 MiB); the time limit of 30 minutes stays.
 
 ## [1.2.3] - 2026-12-29
 

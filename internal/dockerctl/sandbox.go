@@ -188,11 +188,14 @@ func (c *Client) Remove(ctx context.Context, name string) error {
 	}
 }
 
-// pullLimit bounds the progress stream that is read while pulling.
-const pullLimit = 16 << 20
+// pullLineLimit bounds one line of the progress stream of a pull. The stream
+// itself has no limit: a large image has a lot of progress, and Docker aborts
+// a pull whose answer is no longer read.
+const pullLineLimit = 1 << 20
 
 // PullImage pulls image (repository@sha256:...) and waits until Docker is
-// done. The proxy must allow it (IMAGES and POST for tecnativa's proxy).
+// done; only ctx limits how long. The proxy must allow it (IMAGES and POST for
+// tecnativa's proxy).
 func (c *Client) PullImage(ctx context.Context, image string) error {
 	repo, digest, ok := strings.Cut(image, "@")
 	if !ok {
@@ -214,21 +217,27 @@ func (c *Client) PullImage(ctx context.Context, image string) error {
 	}
 	// The answer is a stream of JSON progress lines; an error comes as a
 	// line {"error": "..."} and the status is still 200.
-	dec := json.NewDecoder(io.LimitReader(resp.Body, pullLimit))
-	for {
+	lines := bufio.NewScanner(resp.Body)
+	lines.Buffer(nil, pullLineLimit)
+	for lines.Scan() {
+		if len(bytes.TrimSpace(lines.Bytes())) == 0 {
+			continue
+		}
 		var line struct {
 			Error string `json:"error"`
 		}
-		if err := dec.Decode(&line); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return fmt.Errorf("docker pull %q: %w", image, err)
+		if err := json.Unmarshal(lines.Bytes(), &line); err != nil {
+			// A line that was cut off by a broken connection: say that.
+			return fmt.Errorf("docker pull %q: %w", image, cmp.Or(lines.Err(), err))
 		}
 		if line.Error != "" {
 			return fmt.Errorf("docker pull %q: %s", image, line.Error)
 		}
 	}
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("docker pull %q: %w", image, err)
+	}
+	return nil
 }
 
 // Stream is the attached standard streams of a container: Read returns its
