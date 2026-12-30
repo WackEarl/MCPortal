@@ -45,9 +45,11 @@ func (p *PinState) Pending() int {
 // pinView applies tool pinning to the tools of a server with "pinTools": it
 // returns what is served and what is held back. The approvals are read on
 // every call (no cache), so that an approval of the operator, made in another
-// process, takes effect at once. Fails closed: if they cannot be read, or the
+// process, takes effect at once. The hashes of tools are remembered in hashes,
+// which is &sv.pinHashes for a list that is kept and nil for one that was made
+// for this request (its tools would only fill the cache). Fails closed: if they cannot be read, or the
 // supervisor has no store for them, nothing is approved and no tool is served.
-func (sv *Supervisor) pinView(cfg *config.Server, tools []*mcp.Tool) ([]*mcp.Tool, *PinState) {
+func (sv *Supervisor) pinView(cfg *config.Server, tools []*mcp.Tool, hashes *toolpin.Hashes) ([]*mcp.Tool, *PinState) {
 	sv.mu.RLock()
 	read := sv.readPins
 	sv.mu.RUnlock()
@@ -60,7 +62,7 @@ func (sv *Supervisor) pinView(cfg *config.Server, tools []*mcp.Tool) ([]*mcp.Too
 		sv.opts.Logger.Error("cannot read the approved tools; serving none", "server", cfg.Name, "error", err.Error())
 		return nil, &PinState{Unreadable: true}
 	}
-	v := toolpin.Apply(tools, pins, cfg.Filter().Allowed)
+	v := hashes.Apply(tools, pins, cfg.Filter().Allowed)
 	return v.Tools, &PinState{New: v.New, Changed: v.Changed}
 }
 
@@ -86,6 +88,17 @@ func (sv *Supervisor) pinReader(ctx context.Context) func(server string) (map[st
 // exist anywhere: not in a list or a count, not for the schema check, the
 // filter, the unlock gate or the call.
 func (sv *Supervisor) withPins(info Info) Info {
+	return sv.withPinsHashed(info, &sv.pinHashes)
+}
+
+// withSnapshotPins is withPins for an info whose tools may come from
+// [Supervisor.snapshotTools]: that list is decoded anew for every request, so
+// its hashes are not remembered.
+func (sv *Supervisor) withSnapshotPins(info Info) Info {
+	return sv.withPinsHashed(info, nil)
+}
+
+func (sv *Supervisor) withPinsHashed(info Info, hashes *toolpin.Hashes) Info {
 	if info.Config == nil || !info.Config.PinTools || info.Config.Error != "" {
 		return info
 	}
@@ -93,7 +106,7 @@ func (sv *Supervisor) withPins(info Info) Info {
 		info.Pins = &PinState{}
 		return info
 	}
-	info.Tools, info.Pins = sv.pinView(info.Config, info.Tools)
+	info.Tools, info.Pins = sv.pinView(info.Config, info.Tools, hashes)
 	return info
 }
 
@@ -114,7 +127,7 @@ func WithServedTool(ctx context.Context, t *mcp.Tool) context.Context {
 // can bring a new list. A change that matters, such as a lost readOnlyHint, is
 // then not decided on by the gate that has already run.
 func (sv *Supervisor) checkServed(ctx context.Context, cfg *config.Server, tools []*mcp.Tool, tool string) error {
-	served, state := sv.pinView(cfg, tools)
+	served, state := sv.pinView(cfg, tools, &sv.pinHashes)
 	if state.Unreadable {
 		return ErrPinsUnreadable
 	}
@@ -132,8 +145,9 @@ func (sv *Supervisor) checkServed(ctx context.Context, cfg *config.Server, tools
 	if want == nil {
 		return nil
 	}
-	_, a, errA := toolpin.Of(want)
-	_, b, errB := toolpin.Of(now)
+	// Both can be copies made for one check (a changed tool): do not add them.
+	a, errA := sv.pinHashes.Hash(want)
+	b, errB := sv.pinHashes.Hash(now)
 	if errA != nil || errB != nil || a != b {
 		return ErrToolsChanged
 	}
