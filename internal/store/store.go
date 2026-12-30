@@ -174,10 +174,3 @@ func (s *Store) apply(ctx context.Context, m migration) error {
 	}
 	return tx.Commit()
 }
-
-// SchemaVersion returns the highest applied migration.
-func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
-	var v sql.NullInt64
-	err := s.db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&v)
-	return int(v.Int64), err
-}

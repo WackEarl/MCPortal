@@ -158,9 +158,9 @@ func TestDecideWindowForSingleCallRequest(t *testing.T) {
 	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "password", Actor: "operator", Window: true}); err != nil {
 		t.Fatal(err)
 	}
-	until, ok, err := s.WindowUntil(ctx, "alpha", "mail", "send")
+	until, ok, err := windowUntil(ctx, s, "alpha", "mail", "send")
 	if err != nil || !ok || !until.Equal(clk.Now().Add(30*time.Minute)) {
-		t.Errorf("WindowUntil() = %v, %v, %v; want a 30 min window", until, ok, err)
+		t.Errorf("windowUntil() = %v, %v, %v; want a 30 min window", until, ok, err)
 	}
 }
 

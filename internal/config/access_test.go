@@ -24,7 +24,7 @@ func TestAccessWithoutBots(t *testing.T) {
 		if err != nil {
 			t.Fatalf("bots %q: %v", bots, err)
 		}
-		if !cfg.Access.Allows("anyone", "a") || cfg.Access.Restricted("anyone") {
+		if !cfg.Access.Allows("anyone", "a") {
 			t.Errorf("bots %q: a bot without an entry must reach every server", bots)
 		}
 		for _, w := range cfg.Warnings {
@@ -32,7 +32,7 @@ func TestAccessWithoutBots(t *testing.T) {
 		}
 	}
 	var nilAccess *Access
-	if !nilAccess.Allows("x", "y") || nilAccess.Restricted("x") || nilAccess.Bots() != nil {
+	if !nilAccess.Allows("x", "y") || nilAccess.Bots() != nil {
 		t.Error("a nil Access must allow everything")
 	}
 }

@@ -152,8 +152,8 @@ func TestTemplateUnlockThroughHub(t *testing.T) {
 	}
 	// Longer than the sweep interval: one more tick has passed.
 	time.Sleep(6 * time.Second)
-	if _, ok, err := db.WindowUntil(t.Context(), "test-bot", "tpl", "echo"); err != nil || !ok {
-		t.Errorf("WindowUntil after a sweep = %v, %v, want the window", ok, err)
+	if _, ok, err := windowUntil(t.Context(), db, "test-bot", "tpl", "echo"); err != nil || !ok {
+		t.Errorf("windowUntil after a sweep = %v, %v, want the window", ok, err)
 	}
 	if ok, out := tool("call_tool", echo); !ok {
 		t.Errorf("call_tool after a sweep: %s", out)

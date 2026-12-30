@@ -71,7 +71,7 @@ func TestStrictConfigBots(t *testing.T) {
 		}
 	}
 	for _, bots := range []string{``, `{}`} {
-		if cfg, err := parseBots(t, bots); err != nil || cfg.Access.Restricted("anyone") {
+		if cfg, err := parseBots(t, bots); err != nil || !cfg.Access.Allows("anyone", "a") {
 			t.Errorf("bots %q: error %v, want none and no restriction", bots, err)
 		}
 	}

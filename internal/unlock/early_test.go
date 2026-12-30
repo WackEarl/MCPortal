@@ -53,7 +53,7 @@ func TestCallbackBeforeTheRunIsRecordedIsApplied(t *testing.T) {
 			if _, granted, _ := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); granted != tc.wantGrant {
 				t.Errorf("granted = %v, want %v", granted, tc.wantGrant)
 			}
-			if n := e.svc.early.len(); n != 0 {
+			if n := earlyCount(&e.svc.early); n != 0 {
 				t.Errorf("%d early runs left", n)
 			}
 		})
@@ -126,7 +126,7 @@ func TestEarlyRunsStayBounded(t *testing.T) {
 	for i := range 3 * maxEarlyRun {
 		e.add(fmt.Sprintf("run-%d", i), now.Add(time.Duration(i)*time.Millisecond))
 	}
-	if n := e.len(); n != maxEarlyRun {
+	if n := earlyCount(&e); n != maxEarlyRun {
 		t.Fatalf("len = %d, want %d", n, maxEarlyRun)
 	}
 	last := now.Add(time.Duration(3*maxEarlyRun) * time.Millisecond)
@@ -198,4 +198,10 @@ func TestEarlyCallbackRacingWithTheRecordedRun(t *testing.T) {
 			t.Fatalf("iteration %d: state = %q, want granted", i, got.State)
 		}
 	}
+}
+
+func earlyCount(e *earlyRuns) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.seen)
 }

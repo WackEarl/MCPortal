@@ -76,7 +76,7 @@ func TestFetchedFileIsReported(t *testing.T) {
 			cancel()
 			arguments, _ := json.Marshal(callArgs(c.server, c.tool, map[string]any{
 				"url": "https://downloads.example.com/private/a?p=" + query, "dest_path": "/downloads/a"}))
-			res, err := h.hub.forwardCall(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool, Arguments: arguments}})
+			res, err := h.hub.callTool(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool, Arguments: arguments}})
 			if err != nil {
 				t.Fatal(err)
 			}

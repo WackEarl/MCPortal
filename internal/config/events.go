@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WackEarl/mcportal/internal/argrules"
 	"github.com/WackEarl/mcportal/internal/events"
 )
 
@@ -214,37 +215,14 @@ func parseEventHeaders(raw json.RawMessage, rs *resolver) (map[string]string, er
 	return out, nil
 }
 
-var errDuplicateKey = errors.New("duplicate key")
+var errDuplicateKey = argrules.ErrDuplicateField
 
 // decodeHeaderObject reads a JSON object of name to raw value. Unlike
 // json.Unmarshal into a map, which keeps the last of two equal keys without a
-// word, it refuses an object that lists a name twice.
+// word, it refuses an object that lists a name twice (errDuplicateKey). raw is
+// one JSON value, so nothing follows it.
 func decodeHeaderObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, errors.New("not an object")
-	}
-	out := map[string]json.RawMessage{}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, _ := tok.(string)
-		var v json.RawMessage
-		if err := dec.Decode(&v); err != nil {
-			return nil, err
-		}
-		if _, dup := out[name]; dup {
-			return nil, errDuplicateKey
-		}
-		out[name] = v
-	}
-	// The closing brace; raw is one JSON value, so nothing follows it.
-	if _, err := dec.Token(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return argrules.DecodeObject(json.NewDecoder(bytes.NewReader(raw)))
 }
 
 // validHeaderName reports whether s is an HTTP field name (an RFC 9110 token).

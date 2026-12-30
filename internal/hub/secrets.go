@@ -52,7 +52,7 @@ func secretEvent(ctx context.Context, info supervisor.Info, a args, direction st
 	// a made-up name must not become a key of the report's throttle or a line of
 	// the audit log. (Before a server has been up, the name stays empty.)
 	tool := ""
-	if hasTool(info.Tools, a.Tool) {
+	if toolNamed(info.Tools, a.Tool) != nil {
 		tool = a.Tool
 	}
 	return SecretEvent{Bot: bot, Server: info.Name, Tool: tool, Direction: direction, Block: block, Count: r.Count, Findings: r.Findings}

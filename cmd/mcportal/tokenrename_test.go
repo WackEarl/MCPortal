@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -205,7 +206,7 @@ func TestTokenRenameMovesGrantsAndEndsRequests(t *testing.T) {
 		t.Fatalf("rename = %d: %s", code, errOut)
 	}
 	db = l.db()
-	if _, ok, _ := db.WindowUntil(ctx, "beta", "a", "send"); !ok {
+	if _, ok, _ := windowUntil(ctx, db, "beta", "a", "send"); !ok {
 		t.Error("the grant does not hold for beta")
 	}
 	got, err := db.GetRequest(ctx, "r1")
@@ -216,7 +217,7 @@ func TestTokenRenameMovesGrantsAndEndsRequests(t *testing.T) {
 	// grants nothing, to neither name.
 	_, _ = db.Decide(ctx, store.Decision{RequestID: "r1", Grant: true, Duration: time.Hour, Via: "approk", Actor: "approk"})
 	for _, bot := range []string{"alpha", "beta"} {
-		if _, ok, _ := db.WindowUntil(ctx, bot, "b", "send"); ok {
+		if _, ok, _ := windowUntil(ctx, db, bot, "b", "send"); ok {
 			t.Errorf("a late approval of the expired request granted %s a window", bot)
 		}
 	}
@@ -235,7 +236,7 @@ func TestTokenCreateEndsStrayRowsOfThatName(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	db = l.db()
-	if _, ok, _ := db.WindowUntil(ctx, "late", "a", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, db, "late", "a", "send"); ok {
 		t.Error("a new bot inherited a stray grant")
 	}
 }
@@ -245,4 +246,13 @@ func TestTokenUsageListsRename(t *testing.T) {
 	if code, _, errOut := l.cli("token"); code != 2 || !strings.Contains(errOut, "mcportal token rename OLD NEW") {
 		t.Errorf("token without arguments = %d %q, want the usage with rename", code, errOut)
 	}
+}
+
+// windowUntil returns the end of the bot's active time window for tool.
+func windowUntil(ctx context.Context, s *store.Store, bot, server, tool string) (time.Time, bool, error) {
+	grants, err := s.ActiveWindows(ctx, bot, server, tool)
+	if err != nil || len(grants) == 0 {
+		return time.Time{}, false, err
+	}
+	return grants[len(grants)-1].ExpiresAt, true, nil // sorted by their end
 }

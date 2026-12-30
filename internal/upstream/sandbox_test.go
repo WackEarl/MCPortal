@@ -57,7 +57,7 @@ func TestSandboxToolsCallAndClose(t *testing.T) {
 	if err != nil || resultText(t, res) != "hi" {
 		t.Fatalf("Call(echo) = %v, %v", res, err)
 	}
-	waitFor(t, "stderr", func() bool { return strings.Contains(s.Stderr(), "fake sandbox starting") })
+	waitFor(t, "stderr", func() bool { return strings.Contains(s.kid.stderrText(), "fake sandbox starting") })
 
 	// The container got exactly what the config says.
 	c, ok := d.Container("mcportal-sandbox-box")

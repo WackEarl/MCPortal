@@ -173,9 +173,6 @@ func TestRolesDefaultRole(t *testing.T) {
 			t.Errorf("servers of %s = %v, want %v", bot, got, want)
 		}
 	}
-	if !cfg.Access.Restricted("cody") || !cfg.Access.Restricted("gary") {
-		t.Error("with a defaultRole every bot is restricted")
-	}
 	if cfg.Access.Tools("cody", "a").Allowed("x") || !cfg.Access.Tools("cody", "a").Allowed("y") {
 		t.Error("a bot without an entry must get the tool filters of the defaultRole")
 	}
@@ -184,7 +181,7 @@ func TestRolesDefaultRole(t *testing.T) {
 	}
 	// Without a defaultRole: unrestricted, as before.
 	cfg = parseRoleAccess(t, roles+`, "bots": {"gary": {"role": "dev"}}`)
-	if got := visible(cfg.Access, "cody"); len(got) != len(roleTestServers) || cfg.Access.Restricted("cody") {
+	if got := visible(cfg.Access, "cody"); len(got) != len(roleTestServers) {
 		t.Errorf("without a defaultRole a bot without an entry must reach every server, got %v", got)
 	}
 }

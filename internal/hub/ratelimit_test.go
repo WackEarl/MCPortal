@@ -215,8 +215,10 @@ func TestNoCallLimitByDefault(t *testing.T) {
 			t.Fatal(text(res))
 		}
 	}
-	if n := e.hub.limits.Len(); n != 0 {
-		t.Errorf("%d counters without any limit, want none", n)
+	// A counter would have the 50 calls and refuse one more at a limit of 1.
+	key := ratelimit.Key{Bot: "alpha", Server: "local", Tool: "echo"}
+	if !e.hub.limits.Take(key, 1, time.Hour).Allowed {
+		t.Error("calls were counted without any limit")
 	}
 }
 

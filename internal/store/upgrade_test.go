@@ -105,8 +105,8 @@ func TestUpgradeFromEveryEarlierVersion(t *testing.T) {
 			}
 			defer s.Close()
 			ctx := t.Context()
-			if got, err := s.SchemaVersion(ctx); err != nil || got != latest {
-				t.Fatalf("SchemaVersion() = %d, %v, want %d", got, err, latest)
+			if got, err := schemaVersion(ctx, s); err != nil || got != latest {
+				t.Fatalf("schemaVersion() = %d, %v, want %d", got, err, latest)
 			}
 			if v >= 2 {
 				r, err := s.GetRequest(ctx, "r-pending")
@@ -144,8 +144,8 @@ func TestUpgradeFromEveryEarlierVersion(t *testing.T) {
 				t.Fatalf("reopen: %v", err)
 			}
 			defer s2.Close()
-			if got, _ := s2.SchemaVersion(ctx); got != latest {
-				t.Errorf("SchemaVersion() after reopening = %d, want %d", got, latest)
+			if got, _ := schemaVersion(ctx, s2); got != latest {
+				t.Errorf("schemaVersion() after reopening = %d, want %d", got, latest)
 			}
 		})
 	}
@@ -202,8 +202,8 @@ func TestUpgradeEndsWindowsWithoutATool(t *testing.T) {
 	}
 	// The fake clock is in the past, so only ask the database, not the clock,
 	// whether the legacy window still opens a call.
-	if _, ok, err := s.WindowUntil(ctx, "legacy-bot", "mail", "send"); err != nil || ok {
-		t.Errorf("WindowUntil(legacy window) = %v, %v, want no window", ok, err)
+	if _, ok, err := windowUntil(ctx, s, "legacy-bot", "mail", "send"); err != nil || ok {
+		t.Errorf("windowUntil(legacy window) = %v, %v, want no window", ok, err)
 	}
 
 	if r, err := s.GetRequest(ctx, "r-notool"); err != nil || r.State != StateExpired || r.DecidedVia != "mcportal" {

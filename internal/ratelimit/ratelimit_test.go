@@ -199,8 +199,8 @@ func TestBoundedMemory(t *testing.T) {
 	}
 	r := l.Take(Key{Bot: "x"}, 1, time.Hour)
 	l.Release(Key{Bot: "x"}, r)
-	if l.Len() != 1 {
-		t.Errorf("Len = %d, want the released counter forgotten", l.Len())
+	if counters(l) != 1 {
+		t.Errorf("counters = %d, want the released counter forgotten", counters(l))
 	}
 }
 
@@ -215,8 +215,8 @@ func TestInvalidLimitRefuses(t *testing.T) {
 			t.Errorf("Take(%d, %v) allowed a call", tc.calls, tc.window)
 		}
 	}
-	if l.Len() != 0 {
-		t.Errorf("Len = %d, refused calls must leave no counter", l.Len())
+	if counters(l) != 0 {
+		t.Errorf("counters = %d, refused calls must leave no counter", counters(l))
 	}
 }
 
@@ -251,7 +251,7 @@ func TestConcurrentTakes(t *testing.T) {
 			if i%2 == 0 {
 				l.Release(k, r)
 			}
-			_ = l.Len()
+			_ = counters(l)
 		})
 	}
 	wg.Wait()
@@ -281,4 +281,11 @@ func TestParallelCallsAreStoredInOrder(t *testing.T) {
 			t.Fatalf("call %d (%v) is stored after a later call (%v)", i, hist[i], hist[i-1])
 		}
 	}
+}
+
+// counters is the number of counters in use (keys with at least one call).
+func counters(l *Limiter) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.calls)
 }
