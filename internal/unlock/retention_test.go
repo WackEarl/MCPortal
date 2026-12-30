@@ -136,10 +136,11 @@ func TestRetentionSweepDoesNotHoldUpTheSweeper(t *testing.T) {
 		t.Errorf("during the run: %d old entries and %d audit_pruned, want 1 and 0", old, pruned)
 	}
 	// Also when an hour is over, no second run starts beside this one.
-	e.svc.retention.last = e.clk.Now().Add(-2 * time.Hour)
+	last := e.clk.Now().Add(-2 * time.Hour)
+	e.svc.retention.last = last
 	inTime(t, "the tick an hour later", func() { e.svc.tick(ctx, &wg) })
-	if old := e.count(t, "old"); old != 1 {
-		t.Errorf("%d old entries left, want 1: a second run started", old)
+	if !e.svc.retention.last.Equal(last) {
+		t.Error("a second run started beside the first")
 	}
 	// The run ends with ctx.
 	cancel()
