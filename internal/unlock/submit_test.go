@@ -225,11 +225,11 @@ func TestSubmitOnceReadsTheRequestAgain(t *testing.T) {
 			return err
 		}, "", "repeat the call"},
 		{"expired, not swept yet", func(_ context.Context, e *env, _ store.UnlockRequest) error {
-			e.clk.Advance(11 * time.Minute)
+			e.clk.Advance(31 * time.Minute)
 			return nil
 		}, "", "repeat the call"},
 		{"expired and swept", func(ctx context.Context, e *env, _ store.UnlockRequest) error {
-			e.clk.Advance(11 * time.Minute)
+			e.clk.Advance(31 * time.Minute)
 			_, err := e.st.Sweep(ctx)
 			return err
 		}, "", "repeat the call"},

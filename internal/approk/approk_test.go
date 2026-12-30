@@ -137,8 +137,8 @@ func TestRunRequestCarriesTheRequestDeadline(t *testing.T) {
 	if len(bodies) == 0 {
 		t.Fatal("no run requested")
 	}
-	if !bytes.Contains(bodies[0], []byte(`"approval_ttl":"10m0s"`)) {
-		t.Errorf("run request = %s, want approval_ttl 10m0s (the request's validity)", bodies[0])
+	if !bytes.Contains(bodies[0], []byte(`"approval_ttl":"30m0s"`)) {
+		t.Errorf("run request = %s, want approval_ttl 30m0s (the request's validity)", bodies[0])
 	}
 }
 
@@ -561,7 +561,7 @@ func TestEndedRequestCancelsTheApproval(t *testing.T) {
 func TestExpiredRequestCancelsTheApproval(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
-	e.clk.Advance(11 * time.Minute)
+	e.clk.Advance(31 * time.Minute)
 	e.tick(t)
 	if got := e.fake.Cancelled(); len(got) != 1 || got[0] != r.RunID {
 		t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)

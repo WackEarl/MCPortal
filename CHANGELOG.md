@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > - The server is out of service (`config_error`): a tool pattern in `allowTools`, `denyTools`, `unlock.tools`, `unlock.rules` or `redactResults` that is empty, `null`, longer than 256 bytes, has a `*` anywhere but at the end, or holds a space or an invisible character; `${bot.…}` in the tools of `redactResults`; `"allowTools": []` or `null` (leave the field out to allow every tool); a header of an HTTP server with an invalid name, or the same name twice in different case; `"exists": null` in an unlock rule.
 > - The whole config is invalid: `"bots": null`.
 > - MCPortal does not start: a `NAME_FILE` whose file is empty or holds only white space.
+>
+> With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours).
 
 ### Added
 
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
+- An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
 - An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
 
 ### Fixed

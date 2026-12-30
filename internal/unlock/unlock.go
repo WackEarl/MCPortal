@@ -205,7 +205,7 @@ type Options struct {
 	// holders those that hold an active one now.
 	OnGrantsEnded func(ctx context.Context, server string, ended, holders []string)
 
-	RequestTTL      time.Duration // 10 min, validity of a pending request
+	RequestTTL      time.Duration // 30 min, validity of a pending request
 	OnceTTL         time.Duration // 10 min, validity of a single-call grant
 	Cooldown        time.Duration // 2 min after a denial
 	SweepInterval   time.Duration // 5 s, sweeper and approval polling
@@ -237,7 +237,7 @@ func (o *Options) defaults() {
 			*d = v
 		}
 	}
-	def(&o.RequestTTL, 10*time.Minute)
+	def(&o.RequestTTL, 30*time.Minute)
 	def(&o.OnceTTL, 10*time.Minute)
 	def(&o.Cooldown, 2*time.Minute)
 	def(&o.SweepInterval, 5*time.Second)

@@ -160,7 +160,7 @@ func TestDecideOfADecidedRequestIsNotPending(t *testing.T) {
 		e := newEnv(t, false)
 		ctx := t.Context()
 		r := lockedErr(t, e.svc.Gate(ctx, call("alpha", "send", notShown["too large to keep"]))).Request
-		e.clk.Advance(11 * time.Minute)
+		e.clk.Advance(31 * time.Minute)
 		if _, err := e.svc.Decide(ctx, r.ID, true, nil, "cli", "operator"); !errors.Is(err, store.ErrNotPending) {
 			t.Errorf("Decide(grant, expired) = %v, want ErrNotPending", err)
 		}

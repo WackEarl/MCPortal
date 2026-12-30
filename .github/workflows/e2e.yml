@@ -5,7 +5,7 @@
 # to it from the runner like a bot, an approver and a browser would.
 #
 # It runs every night, for every release candidate tag and by hand. It does not
-# run for pull requests: it takes about 15 minutes and tests released images.
+# run for pull requests: it takes about 35 minutes and tests released images.
 #
 # A red run opens a GitHub issue labelled `e2e` (or comments on the open one);
 # a green full run of the newest versions closes it. Nothing else is notified.
@@ -29,7 +29,7 @@ on:
         default: ""
         type: string
       fast:
-        description: "Skip the scenarios that wait ten minutes (expiry) or two (cooldown); a green fast run does not close the issue"
+        description: "Skip the scenarios that wait 30 minutes (expiry) or two (cooldown); a green fast run does not close the issue"
         required: false
         default: false
         type: boolean
@@ -61,7 +61,7 @@ jobs:
     # The job timeout is only the last resort: a run that hits it counts as
     # cancelled and `report` stays silent. Every step that can take long has a
     # timeout of its own (a failure, which is reported), and they add up to less.
-    timeout-minutes: 120
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
@@ -146,7 +146,7 @@ jobs:
         run: e2e/scripts/up.sh
 
       - name: Tests
-        timeout-minutes: 45 # go test stops itself after 40
+        timeout-minutes: 65 # go test stops itself after 60
         working-directory: e2e
         env:
           E2E_SECRETS: ${{ runner.temp }}/e2e-secrets
@@ -156,9 +156,9 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
-          # The scenarios that wait for an expiry take ten minutes; the
+          # The scenarios that wait for an expiry take 30 minutes; the
           # package timeout leaves room for them and for a slow runner.
-          go test -count=1 -v -timeout 40m ./... 2>&1 | tee artifacts/go-test.log
+          go test -count=1 -v -timeout 60m ./... 2>&1 | tee artifacts/go-test.log
 
       - name: Summary
         if: always()

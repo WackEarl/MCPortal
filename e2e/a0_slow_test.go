@@ -5,19 +5,19 @@ import (
 	"time"
 )
 
-// The scenarios that wait: an unlock request is valid for ten minutes, the
+// The scenarios that wait: an unlock request is valid for 30 minutes, the
 // cooldown after a denial lasts two and a time window one. They all call
 // t.Parallel(), so that the other scenarios run while they wait; the rest of the
 // test is checked when the clock has run out. A parallel test goes on only when
 // the sequential tests are through, so what must start its clock late (the
 // cooldown, the window) calls t.Parallel() first, and the one that is worth
-// starting early (the expiry of a request, ten minutes) creates its request
+// starting early (the expiry of a request, 30 minutes) creates its request
 // first. Each also looks half-way: a time that is too short
 // (an expiry or a cooldown that ends early) shows there, not only at the end.
 // E2E_FAST=1 skips them.
 
 const (
-	requestTTL     = 10 * time.Minute
+	requestTTL     = 30 * time.Minute
 	denialCooldown = 2 * time.Minute
 	clockMargin    = 20 * time.Second
 	cooldownMargin = 15 * time.Second

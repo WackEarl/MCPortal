@@ -66,11 +66,11 @@ stack, which is gone when the job ends; still they should not be lying around.
 | 8 | `s08_ui_test.go` | Approval with the keyboard (desktop) and with a tap (390 px); axe-core, sideways scrolling, touch targets, console errors on the pages of both apps in light and dark theme; screenshots and traces |
 | 9 | `s09_files_test.go` | File links: an uploaded file goes through a locked call; the approver sees its hash and size, the tool gets its base64 (skipped for versions without `create_upload`) |
 
-The three slow scenarios (expiry of a request, 10 min 20 s; end of the cooldown,
+The three slow scenarios (expiry of a request, 30 min 20 s; end of the cooldown,
 2 min 15 s; end of a one-minute time window) run in parallel with the others.
 Each also looks half-way (the request is still the same and pending, the
 cooldown still holds, the window still works), so a time that is too short
-shows. The whole suite takes about 13 minutes; `E2E_FAST=1` leaves them out.
+shows. The whole suite takes about 33 minutes; `E2E_FAST=1` leaves them out.
 
 ### Known issues
 
@@ -102,7 +102,7 @@ export E2E_SECRETS=$PWD/secrets                              # git-ignored
 scripts/up.sh
 ( cd axe && npm ci --ignore-scripts )
 go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium
-E2E_FAST=1 go test -count=1 -v -timeout 40m ./...
+E2E_FAST=1 go test -count=1 -v -timeout 60m ./...
 docker compose down --volumes
 ```
 
