@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-> **Upgrading:** the config is checked more strictly, so a config that was accepted before can now be refused. Run `mcportal validate` with the new image on your `mcp.json`, with the same environment and files, before you update. New errors:
+## [1.3.0-rc1] - 2026-12-30
+
+Feature release after 1.2.3, release candidate. Bots move files without base64 in the model (file links and the server type `download`), named fields are taken out of results, one unlock request can cover several tools, and the audit log has a retention. The config is checked more strictly, and the database is migrated: read the upgrade note first.
+
+> **Upgrading from 1.2.3:** the config is checked more strictly, so a config that was accepted before can now be refused. Run `mcportal validate` with the new image on your `mcp.json`, with the same environment and files, before you update. New errors:
 >
 > - The server is out of service (`config_error`): a tool pattern in `allowTools`, `denyTools`, `unlock.tools`, `unlock.rules` or `redactResults` that is empty, `null`, longer than 256 bytes, has a `*` anywhere but at the end, or holds a space or an invisible character; `${bot.…}` in the tools of `redactResults`; `"allowTools": []` or `null` (leave the field out to allow every tool); a header of an HTTP server with an invalid name, or the same name twice in different case; `"exists": null` in an unlock rule.
 > - The whole config is invalid: `"bots": null`.
@@ -674,6 +678,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.3.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.3.0-rc1
 [1.2.3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3
 [1.2.3-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3-rc1
 [1.2.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2
