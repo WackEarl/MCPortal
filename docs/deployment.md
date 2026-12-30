@@ -521,6 +521,16 @@ MCPortal keeps its state in the data directory (`MCPORTAL_DATA`, `/data` in the 
 
 **Newer database:** migrations only go forward. When the database has a schema that is newer than the running MCPortal knows (for example after starting an older image on a database that a newer one has migrated), `serve` and the CLI commands refuse to open it and say `database schema is newer than this MCPortal ... use a newer MCPortal`. The data in the database is not touched in that case. To go back to an older version, restore the backup from before the upgrade into the data directory.
 
+## Retention
+
+MCPortal deletes audit entries and unlock requests that are over (granted, denied or expired) when they are older than `MCPORTAL_AUDIT_RETENTION_DAYS`:
+
+- **Values:** default `365`, from `7` to `3650`. `0` keeps everything. Any other value stops the start with a message.
+- **What stays:** open requests and grants are never touched. A request goes only when both its validity and its decision are older than the limit.
+- **When:** shortly after the start and then at most once an hour, in blocks of at most 1000 rows, so that calls go on in the meantime. A run that deleted something writes one audit entry `audit_pruned` with both counts and the limit (`audit=1200 requests=34 days=365`).
+- **File size:** the database file does not get smaller. The free space in it is used again, so the file stops growing.
+- **First start after an update from a version without this setting:** everything older than 365 days is deleted. To keep it, set `MCPORTAL_AUDIT_RETENTION_DAYS=0` **before** the update. Deleted entries come back only from a backup.
+
 ## Checks
 
 - `mcportal doctor` prints one line per check and exits with 1 if one failed: the separation of the servers (child UID set, not root, not MCPortal's UID, capabilities present), the data directory (owner, mode 0700, database 0600), the config file (not readable by every user or by the servers, not writable by them: a warning), the secret files of the [provisioning](#provisioning-from-files) (a missing or unusable file fails, a file that every user can read is a warning), the servers' directories (writable for the child UID), the packages directory (readable, not writable for the servers), the runtimes and Python versions, the Docker socket proxy (`MCPORTAL_DOCKER_URL`, if set; a mounted Docker socket is a warning), the sandbox proxy (`MCPORTAL_DOCKER_SANDBOX_URL`, if set; reached over the network or a socket the servers can open is a warning) and the kernel hardening (seccomp, `no_new_privs`, capabilities, Landlock, the security profile).
