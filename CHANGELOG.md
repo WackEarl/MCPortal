@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `redactResults` on a server takes the values of the fields you name out of what its tools answer, in JSON and in text such as YAML, also in files that a bot downloads and in the errors of the server. An answer that cannot be redacted is withheld with the new error code `result_withheld`. Off by default. A bot that writes a redacted answer back overwrites the real value with the placeholder. SPEC 12.14.
 - Server type `download`: `"type": "download"` in `mcp.json` gives bots one tool, `download_file`, that loads a file from the hosts you list straight into the directories you list, so the file goes neither through the model nor through base64. HTTPS and public addresses only; size, time and redirects are limited, and every loaded file is in the audit log as `file_fetched`. Without such an entry nothing changes. SPEC 12.15.
 - `request_unlock` takes a list `tools` instead of `tool`: a bot asks once for up to eight locked tools of one server and the operator approves once, all or none. The password page, the CLI and approk show every name, each tool gets a grant of its own, and an event for the request has `tools` instead of `tool`. `unlock.maxTools` (1 to 8, default 8) sets the limit per server. SPEC 7.1.
+- `mcportal access --bot NAME` shows for each server with bot variables whether it can be resolved for the bot, and which other bots would share the instance. If it cannot be resolved, for example because a secret file is missing, the exit code is 1. SPEC 12.3a.
 
 ### Changed
 
@@ -32,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `secretScan` finds a Telegram bot token in the address of the Telegram API (`.../bot<token>/...`) and a password in a URL without a user name (`redis://:<password>@host`).
 - A server that refuses a request as too large (HTTP 413) is no longer taken for broken, and the bot is told the reason.
 - The check of the arguments against a tool's input schema compares integers exactly. Two different IDs from 2^53 on are no longer refused as equal (`uniqueItems`), and a value just over a `maximum` is no longer let through. The server always got the exact value.
 - A changed `idleMinutes` applies to a running server at once, counted from its last call, not only after the next call.

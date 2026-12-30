@@ -40,11 +40,17 @@ exit codes:
 	"access": `usage: mcportal access --bot NAME [--config FILE]
 
 Dry run of the access rules: show which servers the bot may use, from the
-config file alone (no token, no database). It prints a header and one line for
-each server of the config, sorted: "allow", or "deny" with the reason (the
-pattern and the role or bot entry it comes from, or "not in allow"). Below
-those, "tools" lines show the tool filters (allow or deny patterns, each with
-where it comes from) of the servers the bot may use.
+config file alone (no token, no database, no connection). It prints a header
+and one line for each server of the config, sorted: "allow", or "deny" with the
+reason (the pattern and the role or bot entry it comes from, or "not in
+allow"). Below those, "tools" lines show the tool filters (allow or deny
+patterns, each with where it comes from) of the servers the bot may use.
+
+For each server with bot variables (${bot....}) that the bot may use, an
+"instance" line shows whether it can be resolved for the bot: "ok", with
+"shared with: ..." if other bots of the config would use the same instance, or
+"error" with the reason. For this the secret files that these servers name are
+read; no value of them is printed.
 
 A bot without an entry gets the defaultRole; without a defaultRole it is not
 restricted. A bot whose entry or role has a mistake gets no servers: the
@@ -56,7 +62,8 @@ flags:
 
 exit codes:
   0  shown
-  1  the config is unusable, or the entry or the role of the bot has a mistake
+  1  the config is unusable, the entry or the role of the bot has a mistake, or
+     a server with bot variables cannot be resolved for the bot
   2  usage error or unusable settings
 `,
 	"doctor": `usage: mcportal doctor

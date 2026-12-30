@@ -207,6 +207,10 @@ type Server struct {
 	// ${bot.…} references. URL and Headers then hold them as written, and
 	// ForBot resolves the server for one bot.
 	PerBot bool
+	// BrokenTemplate is set for a server with an Error whose url or header
+	// values hold ${bot.…} references: it was meant to be a template. PerBot can
+	// be false for it, because the check of the template was not reached or failed.
+	BrokenTemplate bool
 
 	// Error is set when the server cannot be served (status config_error).
 	// It never contains resolved values.
@@ -656,6 +660,7 @@ func parseServer(name string, fields map[string]json.RawMessage, rs *resolver) (
 		if p.s.Package == nil {
 			p.s.Package = namedPackage(fields)
 		}
+		p.s.BrokenTemplate = namesBot(fields)
 		return p.s, p.warnings
 	}
 	p.finish()
@@ -676,6 +681,25 @@ func namedPackage(fields map[string]json.RawMessage) *packages.Ref {
 		return nil // the server already has an error of its own
 	}
 	return ref
+}
+
+// namesBot reports whether the url or a header value of a server that has an
+// error holds a ${bot.…} reference, well formed or not.
+func namesBot(fields map[string]json.RawMessage) bool {
+	var url string
+	var headers map[string]string
+	// A value of another type stays empty; the other headers are still read.
+	_ = json.Unmarshal(fields["url"], &url)
+	_ = json.Unmarshal(fields["headers"], &headers)
+	if hasBotRef(url) {
+		return true
+	}
+	for _, v := range headers {
+		if hasBotRef(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // readFields is step 1: the name, the fields that are not known, the plain

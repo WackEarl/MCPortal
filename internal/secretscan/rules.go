@@ -170,7 +170,10 @@ var rules = []rule{
 	newRule("sendgrid-key", []string{"SG."}, `SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`).leadAlnum(),
 	newRule("digitalocean-token", []string{"dop_v1_", "doo_v1_"}, `do[op]_v1_[a-f0-9]{64}`),
 	newRule("docker-hub-token", []string{"dckr_pat_"}, `dckr_pat_[A-Za-z0-9_-]{20,}`),
-	newRule("telegram-bot-token", []string{":AA"}, `[0-9]{8,10}:AA[A-Za-z0-9_-]{33}`).leadAlnum(),
+	// The address of the Telegram API has "bot" right before the token
+	// (".../bot<token>/sendMessage"); the lead then applies to "bot", so that
+	// "robot123456789:AA..." stays out.
+	newRule("telegram-bot-token", []string{":AA"}, `(?:bot)?[0-9]{8,10}:AA[A-Za-z0-9_-]{33}`).leadAlnum(),
 	newRule("shopify-token", []string{"shpat_", "shpca_", "shppa_", "shpss_"}, `shp(?:at|ca|pa|ss)_[a-f0-9]{32}`),
 	newRule("grafana-token", []string{"glsa_"}, `glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`),
 	newRule("vault-token", []string{"hvs.", "hvb."}, `hv[sb]\.[A-Za-z0-9_-]{24,}`).leadAlnum(),
@@ -187,7 +190,8 @@ var rules = []rule{
 	newRule("mcportal-token", []string{"mcp_"}, `mcp_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]`).leadAlnum().tailOf(tailToken),
 	newRule("private-key", []string{"PRIVATE KEY"}, `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`),
 	newRule("jwt", []string{"eyJ"}, `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`).leadAlnum().nested(),
-	newRule("url-credentials", []string{"://"}, `[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s/:@"'<>]{1,64}:[^\s/@"'<>]{3,}@[^\s/"'<>]`),
+	// The user name may be empty ("redis://:<password>@host").
+	newRule("url-credentials", []string{"://"}, `[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s/:@"'<>]{0,64}:[^\s/@"'<>]{3,}@[^\s/"'<>]`),
 	// The two rules below ignore case; so does their literal pre-check.
 	newFoldRule("bearer-token", []string{"bearer"}, `(?i)bearer\s+[A-Za-z0-9._~+/-]{20,}=*`).leadAlnum(),
 	newFoldRule("basic-auth-header", []string{"authorization"}, `(?i)authorization\s*[:=]\s*basic\s+[A-Za-z0-9+/]{8,}={0,2}`).leadAlnum(),
