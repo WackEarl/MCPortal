@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > - The whole config is invalid: `"bots": null`.
 > - MCPortal does not start: a `NAME_FILE` whose file is empty or holds only white space.
 >
+> **Old audit entries are deleted.** Shortly after the first start with this version, MCPortal deletes audit entries and finished unlock requests that are older than 365 days, and goes on doing so. To keep them, set `MCPORTAL_AUDIT_RETENTION_DAYS=0` **before** you update; another number of days (7 to 3650) works too. What was deleted comes back only from a backup.
+>
 > With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours). For requests with several tools, add the parameter `tools` to the unlock action in approk (`docs/approk.md`) **before** you update MCPortal. Without it such requests are not sent to approk; everything else works as before.
 >
 > The database is migrated at the start (migration 0010, one new column, additive), and an older version cannot open it afterwards: back up `/data` first; the way back is the backup. An older version also refuses a server whose `unlock` has `maxTools`.
@@ -24,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server type `download`: `"type": "download"` in `mcp.json` gives bots one tool, `download_file`, that loads a file from the hosts you list straight into the directories you list, so the file goes neither through the model nor through base64. HTTPS and public addresses only; size, time and redirects are limited, and every loaded file is in the audit log as `file_fetched`. Without such an entry nothing changes. SPEC 12.15.
 - `request_unlock` takes a list `tools` instead of `tool`: a bot asks once for up to eight locked tools of one server and the operator approves once, all or none. The password page, the CLI and approk show every name, each tool gets a grant of its own, and an event for the request has `tools` instead of `tool`. `unlock.maxTools` (1 to 8, default 8) sets the limit per server. SPEC 7.1.
 - `mcportal access --bot NAME` shows for each server with bot variables whether it can be resolved for the bot, and which other bots would share the instance. If it cannot be resolved, for example because a secret file is missing, the exit code is 1. SPEC 12.3a.
+- `MCPORTAL_AUDIT_RETENTION_DAYS` (default 365, 7 to 3650) limits how long audit entries and finished unlock requests are kept, so that the database and its backups stop growing. `0` switches the deletion off. Open requests and grants are never touched, and a run that deleted something writes the audit entry `audit_pruned`. The database file does not shrink; its free space is used again. SPEC 7.3.
 
 ### Changed
 

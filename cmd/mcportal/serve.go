@@ -210,6 +210,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 
 	us := unlock.New(unlock.Options{
 		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), MaxTools: maxToolsOf(sv), ToolLocked: toolLockedOf(sv),
+		AuditRetentionDays: settings.AuditRetentionDays,
 		OnGrantsEnded: func(ctx context.Context, server string, ended, holders []string) {
 			// On-demand servers sleep when their last unlock ended.
 			if err := sv.SleepAfterUnlock(ctx, server, ended, holders); err != nil {
