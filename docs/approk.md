@@ -4,23 +4,25 @@ MCPortal can ask [approk](https://github.com/WackEarl/approk) for the approval o
 
 ## What approk sees
 
-approk receives the parameters `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the reason `MCPortal unlock request <first 8 characters of the request ID>`. `tool` is the one tool the approval covers: for a request for minutes the unlock is a time window for that tool and no other.
+approk receives the parameters `server`, `minutes` (0 = only this one call), `tool`, `code` and `bot`, plus the optional parameter `request` with the first 8 characters of the request ID (display only: MCPortal does not compare it when it reads the run back). `tool` is the one tool the approval covers: for a request for minutes the unlock is a time window for that tool and no other.
 
 **Several tools.** A request for minutes can name several tools of the server (`tools` of `request_unlock`, up to the server's `unlock.maxTools`, at most 8). approk then gets their names in the parameter `tools`, separated by a comma and a space, and `tool` stays empty. The list is always complete: the parameter takes 8 names of 128 characters, and MCPortal shortens nothing. One approval covers all tools of the list, a denial all of them too. MCPortal reads `tools` back and compares it with its own record like the other parameters.
 
 The action needs the parameter `tools` for that. If it is missing (an action written before it existed), approk answers with an unknown parameter and MCPortal creates **no run**: it does not ask again without the list, because the approver would not see what the approval covers. The bot is told so, MCPortal logs one warning, and the operator can decide on the password page or with `mcportal unlock`, or the bot asks for one tool at a time. Requests for one tool and single calls are not affected. Once the action has the parameter, no restart of MCPortal is needed: the next request for several tools, made after the open one has ended, is sent to approk.
 
-**Reason of the bot.** If the bot gave a `reason` with `request_unlock` (one line, at most 200 characters), the run's reason continues with `; reason, written by the bot: "<text>"`. The text comes from a model: invisible and direction-changing characters are written out as `\uXXXX` (which ones: SPEC 7.1), backslash and double quote are masked (`\\`, `\"`) so that the text cannot end the quotation and pass off what follows as part of the message, and the label says that the bot wrote it. It is display only, like the arguments; a grant never depends on it. approk's reason limit (2000 characters) is far above the 200 characters of the reason plus the fixed text. A request that is already open keeps the reason it was made with.
+**Reason of the bot.** If the bot gave a `reason` with `request_unlock` (one line, at most 200 characters), the run's reason is that text in double quotes, `"<text>"`, and nothing else. Without one the run has no reason. The text comes from a model: invisible and direction-changing characters are written out as `\uXXXX` (which ones: SPEC 7.1), backslash and double quote are masked (`\\`, `\"`) so that the text cannot end the quotation and pass off what follows as part of the message. It is display only, like the arguments; a grant never depends on it. approk's reason limit (2000 characters) is far above the 200 characters of the reason plus the fixed text. A request that is already open keeps the reason it was made with.
+
+**Action without `request`.** An action written before the parameter `request` existed answers with an unknown parameter. MCPortal then asks once more without it and puts what the approver needs into the reason, as earlier versions did: `MCPortal unlock request <first 8 characters of the request ID>`, for a single call `: one call of <tool> on <server>`, and the reason of the bot as `; reason, written by the bot: "<text>"`. MCPortal remembers that until it is restarted, so only the first request after a start is asked twice, and it logs one warning. If you add the parameter while MCPortal runs, restart MCPortal afterwards.
 
 For a **single call** the approver also sees what will run, so that the approval shows exactly the call:
 
-- The reason continues with `: one call of <tool> on <server>`.
+- `minutes` is 0 and `tool` names the tool.
 - The optional parameter `arguments` carries the arguments of the call: the same canonical JSON that MCPortal hashes, forwards and shows on its password page (sorted keys, no insignificant whitespace), with invisible and direction-changing characters written out as `\uXXXX` exactly as the password page does (which ones: SPEC 7.1). A time window has no arguments, and the parameter stays empty.
 - **Too large to show:** the parameter holds at most 8192 characters (approk counts `max_len` in characters, not bytes; checked in approk 1.0.5 and 1.1.0). If the arguments are larger (more than 8 KiB, or more once invisible characters are written out), nothing is cut and nothing is sent, and **no run is created**: an approver who cannot read the call must not be asked to approve it, because the grant covers exactly these arguments. The bot is told that the approval service was not asked and that the operator can decide on the password page or with `mcportal unlock`. The password page and `mcportal unlock` show the arguments up to 8 KiB and offer no single call for larger ones (a time window for the tool is possible). A run of such a request that already exists (from an earlier version) and is approved grants nothing: the request ends as expired with the audit detail "approval refused: the arguments of the call were not shown in full".
 - **Display only.** The grant stays bound to bot, server, tool and the SHA-256 hash of the arguments in MCPortal's own record; MCPortal does not read the `arguments` parameter back and never grants anything because of it.
 - **Secrets.** The arguments are the bytes the password page already shows the operator, nothing more, but a call that carries a secret (a password or token in an argument) now also leaves that value in approk, which keeps the parameters with the run record, on its approval and run pages and for the people and API clients that may read them. Lock only tools whose arguments the operators of approk may see, or leave `arguments` out of the action: MCPortal then puts the arguments into the reason instead (see below), so the exposure is the same. To keep arguments away from approk completely, decide such requests on the password page or with the CLI.
 
-An action without the `arguments` parameter (written before it existed) answers with an unknown parameter; MCPortal then asks again with the arguments in the reason (`…; arguments: <canonical JSON>`, or the too-large statement), remembers that for the rest of its run and logs one warning. Add the parameter to the action to have them in their own field.
+An action without the `arguments` parameter (written before it existed) answers with an unknown parameter; MCPortal then asks again with the arguments in the reason, after the reason of the bot if there is one (`"<text>"; arguments: <canonical JSON>`), remembers that until it is restarted and logs one warning. If `request` is missing too, approk names both in one answer and MCPortal asks again only once. Add the parameters to the action to have them in their own fields.
 
 ## Flow
 
@@ -30,7 +32,7 @@ An action without the `arguments` parameter (written before it existed) answers 
 4. MCPortal learns about it in one of two ways, both ending in the same check:
    - **Callback** (optional): approk posts to `/approk/callback`. MCPortal checks the signature (`X-Approk-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`, compared in constant time; `t` at most 5 minutes old and at most 1 minute in the future; body at most 64 KiB; POST only; any failure is `401` without a reason), drops known delivery IDs (`delivery_id` from the signed body; the `X-Approk-Delivery` header must agree; IDs are kept 24 hours) and ignores runs that do not belong to one of its pending requests (a run that approk reports before MCPortal has recorded it, which can happen within the first moments after a request, is remembered for a minute, at most 128 of them, and read back as soon as it is recorded). **A callback grants nothing itself**: it only triggers the read-back below. If the read-back fails, the answer is `503`, so approk retries.
    - **Polling**: every 5 seconds MCPortal reads back the runs of its pending requests. Unlocks work without a callback URL.
-5. **Read-back** with MCPortal's own token: `GET /api/v1/runs/{id}`. MCPortal grants only if `run.action_id` is the unlock action, `run.kind` is `fixed`, `run.state` is `succeeded`, the run carries an `approval` that a person gave (`approval.state` is `approved` and `approval.decided_by` starts with `user:`), `run.params` equal its own record (server, minutes, tool, tools, code, bot; `arguments` is display only and not compared) and `run.created_at` is not older than the request (1 minute tolerance for clock differences). `denied` ends the request with a 2-minute cooldown for the bot and server; `expired`, `stale`, `cancelled`, failed and other final states end it without a grant, and so does a `succeeded` run without an approval by a person (see below); waiting and running states change nothing.
+5. **Read-back** with MCPortal's own token: `GET /api/v1/runs/{id}`. MCPortal grants only if `run.action_id` is the unlock action, `run.kind` is `fixed`, `run.state` is `succeeded`, the run carries an `approval` that a person gave (`approval.state` is `approved` and `approval.decided_by` starts with `user:`), `run.params` equal its own record (server, minutes, tool, tools, code, bot; `arguments` and `request` are display only and not compared) and `run.created_at` is not older than the request (1 minute tolerance for clock differences). `denied` ends the request with a 2-minute cooldown for the bot and server; `expired`, `stale`, `cancelled`, failed and other final states end it without a grant, and so does a `succeeded` run without an approval by a person (see below); waiting and running states change nothing.
 6. The state change `pending → granted` is atomic, so a run grants at most once, whichever of callback and poll comes first. The duration and the binding come from MCPortal's own request, never from approk; the duration is capped to the server's current `maxMinutes`.
 
 ## Setup in approk
@@ -53,6 +55,16 @@ params:
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: arguments, type: string, max_len: 8192, default: "", description: "Arguments of a single call, shown to the approver; display only"}
+  - {name: request, type: string, pattern: '^[A-Za-z0-9-]{0,64}$', default: "", description: "First characters of the request ID in MCPortal; display only"}
+display:
+  title: "Unlock ${server}"
+  requested_by: bot
+  highlight:
+    - {param: tool,    label: "Tool"}
+    - {param: tools,   label: "Tools"}
+    - {param: minutes, label: "Access", values: {"0": "one call"}, suffix: " min"}
+    - {param: code,    label: "Code"}
+  details: [request]
 parts:
   - id: confirm
     title: "Confirm unlock"
@@ -62,6 +74,8 @@ parts:
     language: http
     code: "call health"
 ```
+
+The block `display` puts what matters at the top of approk's pages: the title "Unlock SERVER", the bot that asks, the tool or tools, the access and the code. The server and the bot are then also in approk's push notifications. **It needs approk 1.3.0 or newer; an older approk refuses the whole file**, so update approk first. With an older approk leave the block out (from `display:` to `details: [request]`); everything else, also the parameter `request`, works with it. Changing the action makes open approvals of the old version end as `stale`, so change it while no unlock request is open, and check it with `approk validate`.
 
 The `http` executor it uses (approk's server configuration):
 
@@ -104,7 +118,9 @@ The request fails closed: the bot gets the code and the hint that the approval s
 
 ## Contract test
 
-`internal/approk/contract_test.go` runs the binding against a real approk binary: it writes the action and the http executor above, creates the API client and the callback with approk's CLI, requests runs through MCPortal's unlock service, approves and denies them as a signed-in approver through approk's API, and checks the signed callback, the read-back of `GET /api/v1/runs/{id}` (including `run.params`), polling without a callback, a single-call unlock, a time window for two tools with one approval and the denial cooldown. It runs when `MCPORTAL_APPROK_BIN` names the binary; CI downloads a pinned approk release and verifies its SHA-256 first.
+`internal/approk/contract_test.go` runs the binding against a real approk binary: it writes the action and the http executor above, creates the API client and the callback with approk's CLI, requests runs through MCPortal's unlock service, approves and denies them as a signed-in approver through approk's API, and checks the signed callback, the read-back of `GET /api/v1/runs/{id}` (including `run.params`), polling without a callback, a single-call unlock, a time window for two tools with one approval and the denial cooldown, once with the action above and once with one from before `request` and `display`. It runs when `MCPORTAL_APPROK_BIN` names the binary; CI downloads a pinned approk release and verifies its SHA-256 first.
+
+The binary has to be approk 1.3.0 or newer, because the action has the block `display`.
 
 ```sh
 MCPORTAL_APPROK_BIN=/path/to/approk go test -race -count=1 -run TestContractWithRealApprok -v ./internal/approk
@@ -144,7 +160,7 @@ sudo chmod 400 secrets/mcportal_secret_key secrets/approk_client_token
 sudo chmod 600 mcp.json
 
 export MCPORTAL_VERSION=<VERSION>   # an image tag, the release version without the leading v (1.0.3); releases: https://github.com/WackEarl/MCPortal/releases
-export APPROK_VERSION=<VERSION>     # an image tag, the release version without the leading v (1.1.0); releases: https://github.com/WackEarl/approk/releases
+export APPROK_VERSION=<VERSION>     # an image tag, the release version without the leading v (1.3.0 or newer, see Setup in approk); releases: https://github.com/WackEarl/approk/releases
 ```
 
 Permissions: the secret files have mode `0400`, so no other user of the host and none of the stdio servers can read them. Without `sudo`, make the directories searchable and the files readable by everyone instead (`chmod 755 . secrets actions && chmod 644 secrets/* approk.yaml actions/* mcp.json`). That works, but every user of the host can read the secrets, so only do it on a machine that you alone use; MCPortal also warns about a config file or secret file that every user can read. The named volumes get their owner from the images.
@@ -178,7 +194,7 @@ docker compose logs mcportal | grep approk                 # "approk binding on"
 Both web UIs are published on `127.0.0.1` only: MCPortal on <http://localhost:8080> (bots use `/hub`, the operator `/unlock`) and approk on <http://localhost:8081>. Between the containers, MCPortal reaches approk as `http://approk:8080` and approk reaches MCPortal as `http://mcportal:8080`. For real use, put a reverse proxy with HTTPS in front of both and set `MCPORTAL_PUBLIC_URL` and approk's `server.base_url` to the public addresses.
 
 1. The bot `alpha` calls a tool of the locked server `files`, for example `call_tool` with `{"server": "files", "tool": "list_directory", "arguments": {"path": "/files"}}`, or asks for a time window with `request_unlock`.
-2. MCPortal answers with `locked`, a 6-character `code`, the `requestId` and an `approvalUrl` in approk, and creates a run of `mcportal-unlock` in approk with the server, the minutes, the tool, the code and the bot and, for a single call, the arguments of the call (display only).
+2. MCPortal answers with `locked`, a 6-character `code`, the `requestId` and an `approvalUrl` in approk, and creates a run of `mcportal-unlock` in approk with the server, the minutes, the tool, the code, the bot and the start of the request ID and, for a single call, the arguments of the call (display only).
 3. The bot tells the operator the code. The operator opens the `approvalUrl` (or the list of open approvals in approk), signs in as `admin` with the password from `secrets/approk_bootstrap_password`, compares the code and approves.
 4. approk runs the action, whose only part is the harmless `GET /livez` on MCPortal. MCPortal reads the run back from approk (every 5 seconds, or at once when a callback arrives), checks that it belongs to its own request and grants the unlock (`unlock granted via=approk trigger=callback|polling kind=window|once tool=…` in the log, which also says whether a callback or the polling brought the approval, `granted_via_approk` in `mcportal audit --bot alpha`).
 5. The bot repeats the same call and it goes through.
@@ -199,4 +215,4 @@ Then uncomment the three `approk_callback_secret` lines and the line `MCPORTAL_A
 
 ### Accounts from files
 
-Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They need MCPortal v1.0.0-rc6 and approk v1.0.0-rc9 or newer; the example is checked with MCPortal v1.0.3 and approk v1.0.5, and CI runs the contract test of MCPortal's approk binding against approk v1.1.0. The callback URL and its signing secret are set with `approk client callback` in any case.
+Both projects can create accounts at start from files: MCPortal the operator password (`MCPORTAL_OPERATOR_PASSWORD_FILE`) and bot tokens (`provision.bots.<bot>.tokenFile`), approk more users and API clients (the `provision` block). An approk client token can be generated beforehand (`apk_` + 8 + `_` + 48 lowercase hex characters) and handed to both sides as the same file, so no command has to run in a container. They need MCPortal v1.0.0-rc6 and approk v1.0.0-rc9 or newer; the example as a whole needs approk 1.3.0 because of the block `display`, and CI runs the contract test of MCPortal's approk binding against approk v1.1.0. The callback URL and its signing secret are set with `approk client callback` in any case.

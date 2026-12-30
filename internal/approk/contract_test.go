@@ -48,7 +48,8 @@ params:
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: arguments, type: string, max_len: 8192, default: ""}
-parts:
+  - {name: request, type: string, pattern: '^[A-Za-z0-9-]{0,64}$', default: ""}
+` + contractDisplay + `parts:
   - id: confirm
     title: "Confirm unlock"
     purpose: "Harmless read-only call to MCPortal; MCPortal grants access itself after checking the run"
@@ -56,6 +57,17 @@ parts:
     executor: mcportal
     language: http
     code: "call health"
+`
+
+const contractDisplay = `display:
+  title: "Unlock ${server}"
+  requested_by: bot
+  highlight:
+    - {param: tool,    label: "Tool"}
+    - {param: tools,   label: "Tools"}
+    - {param: minutes, label: "Access", values: {"0": "one call"}, suffix: " min"}
+    - {param: code,    label: "Code"}
+  details: [request]
 `
 
 const contractConfig = `server:
@@ -101,6 +113,9 @@ type apConfig struct {
 	NoArgumentsParam bool
 	// NoToolsParam does the same for the "tools" parameter.
 	NoToolsParam bool
+	// NoRequestParam leaves out the "request" parameter and the block
+	// "display", as an action from before both.
+	NoRequestParam bool
 	// Other adds a second action, "other-action", with the same parameters.
 	Other bool
 	// Addr is the address to try first (default: a free one); only the test
@@ -130,7 +145,12 @@ func (c apConfig) action(id string) string {
 	if c.NoArgumentsParam || c.NoApproval {
 		a = strings.Replace(a, "  - {name: arguments, type: string, max_len: 8192, default: \"\"}\n", "", 1)
 	}
+	if c.NoRequestParam {
+		a = strings.Replace(a, "  - {name: request, type: string, pattern: '^[A-Za-z0-9-]{0,64}$', default: \"\"}\n", "", 1)
+		a = strings.Replace(a, contractDisplay, "", 1)
+	}
 	if c.NoToolsParam || c.NoApproval {
+		a = strings.Replace(a, "    - {param: tools,   label: \"Tools\"}\n", "", 1)
 		a = strings.Replace(a, "  - {name: tools,   type: string, pattern: '^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$', default: \"\"}\n", "", 1)
 	}
 	if c.Script != "" {
@@ -487,7 +507,41 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// shownRun is what approk shows of a run besides its parameters.
+type shownRun struct {
+	Title  string            `json:"title"`
+	Reason string            `json:"reason"`
+	Params map[string]string `json:"params"`
+}
+
+// run reads a run with the token of the client that asked for it.
+func (p *approkProcess) run(ctx context.Context, token, id string) shownRun {
+	p.t.Helper()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/api/v1/runs/"+id, http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Run shownRun `json:"run"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK {
+		p.t.Fatalf("GET run %s = %d, %v", id, resp.StatusCode, err)
+	}
+	return out.Run
+}
+
+// The binding works with the action of docs/approk.md and with one from before
+// "request" and "display".
 func TestContractWithRealApprok(t *testing.T) {
+	t.Run("action with request and display", func(t *testing.T) { testContract(t, apConfig{}) })
+	t.Run("action from before both", func(t *testing.T) { testContract(t, apConfig{NoRequestParam: true}) })
+}
+
+func testContract(t *testing.T, config apConfig) {
+	t.Helper()
 	bin := os.Getenv("MCPORTAL_APPROK_BIN")
 	if bin == "" {
 		t.Skip("MCPORTAL_APPROK_BIN is not set; the contract test needs an approk binary")
@@ -501,7 +555,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		_, _ = w.Write([]byte("ok\n"))
 	}))
 	defer target.Close()
-	ap := startApprok(t, bin, target.URL)
+	ap := startApprok(t, bin, target.URL, config)
 
 	token := firstLine(ap.cli("", "client", "add", "mcportal", "--actions", "mcportal-unlock", "--cancel"))
 	if token == "" {
@@ -536,9 +590,28 @@ func TestContractWithRealApprok(t *testing.T) {
 	sw.h.Store(&h)
 	op := ap.login(ctx)
 
+	// wantShown checks the title, the reason and the request ID the approver
+	// reads. quoted is the reason of the bot; intro is what the reason has
+	// after the request ID for an action without "request".
+	wantShown := func(t *testing.T, r store.UnlockRequest, intro, quoted string) {
+		t.Helper()
+		short := r.ID[:8]
+		want := shownRun{Title: "Unlock mail", Reason: quoted, Params: map[string]string{"request": short}}
+		if config.NoRequestParam {
+			want = shownRun{Title: "MCPortal: unlock server", Reason: "MCPortal unlock request " + short + intro}
+			if quoted != "" {
+				want.Reason += "; reason, written by the bot: " + quoted
+			}
+		}
+		got := ap.run(ctx, token, r.RunID)
+		if got.Title != want.Title || got.Reason != want.Reason || got.Params["request"] != want.Params["request"] {
+			t.Errorf("run at approk = %+v, want %+v", got, want)
+		}
+	}
+
 	t.Run("time window approved, decided by the callback", func(t *testing.T) {
 		minutes := 15
-		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot", Server: "mail", Tool: "send_mail", Minutes: &minutes})
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot", Server: "mail", Tool: "send_mail", Minutes: &minutes, Reason: weeklyReason})
 		if err != nil || status.ApprovalError != "" {
 			t.Fatalf("RequestUnlock() = %+v, %v", status, err)
 		}
@@ -546,6 +619,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if r.RunID == "" || !strings.HasPrefix(r.ApprovalURL, ap.base+"/approvals/") {
 			t.Fatalf("request = %+v, want an approk run and approval link", r)
 		}
+		wantShown(t, r, "", weeklyQuoted)
 		out, err := client.Reconcile(ctx, unlock.RunRef{ID: r.RunID})
 		if err != nil || out.Decision != unlock.Undecided {
 			t.Fatalf("Reconcile(pending) = %+v, %v", out, err)
@@ -583,6 +657,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if err != nil || out.Params["tools"] != "send_mail, delete_mail" || out.Params["tool"] != "" {
 			t.Fatalf("run at approk = %+v, %v, want both tools in \"tools\"", out, err)
 		}
+		wantShown(t, status.Request, "", "")
 		op.approve(ctx, status.Request.ApprovalURL)
 		waitFor(t, "the grants of the list", func() bool {
 			got, _ := st.GetRequest(ctx, status.Request.ID)
@@ -618,6 +693,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if want := `{"to":"private-recipient"}`; out.Params["arguments"] != want {
 			t.Fatalf("arguments at approk = %q, want %s: the approver is shown what will run", out.Params["arguments"], want)
 		}
+		wantShown(t, le.Request, ": one call of send_mail on mail", "")
 		op.approve(ctx, le.Request.ApprovalURL)
 		waitFor(t, "the single-call grant from polling", func() bool {
 			got, _ := st.GetRequest(ctx, le.Request.ID)
@@ -636,6 +712,7 @@ func TestContractWithRealApprok(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		wantShown(t, status.Request, "", "")
 		op.deny(ctx, status.Request.ApprovalURL)
 		var out unlock.Outcome
 		waitFor(t, "the denied run", func() bool {
