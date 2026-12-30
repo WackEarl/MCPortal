@@ -770,7 +770,8 @@ func sleepFailure(err error) error {
 
 // Call calls a tool, waking or reconnecting the server first. If the
 // connection fails after the call was sent, the call is repeated once only
-// for tools with readOnlyHint, unless the context says WithoutRetry;
+// for tools with readOnlyHint, unless the context says WithoutRetry or the
+// server was put to sleep during the call, which must not start it again;
 // otherwise ErrCallInterrupted is returned and the server reconnects in the
 // background. A call whose answer was too large (upstream.ErrResultTooLarge)
 // is never repeated: it would get the same answer. A function set with WithBeforeSend runs every time before the
@@ -814,7 +815,7 @@ func (sv *Supervisor) Call(ctx context.Context, name, tool string, args any) (*m
 		if !failed {
 			return res, err
 		}
-		if attempt == 0 && !errors.Is(err, upstream.ErrResultTooLarge) && !NoRetry(ctx) && toolhint.ReadOnlyTool(sv.servedTools(s, r.tools), tool) {
+		if attempt == 0 && !r.lease.asleep.Load() && !errors.Is(err, upstream.ErrResultTooLarge) && !NoRetry(ctx) && toolhint.ReadOnlyTool(sv.servedTools(s, r.tools), tool) {
 			continue
 		}
 		return nil, fmt.Errorf("%w: %w", ErrCallInterrupted, err)
