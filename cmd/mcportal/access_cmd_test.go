@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,5 +171,118 @@ func TestValidateAdvisesAboutRoles(t *testing.T) {
 	path = accessConfigFile(t, `{"mcpServers": {"a": {"command": "x"}}, "defaultRole": "r", "roles": {"r": {"servers": {"allow": ["a"]}}}}`)
 	if code, out, _ = runCLI(t, "validate", "--config", path); code != 0 || !strings.Contains(out, "1 servers, 0 warnings") {
 		t.Errorf("validate = %d, %q; want no warning", code, out)
+	}
+}
+
+// accessVars runs the command on a config whose DIR is the secret directory,
+// which holds the given files.
+func accessVars(t *testing.T, cfg, bot string, files map[string]string) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := accessConfigFile(t, strings.ReplaceAll(cfg, "DIR", dir))
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"access", "--bot", bot, "--config", path}, strings.NewReader(""), &out, &errOut, envOf(map[string]string{"MCPORTAL_SECRETS_DIR": dir}))
+	return code, strings.ReplaceAll(out.String(), dir, "DIR"), errOut.String()
+}
+
+// hermes resolves to what gary and cody resolve to, but may not use the server.
+const accessInstanceConfig = `{
+	"mcpServers": {
+		"plain": {"command": "x"},
+		"vikunja": {"url": "http://UPSTREAM/mcp?team=${bot.label.team}", "denyTools": ["admin_*"],
+			"headers": {"Authorization": "Bearer ${file:DIR/svc-${bot.name}.token}"}}
+	},
+	"roles": {
+		"dev": {"servers": {"allow": ["plain", "vikunja"]}, "labels": {"team": "LABEL"}},
+		"other": {"servers": {"allow": ["plain"]}, "labels": {"team": "LABEL"}}
+	},
+	"bots": {
+		"gary": {"role": "dev"},
+		"cody": {"role": "dev"},
+		"amy": {"role": "dev"},
+		"hiwy": {"role": "dev", "labels": {"team": "labelb"}},
+		"hermes": {"role": "other"},
+		"old": {"servers": ["vikunja"]}
+	}
+}`
+
+func TestAccessCmdInstance(t *testing.T) {
+	cfg := strings.ReplaceAll(accessInstanceConfig, "LABEL", "labela")
+	same := func(bots ...string) map[string]string {
+		files := map[string]string{}
+		for _, b := range bots {
+			files["svc-"+b+".token"] = "TOKENVALUE"
+		}
+		return files
+	}
+	servers := "allow  plain\nallow  vikunja\n"
+	tools := "tools  vikunja  deny admin_* (server)\n"
+	missing := "headers.Authorization: file secret \"DIR/svc-gary.token\": the file does not exist"
+	tests := map[string]struct {
+		bot   string
+		files map[string]string
+		code  int
+		want  string
+	}{
+		"shared with, sorted, without a bot that has no access": {"gary", same("gary", "cody", "amy", "hiwy", "hermes"), 0,
+			"bot gary role dev\n" + servers + "instance vikunja  ok shared with: amy, cody\n" + tools},
+		"other label: ok, not shared": {"hiwy", same("gary", "cody", "amy", "hiwy", "hermes"), 0,
+			"bot hiwy role dev\n" + servers + "instance vikunja  ok\n" + tools},
+		"other file content: not shared": {"gary", map[string]string{"svc-gary.token": "TOKENVALUE", "svc-cody.token": "TOKENVALUE2", "svc-amy.token": "TOKENVALUE3"}, 0,
+			"bot gary role dev\n" + servers + "instance vikunja  ok\n" + tools},
+		"the error of another bot does not count": {"gary", same("gary", "amy"), 0,
+			"bot gary role dev\n" + servers + "instance vikunja  ok shared with: amy\n" + tools},
+		"missing file: error, the rest is shown": {"gary", same("cody", "amy"), 1,
+			"bot gary role dev\n" + servers + "instance vikunja  error " + missing + "\n" + tools},
+		"no line for a server without variables or access": {"hermes", same("hermes"), 0,
+			"bot hermes role other\nallow  plain\ndeny   vikunja  not in allow (role other)\n"},
+		"legacy entry has no labels": {"old", same("old"), 1,
+			"bot old role - (list of servers in the bot entry)\ndeny   plain    not in the list (bot entry)\nallow  vikunja\n" +
+				"instance vikunja  error url: the bot has no label \"team\" and the reference has no default\n" + tools},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := accessVars(t, cfg, tc.bot, tc.files)
+			if code != tc.code {
+				t.Errorf("exit code = %d, want %d (stderr %q)", code, tc.code, errOut)
+			}
+			if diff := cmp.Diff(tc.want, out); diff != "" {
+				t.Errorf("output (-want +got):\n%s", diff)
+			}
+			for _, secret := range []string{"TOKENVALUE", "UPSTREAM", "labela", "labelb"} {
+				if strings.Contains(out+errOut, secret) {
+					t.Errorf("the output has %q:\n%s%s", secret, out, errOut)
+				}
+			}
+		})
+	}
+}
+
+// A bot without an entry and without a defaultRole may use every server.
+func TestAccessCmdInstanceWithoutEntry(t *testing.T) {
+	code, out, _ := accessVars(t, `{"mcpServers": {"v": {"url": "http://u/mcp?team=${bot.label.team:-none}"}}, "bots": {"old": {"servers": ["v"]}}}`, "nobody", nil)
+	want := "bot nobody role - (no entry: all servers allowed)\nallow  v\ninstance v  ok shared with: old\n"
+	if code != 0 || out != want {
+		t.Errorf("access = %d, %q; want 0, %q", code, out, want)
+	}
+}
+
+// A template that is out of service (here: a field written twice) is no "ok",
+// and its line has no value of the config or of the secret file.
+func TestAccessCmdInstanceOutOfService(t *testing.T) {
+	code, out, errOut := accessVars(t, `{"mcpServers": {"v": {"url": "http://UPSTREAM/mcp?n=${bot.name}", "idleMinutes": 1, "idleMinutes": 2,
+		"headers": {"Authorization": "Bearer ${file:DIR/svc-${bot.name}.token}"}}}}`, "gary", map[string]string{"svc-gary.token": "TOKENVALUE"})
+	if code != 1 || !strings.Contains(out, "\ninstance v  error ") || !strings.Contains(out, "idleMinutes") {
+		t.Errorf("access = %d, %q; want 1 and the error of the server", code, out)
+	}
+	for _, secret := range []string{"TOKENVALUE", "UPSTREAM"} {
+		if strings.Contains(out+errOut, secret) {
+			t.Errorf("the output has %q:\n%s%s", secret, out, errOut)
+		}
 	}
 }
