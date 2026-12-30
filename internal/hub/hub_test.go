@@ -496,6 +496,7 @@ func TestMapError(t *testing.T) {
 		{supervisor.ErrUnknownServer, false, CodeUnknownServer},
 		{supervisor.ErrConfig, false, CodeConfigError},
 		{supervisor.ErrWakeTimeout, false, CodeWakeTimeout},
+		{fmt.Errorf("%w: \"emulator\"", supervisor.ErrWakeConflict), false, CodeWakeConflict},
 		{supervisor.ErrServerDown, false, CodeServerDown},
 		{supervisor.ErrStopped, false, CodeServerDown},
 		{supervisor.ErrServerRemoved, false, CodeServerDown},

@@ -3,12 +3,14 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
 )
 
 // fakeContainers records container operations.
@@ -22,6 +24,21 @@ type fakeContainers struct {
 	startLost map[string]bool
 	// stopGate, when set, blocks every stop until it is closed.
 	stopGate chan struct{}
+	// runningErr makes Running fail for a container.
+	runningErr map[string]error
+}
+
+func (f *fakeContainers) Running(_ context.Context, name string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.running[name], f.runningErr[name]
+}
+
+func (f *fakeContainers) set(name string, running bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running[name] = running
+	f.runningErr = map[string]error{name: err}
 }
 
 func newFakeContainers(running ...string) *fakeContainers {
@@ -318,5 +335,53 @@ func TestPlainHTTPStaysAlwaysRunning(t *testing.T) {
 	}
 	if got := fc.log(); got != "" {
 		t.Errorf("container operations = %q, want none", got)
+	}
+}
+
+const conflictCfg = `{"mcpServers": {"w": {"url": "http://browser.test/mcp",
+	"wake": {"containers": ["db", "app"], "conflictsWith": ["emu"]}}}}`
+
+func TestWakeConflict(t *testing.T) {
+	tests := map[string]struct {
+		running []string
+		err     error
+		want    error
+		log     string
+	}{
+		"conflict runs":          {running: []string{"emu"}, want: ErrWakeConflict},
+		"own container runs too": {running: []string{"emu", "db", "app"}, want: ErrWakeConflict},
+		"conflict stopped":       {log: "start db, start app"},
+		"conflict unknown":       {err: fmt.Errorf("inspect: %w", dockerctl.ErrNoSuchContainer), log: "start db, start app"},
+		"query fails":            {err: errBoom, want: ErrServerDown},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fc := newFakeContainers(tt.running...)
+			if tt.err != nil {
+				fc.set("emu", false, tt.err)
+			}
+			h := newWakeHarness(t, fc, conflictCfg)
+			if err := h.sv.Wake(t.Context(), "w"); !errors.Is(err, tt.want) {
+				t.Fatalf("Wake() error = %v, want %v", err, tt.want)
+			}
+			if got := fc.log(); got != tt.log {
+				t.Errorf("container operations = %q, want %q", got, tt.log)
+			}
+		})
+	}
+}
+
+func TestWakeWorksAfterConflictEnded(t *testing.T) {
+	fc := newFakeContainers("emu")
+	h := newWakeHarness(t, fc, conflictCfg)
+	if _, err := h.sv.Call(t.Context(), "w", "echo", nil); !errors.Is(err, ErrWakeConflict) {
+		t.Fatalf("Call() error = %v, want ErrWakeConflict", err)
+	}
+	fc.set("emu", false, nil)
+	if _, err := h.sv.Call(t.Context(), "w", "echo", nil); err != nil {
+		t.Fatalf("Call() error = %v", err)
+	}
+	if got := fc.log(); got != "start db, start app" {
+		t.Errorf("container operations = %q, want start db, start app", got)
 	}
 }

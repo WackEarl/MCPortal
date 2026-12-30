@@ -99,12 +99,12 @@ func unlockEqual(a, b *Unlock) bool {
 }
 
 // wakeSettingsEqual compares the wake settings that take effect without a
-// restart (ready timeout and idle time).
+// restart (conflicting containers, ready timeout and idle time).
 func wakeSettingsEqual(a, b *Wake) bool {
 	if a == nil || b == nil {
 		return true // presence is part of the containers comparison
 	}
-	return a.ReadyTimeout == b.ReadyTimeout && a.IdleMinutes == b.IdleMinutes
+	return slices.Equal(a.ConflictsWith, b.ConflictsWith) && a.ReadyTimeout == b.ReadyTimeout && a.IdleMinutes == b.IdleMinutes
 }
 
 func sandboxEqual(a, b *Sandbox) bool {

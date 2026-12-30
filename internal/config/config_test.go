@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,19 +212,26 @@ func TestParseServerFieldErrors(t *testing.T) {
 
 func TestParseWake(t *testing.T) {
 	errs := map[string]string{
-		`{"command": "x", "wake": {"containers": ["c"]}}`:                                    "only supported for http",
-		`{"url": "http://x", "wake": true}`:                                                  "must be an object",
-		`{"url": "http://x", "wake": {"container": ["c"]}}`:                                  "must be an object",
-		`{"url": "http://x", "wake": {}}`:                                                    "1 to 8",
-		`{"url": "http://x", "wake": {"containers": []}}`:                                    "1 to 8",
-		`{"url": "http://x", "wake": {"containers": ["a","b","c","d","e","f","g","h","i"]}}`: "1 to 8",
-		`{"url": "http://x", "wake": {"containers": ["-bad"]}}`:                              "invalid container name",
-		`{"url": "http://x", "wake": {"containers": ["a/b"]}}`:                               "invalid container name",
-		`{"url": "http://x", "wake": {"containers": ["a", "a"]}}`:                            "twice",
-		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 0}}`:       "readyTimeoutSeconds",
-		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 601}}`:     "readyTimeoutSeconds",
-		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 0}}`:               "idleMinutes",
-		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 10081}}`:           "idleMinutes",
+		`{"command": "x", "wake": {"containers": ["c"]}}`:                                                            "only supported for http",
+		`{"url": "http://x", "wake": true}`:                                                                          "must be an object",
+		`{"url": "http://x", "wake": {"container": ["c"]}}`:                                                          "must be an object",
+		`{"url": "http://x", "wake": {}}`:                                                                            "1 to 8",
+		`{"url": "http://x", "wake": {"containers": []}}`:                                                            "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["a","b","c","d","e","f","g","h","i"]}}`:                         "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["-bad"]}}`:                                                      "invalid container name",
+		`{"url": "http://x", "wake": {"containers": ["a/b"]}}`:                                                       "invalid container name",
+		`{"url": "http://x", "wake": {"containers": ["a", "a"]}}`:                                                    "twice",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": []}}`:                                    "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": null}}`:                                  "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": "b"}}`:                                   "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["z"], "conflictsWith": ["a","b","c","d","e","f","g","h","i"]}}`: "1 to 8",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": ["-bad"]}}`:                              "invalid container name",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": ["b","b"]}}`:                             "twice",
+		`{"url": "http://x", "wake": {"containers": ["a"], "conflictsWith": ["a"]}}`:                                 "both",
+		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 0}}`:                               "readyTimeoutSeconds",
+		`{"url": "http://x", "wake": {"containers": ["a"], "readyTimeoutSeconds": 601}}`:                             "readyTimeoutSeconds",
+		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 0}}`:                                       "idleMinutes",
+		`{"url": "http://x", "wake": {"containers": ["a"], "idleMinutes": 10081}}`:                                   "idleMinutes",
 	}
 	for in, want := range errs {
 		cfg, err := Parse([]byte(`{"mcpServers": {"s": `+in+`}}`), env(nil))
@@ -541,5 +549,28 @@ func TestSandboxChangesRestart(t *testing.T) {
 	}
 	if got := Diff(base, parse("")); len(got) != 0 {
 		t.Errorf("Diff of equal configs = %+v", got)
+	}
+}
+
+func TestConflictsWithAppliesInPlace(t *testing.T) {
+	parse := func(wake string) *Config {
+		t.Helper()
+		cfg, err := Parse([]byte(`{"mcpServers": {"s": {"url": "http://x", "wake": `+wake+`}}}`), env(nil))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		return cfg
+	}
+	oldCfg := parse(`{"containers": ["a"]}`)
+	newCfg := parse(`{"containers": ["a"], "conflictsWith": ["b"]}`)
+	if got := newCfg.Servers["s"].Wake.ConflictsWith; !slices.Equal(got, []string{"b"}) {
+		t.Errorf("ConflictsWith = %q, want [b]", got)
+	}
+	want := []Change{{Name: "s", Kind: Update, Fields: []string{"wake"}}}
+	if diff := cmp.Diff(want, Diff(oldCfg, newCfg)); diff != "" {
+		t.Errorf("Diff() mismatch (-want +got):\n%s", diff)
+	}
+	if oldCfg.Servers["s"].StartHash() != newCfg.Servers["s"].StartHash() {
+		t.Error("StartHash() changed with conflictsWith")
 	}
 }
