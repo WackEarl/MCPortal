@@ -34,22 +34,21 @@ func TestEnsureClientTokenOfRevokedBot(t *testing.T) {
 // under its name, as with CreateClient; an existing bot keeps its own.
 func TestEnsureClientInheritsNothing(t *testing.T) {
 	s, clk := openFake(t)
-	ctx := t.Context()
 	leave := func(prefix string) {
 		t.Helper()
 		createList(t, s, clk, prefix+"-granted", "alpha", "a", "b")
 		grantList(t, s, prefix+"-granted")
-		if _, _, err := s.CreateRequest(ctx, newReq(prefix+"-open", "alpha", "other", 10, clk.Now())); err != nil {
+		if _, _, err := s.CreateRequest(t.Context(), newReq(prefix+"-open", "alpha", "other", 10, clk.Now())); err != nil {
 			t.Fatal(err)
 		}
 	}
 	count := func() (grants, open int) {
 		t.Helper()
-		g, err := s.ListGrants(ctx)
+		g, err := s.ListGrants(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := s.ListRequests(ctx, true)
+		r, err := s.ListRequests(t.Context(), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +60,7 @@ func TestEnsureClientInheritsNothing(t *testing.T) {
 	leave("stray")
 	clk.Advance(time.Second)
 	events = nil
-	if got, err := s.EnsureClient(ctx, "alpha", "hash", "pfx", "provision"); err != nil || got != ClientCreated {
+	if got, err := s.EnsureClient(t.Context(), "alpha", "hash", "pfx", "provision"); err != nil || got != ClientCreated {
 		t.Fatalf("EnsureClient() = %v, %v, want ClientCreated", got, err)
 	}
 	if g, r := count(); g != 0 || r != 0 {
@@ -73,7 +72,7 @@ func TestEnsureClientInheritsNothing(t *testing.T) {
 
 	leave("own")
 	events = nil
-	if got, err := s.EnsureClient(ctx, "alpha", "hash", "pfx", "provision"); err != nil || got != ClientUnchanged {
+	if got, err := s.EnsureClient(t.Context(), "alpha", "hash", "pfx", "provision"); err != nil || got != ClientUnchanged {
 		t.Fatalf("second EnsureClient() = %v, %v, want ClientUnchanged", got, err)
 	}
 	if g, r := count(); g != 2 || r != 1 || len(events) != 0 {

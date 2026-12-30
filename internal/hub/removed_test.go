@@ -29,6 +29,7 @@ func TestRemovedServerMessage(t *testing.T) {
 		unwant string
 	}{
 		{"removed", func(t *testing.T, sv *supervisor.Supervisor, _ func()) {
+			t.Helper()
 			if _, err := sv.Reload(t.Context(), parse(`{"mcpServers": {"other": {"command": "x"}}}`)); err != nil {
 				t.Fatal(err)
 			}

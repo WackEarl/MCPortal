@@ -16,7 +16,7 @@ func extraArguments(stderr io.Writer, rest []string, usage string) bool {
 	if len(rest) == 0 {
 		return false
 	}
-	fmt.Fprintf(stderr, "unexpected argument %q\n%s\n", rest[0], strings.TrimSuffix(usage, "\n"))
+	fmt.Fprintf(stderr, "unexpected argument %q\n%s\n", rest[0], strings.TrimSuffix(usage, "\n")) //nolint:gosec // len(rest) > 0 is checked above
 	return true
 }
 
