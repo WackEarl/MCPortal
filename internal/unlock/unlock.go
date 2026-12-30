@@ -214,6 +214,9 @@ type Options struct {
 	// CancelRetry is how long MCPortal keeps trying to cancel the run of a
 	// request it ended when the approval service cannot be reached. Default 1 h.
 	CancelRetry time.Duration
+	// AuditRetentionDays is how long audit entries and requests that are over
+	// are kept. 0 keeps them forever.
+	AuditRetentionDays int
 	// ClockSkew tolerates a clock difference to the approval service when
 	// checking that a run was created after its request. Default 1 min.
 	ClockSkew time.Duration
@@ -273,6 +276,8 @@ type Service struct {
 	submitting submissions
 	// holds keeps refused requests from being submitted again and again.
 	holds holds
+	// retention limits how often old audit entries are deleted.
+	retention retention
 }
 
 // New returns a Service.
@@ -1134,13 +1139,14 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 // tick runs one sweep and one poll. Goroutines started for OnGrantsEnded
-// are added to wg.
+// and for the retention sweep are added to wg.
 func (s *Service) tick(ctx context.Context, wg *sync.WaitGroup) {
 	ended, err := s.opts.Store.Sweep(ctx)
 	if err != nil {
 		s.log.Error("unlock sweep failed", "error", err.Error())
 	}
 	s.grantsEndedAsync(ctx, wg, append(ended, s.clampWindows(ctx)...))
+	s.pruneAsync(ctx, wg)
 	if s.opts.Approver == nil {
 		return
 	}

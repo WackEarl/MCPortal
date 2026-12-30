@@ -28,9 +28,12 @@ type Settings struct {
 	// MaxBotInstances (MCPORTAL_MAX_BOT_INSTANCES) is the most upstream instances
 	// of servers with bot variables (12.3b).
 	MaxBotInstances int
-	ChildUID        *uint32
-	ChildGID        *uint32
-	LogLevel        slog.Level
+	// AuditRetentionDays (MCPORTAL_AUDIT_RETENTION_DAYS) is how many days audit
+	// entries and unlock requests that are over are kept; 0 keeps them forever.
+	AuditRetentionDays int
+	ChildUID           *uint32
+	ChildGID           *uint32
+	LogLevel           slog.Level
 	// approk binding (all optional). Without URL and token the approk path
 	// is off; without the callback secret there is no callback endpoint and
 	// MCPortal only polls.
@@ -95,6 +98,12 @@ func (s *Settings) ParseOptions() []Option {
 // in memory as base64 while it is passed on, and the answer of a server that
 // sends it twice must stay below 256 MiB.
 const MaxFileLinksMB = 90
+
+// Limits of MCPORTAL_AUDIT_RETENTION_DAYS; 0 (never delete) is accepted too.
+const (
+	MinAuditRetentionDays = 7
+	MaxAuditRetentionDays = 3650
+)
 
 // MinMetricsTokenLength is the shortest accepted MCPORTAL_METRICS_TOKEN.
 const MinMetricsTokenLength = 16
@@ -171,6 +180,8 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	num(&s.MaxBodyMB, "MCPORTAL_MAX_BODY_MB", 64, 1, MaxBodyMB)
 	num(&s.FileLinksMB, "MCPORTAL_FILE_LINKS_MB", 0, 0, MaxFileLinksMB)
 	num(&s.MaxBotInstances, "MCPORTAL_MAX_BOT_INSTANCES", 64, 1, 4096)
+	var retention string
+	str(&retention, "MCPORTAL_AUDIT_RETENTION_DAYS", "365")
 	s.ChildUID = id("MCPORTAL_CHILD_UID")
 	s.ChildGID = id("MCPORTAL_CHILD_GID")
 	str(&s.ApprokURL, "MCPORTAL_APPROK_URL", "")
@@ -195,6 +206,9 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 	num(&s.BotBurst, "MCPORTAL_BOT_BURST", 200, 1, 100000)
 	num(&s.BotConcurrency, "MCPORTAL_BOT_CONCURRENCY", 64, 0, 100000)
 	if err != nil {
+		return nil, err
+	}
+	if s.AuditRetentionDays, err = parseRetention(retention); err != nil {
 		return nil, err
 	}
 	if s.UpdateCheck, err = parseSwitch(update); err != nil {
@@ -247,6 +261,16 @@ func LoadSettings(getenv GetenvFunc) (*Settings, error) {
 		return nil, fmt.Errorf("MCPORTAL_LOG_LEVEL: unknown level %q", level)
 	}
 	return s, nil
+}
+
+// parseRetention reads MCPORTAL_AUDIT_RETENTION_DAYS. A value outside the range
+// is an error and is not moved to a limit: it decides what is deleted.
+func parseRetention(v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err != nil || (n != 0 && (n < MinAuditRetentionDays || n > MaxAuditRetentionDays)) {
+		return 0, fmt.Errorf("MCPORTAL_AUDIT_RETENTION_DAYS must be 0 (never delete) or an integer from %d to %d", MinAuditRetentionDays, MaxAuditRetentionDays)
+	}
+	return n, nil
 }
 
 // checkMetrics validates the metrics settings.

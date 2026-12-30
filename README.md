@@ -264,6 +264,7 @@ Settings come from environment variables; every `NAME` also accepts `NAME_FILE` 
 | `MCPORTAL_SECRETS_DIR` | Directory of the files that `${file:/secrets/name}` in `mcp.json` may read (default `/secrets`; mount it read-only). See [Secrets from files](docs/deployment.md#secrets-from-files) |
 | `MCPORTAL_FILE_LINKS_MB` | Largest file in MiB (up to 90) that bots may upload and download over short-lived [file links](docs/deployment.md#file-links); needs `MCPORTAL_PUBLIC_URL`; off by default (0) |
 | `MCPORTAL_BOT_RATE`, `MCPORTAL_BOT_BURST`, `MCPORTAL_BOT_CONCURRENCY` | Per-bot limits (defaults 50 requests/s, burst 200, 64 concurrent; 0 = unlimited) |
+| `MCPORTAL_AUDIT_RETENTION_DAYS` | Days that audit entries and unlock requests that are over are kept (default 365, 7 to 3650; `0` = never delete). See [Retention](docs/deployment.md#retention) |
 | `MCPORTAL_IDLE_MINUTES` | Default idle time before a server sleeps (default 60) |
 | `MCPORTAL_DOCKER_URL` | Docker socket proxy for [container wake](docs/deployment.md#container-wake) |
 | `MCPORTAL_DOCKER_SANDBOX_URL` | Separate Docker socket proxy for the [Docker sandbox](docs/deployment.md#docker-sandbox) (`type: "docker"`) |
