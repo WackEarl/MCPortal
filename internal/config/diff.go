@@ -95,7 +95,7 @@ func unlockEqual(a, b *Unlock) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.MaxMinutes == b.MaxMinutes && a.LockUnlessReadOnly == b.LockUnlessReadOnly && slices.Equal(a.Tools, b.Tools) && reflect.DeepEqual(a.Rules, b.Rules)
+	return a.MaxMinutes == b.MaxMinutes && a.ToolLimit() == b.ToolLimit() && a.LockUnlessReadOnly == b.LockUnlessReadOnly && slices.Equal(a.Tools, b.Tools) && reflect.DeepEqual(a.Rules, b.Rules)
 }
 
 // wakeSettingsEqual compares the wake settings that take effect without a
