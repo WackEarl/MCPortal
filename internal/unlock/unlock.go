@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/WackEarl/mcportal/internal/clock"
+	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/store"
 )
 
@@ -89,10 +90,15 @@ type deniedKey struct{ bot, server, tool string }
 type ApprovalRequest struct {
 	RequestID string
 	Server    string
-	Tool      string
-	Minutes   int
-	Code      string
-	Bot       string
+	// Tool is the one tool of the request; empty if it names several (Tools).
+	Tool string
+	// Tools are the tools of a time window for more than one. An approval
+	// service that cannot show all of them must refuse the request
+	// (ErrToolsNotShown).
+	Tools   []string
+	Minutes int
+	Code    string
+	Bot     string
 	// Arguments are the canonical arguments of a single call: the bytes that
 	// are hashed and that the password page shows. Empty for a time window
 	// and when they are too large to keep (see ArgsSize). They are only
@@ -170,6 +176,9 @@ var (
 	// ErrRefusedForNow: the approval service refused the request and will
 	// not accept it at once either, but may later.
 	ErrRefusedForNow = errors.New("approval request refused for now")
+	// ErrToolsNotShown: the approval service cannot show a list of tools, so
+	// it is not asked about one.
+	ErrToolsNotShown = errors.New("the approval service cannot show a list of tools")
 )
 
 // Limits returns the current unlock settings of a server: whether it is
@@ -184,6 +193,9 @@ type Options struct {
 	// Approver is optional; without it requests are decided through the CLI.
 	Approver Approver
 	Limits   Limits
+	// MaxTools returns how many tools one request for a server may name now
+	// (maxTools). nil allows config.MaxUnlockTools.
+	MaxTools func(server string) int
 	// ToolLocked says whether a tool of a server is locked. A time window
 	// is refused for a tool that is not. nil accepts any tool name.
 	ToolLocked func(server, tool string) bool
@@ -216,6 +228,9 @@ func (o *Options) defaults() {
 	}
 	if o.Limits == nil {
 		o.Limits = func(string) (int, bool) { return 0, false }
+	}
+	if o.MaxTools == nil {
+		o.MaxTools = func(string) int { return config.MaxUnlockTools }
 	}
 	def := func(d *time.Duration, v time.Duration) {
 		if *d <= 0 {
@@ -517,13 +532,16 @@ func (s *Service) submitOnce(ask, record context.Context, r store.UnlockRequest,
 	actx, cancel := context.WithTimeout(ask, s.opts.ApproverTimeout)
 	defer cancel()
 	run, err := s.opts.Approver.Request(actx, ApprovalRequest{
-		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
+		RequestID: r.ID, Server: r.Server, Tool: r.Tool, Tools: r.Tools, Minutes: r.Minutes, Code: r.Code, Bot: r.Bot,
 		Arguments: r.Arguments, ArgsSize: r.ArgsSize, Reason: r.Reason,
 		TTL: r.ExpiresAt.Sub(s.opts.Clock.Now()),
 	})
 	if err != nil {
 		s.log.Warn("approval request failed", "bot", r.Bot, "server", r.Server, "request", r.ID, "error", err.Error())
 		switch {
+		case errors.Is(err, ErrToolsNotShown):
+			s.holds.add(r.ID, time.Time{}, toolsNotShown)
+			return submission{r, toolsNotShown}
 		case errors.Is(err, ErrRefusedForGood), errors.Is(err, ErrArgumentsNotShown):
 			s.holds.add(r.ID, time.Time{}, refusedForGood)
 			return submission{r, refusedForGood}
@@ -633,9 +651,12 @@ func (s *Service) reconcileEarly(ctx context.Context, runID string) {
 type Ask struct {
 	Bot    string
 	Server string
-	// Tool is the tool the time window is for. It is required: the window
-	// covers this tool and no other.
+	// Tool is the tool the time window is for. It or Tools is required: the
+	// window covers this tool and no other.
 	Tool string
+	// Tools names several tools for one request, at most maxTools of the
+	// server; nil if Tool is used. A list of one is the same as Tool.
+	Tools []string
 	// Minutes is the wished duration; nil means the default (60, capped).
 	Minutes *int
 	// Reason is the optional text of the bot about what it needs the unlock
@@ -647,13 +668,14 @@ type Ask struct {
 // Status answers request_unlock.
 type Status struct {
 	// Granted is set when the bot already holds a time-window grant for the
-	// tool.
+	// tool, or for every tool of the list; UnlockedUntil is then the end of the
+	// first one to end.
 	Granted       bool
 	UnlockedUntil time.Time
 	Request       store.UnlockRequest
 	Capped        bool // the wished duration was capped to maxMinutes
 	// Other is set when the pending request is not the one asked for (a
-	// request for another tool, or for a single call): only one request per
+	// request for another tool or list, or for a single call): only one request per
 	// bot and server is open at a time.
 	Other         bool
 	ApprovalError string
@@ -661,7 +683,8 @@ type Status struct {
 
 // RequestUnlock returns the bot's active time window for the tool or the
 // pending request for the server, creating one for the tool if none is open.
-// The tool is required and must be locked (a wildcard is no tool).
+// The tool is required and must be locked (a wildcard is no tool). A request
+// for several tools is one request: the operator grants all of them or none.
 func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	maxMinutes, locked := s.opts.Limits(a.Server)
 	if !locked {
@@ -679,14 +702,15 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if minutes <= 0 {
 		return Status{}, fmt.Errorf("%w: single-call unlocks are requested by calling the tool itself", ErrNotAllowed)
 	}
-	if err := s.checkTool(a.Server, a.Tool); err != nil {
+	tools, err := s.askedTools(a)
+	if err != nil {
 		return Status{}, err
 	}
 	reason, err := CleanReason(a.Reason)
 	if err != nil {
 		return Status{}, err
 	}
-	until, ok, err := s.windowUntil(ctx, a.Bot, a.Server, a.Tool)
+	until, ok, err := s.allWindowsUntil(ctx, a.Bot, a.Server, tools)
 	if err != nil {
 		return Status{}, err
 	}
@@ -696,16 +720,58 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 	if err := s.cooldown(ctx, a.Bot, a.Server); err != nil {
 		return Status{}, err
 	}
-	r, created, err := s.opts.Store.CreateRequest(ctx, store.UnlockRequest{
-		ID: newID(), Code: newCode(), Bot: a.Bot, Server: a.Server, Tool: a.Tool, Minutes: minutes,
+	next := store.UnlockRequest{
+		ID: newID(), Code: newCode(), Bot: a.Bot, Server: a.Server, Minutes: minutes,
 		ExpiresAt: s.opts.Clock.Now().Add(s.opts.RequestTTL), Reason: reason,
-	})
+	}
+	if len(tools) == 1 {
+		next.Tool = tools[0]
+	} else {
+		next.Tools = tools
+	}
+	r, created, err := s.opts.Store.CreateRequest(ctx, next)
 	if err != nil {
 		return Status{}, err
 	}
 	st.Request, st.ApprovalError = s.submit(ctx, r, false)
-	st.Other = !created && (r.Tool != a.Tool || r.Minutes == 0)
+	st.Other = !created && (r.Minutes == 0 || !sameTools(r.AllTools(), tools))
 	return st, nil
+}
+
+// askedTools returns the tools that a asks for, each of them checked: one, or
+// the list.
+func (s *Service) askedTools(a Ask) ([]string, error) {
+	tools := []string{a.Tool}
+	if a.Tools != nil {
+		if a.Tool != "" {
+			return nil, fmt.Errorf("%w: give \"tool\" or \"tools\", not both", ErrNotAllowed)
+		}
+		if err := CheckToolList(a.Tools, s.opts.MaxTools(a.Server)); err != nil {
+			return nil, err
+		}
+		tools = a.Tools
+	}
+	for _, tool := range tools {
+		if err := s.checkTool(a.Server, tool); err != nil {
+			return nil, err
+		}
+	}
+	return tools, nil
+}
+
+// allWindowsUntil returns when the first of the bot's time windows for tools
+// ends; ok is false unless it holds one for each of them.
+func (s *Service) allWindowsUntil(ctx context.Context, bot, server string, tools []string) (first time.Time, ok bool, _ error) {
+	for i, tool := range tools {
+		until, ok, err := s.windowUntil(ctx, bot, server, tool)
+		if err != nil || !ok {
+			return time.Time{}, false, err
+		}
+		if i == 0 || until.Before(first) {
+			first = until
+		}
+	}
+	return first, true, nil
 }
 
 // checkTool refuses a time window for no tool, for a wildcard, and (when the
@@ -713,7 +779,7 @@ func (s *Service) RequestUnlock(ctx context.Context, a Ask) (Status, error) {
 func (s *Service) checkTool(server, tool string) error {
 	switch {
 	case tool == "":
-		return fmt.Errorf("%w: a time window covers one tool, so a tool is required", ErrNotAllowed)
+		return fmt.Errorf("%w: a time window covers the tools it names, so a tool is required", ErrNotAllowed)
 	case strings.Contains(tool, "*"):
 		return fmt.Errorf("%w: \"tool\" must be the name of one tool, not a pattern", ErrNotAllowed)
 	case s.opts.ToolLocked != nil && !s.opts.ToolLocked(server, tool):
@@ -850,6 +916,12 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 	// arguments (or, if the sweep has not ended it yet, is past its end) and
 	// must answer "not pending", which the store does.
 	if grant && r.State == store.StatePending && r.ExpiresAt.After(s.opts.Clock.Now()) {
+		if problem := s.listProblem(r); problem != "" {
+			if err := s.opts.Store.EndRequest(ctx, r.ID, via, "not granted: "+problem); err != nil {
+				return r, err
+			}
+			return r, fmt.Errorf("%w: %s; the request has ended and the bot has to ask again", ErrNotAllowed, problem)
+		}
 		window := r.Minutes > 0 || minutes != nil && *minutes > 0
 		if problem := s.noEffect(r.Server, window); problem != "" {
 			return r, fmt.Errorf("%w: %s", ErrNotAllowed, problem)
@@ -865,6 +937,25 @@ func (s *Service) Decide(ctx context.Context, requestID string, grant bool, minu
 		d.Window = r.Minutes == 0 && minutes != nil && *minutes > 0
 	}
 	return s.opts.Store.Decide(ctx, d)
+}
+
+// listProblem says why the list of tools of r cannot be granted any more under
+// the current settings, or "": it is longer than maxTools, or one of its tools
+// is not locked. Nothing is granted in part, so the request ends then, whichever
+// way the approval comes. A request for one tool has no such problem.
+func (s *Service) listProblem(r store.UnlockRequest) string {
+	if len(r.Tools) == 0 {
+		return ""
+	}
+	if limit := s.opts.MaxTools(r.Server); len(r.Tools) > limit {
+		return fmt.Sprintf("the request names %d tools, but server %q allows only %d in one request now", len(r.Tools), r.Server, limit)
+	}
+	for _, tool := range r.Tools {
+		if s.opts.ToolLocked != nil && !s.opts.ToolLocked(r.Server, tool) {
+			return fmt.Sprintf("tool %q of server %q is not locked any more", tool, r.Server)
+		}
+	}
+	return ""
 }
 
 // noEffect says why a grant for server would change nothing, or "": the server
@@ -969,6 +1060,11 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "approval did not match: "+problem)
 			break
 		}
+		if problem := s.listProblem(r); problem != "" {
+			s.log.Warn("approval of a list of tools that is not allowed any more; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
+			err = s.opts.Store.EndRequest(ctx, r.ID, "approk", "not granted: "+problem)
+			break
+		}
 		if problem := s.noEffect(r.Server, r.Minutes > 0); problem != "" {
 			// Left open, the sweeper would read the same run again and again.
 			s.log.Warn("approval would have no effect; not granted", "bot", r.Bot, "server", r.Server, "request", r.ID, "problem", problem)
@@ -980,7 +1076,7 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 		_, err = s.opts.Store.Decide(ctx, d)
 		if err == nil {
 			s.log.Info("unlock granted", "via", "approk", "trigger", string(triggerOf(ctx)), "kind", r.GrantKind(),
-				"bot", r.Bot, "server", r.Server, "tool", r.Tool, "request", r.ID)
+				"bot", r.Bot, "server", r.Server, "tool", r.ToolNames(), "request", r.ID)
 		}
 	case Rejected:
 		_, err = s.opts.Store.Decide(ctx, store.Decision{RequestID: r.ID, Via: "approk", Actor: "approk", Detail: out.Detail})
@@ -998,7 +1094,7 @@ func (s *Service) apply(ctx context.Context, r store.UnlockRequest, out Outcome)
 // Duration and binding always come from the record, never from approk.
 func (s *Service) mismatch(r store.UnlockRequest, out Outcome) string {
 	want := map[string]string{
-		"server": r.Server, "minutes": strconv.Itoa(r.Minutes), "tool": r.Tool, "code": r.Code, "bot": r.Bot,
+		"server": r.Server, "minutes": strconv.Itoa(r.Minutes), "tool": r.Tool, "tools": strings.Join(r.Tools, ToolSeparator), "code": r.Code, "bot": r.Bot,
 	}
 	for k, v := range want {
 		if out.Params[k] != v {
