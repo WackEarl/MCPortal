@@ -13,13 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > - The whole config is invalid: `"bots": null`.
 > - MCPortal does not start: a `NAME_FILE` whose file is empty or holds only white space.
 >
-> With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours).
+> With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours). For requests with several tools, add the parameter `tools` to the unlock action in approk (`docs/approk.md`) **before** you update MCPortal. Without it such requests are not sent to approk; everything else works as before.
+>
+> The database is migrated at the start (migration 0010, one new column, additive), and an older version cannot open it afterwards: back up `/data` first; the way back is the backup. An older version also refuses a server whose `unlock` has `maxTools`.
 
 ### Added
 
 - File links: bots upload files for a tool and download the files of an answer with `curl`, so that no base64 goes through the model. The new meta-tool `create_upload` gives a one-time link; the reference that the upload returns stands for the base64 of the file in the arguments of `call_tool`, and `filesAsLinks` replaces the images, audio and binary resources of an answer by links. Filters, call limits, unlocks and the audit log work as for any call. Off by default; turn it on with `MCPORTAL_FILE_LINKS_MB` (up to 90). SPEC 12.13.
 - `redactResults` on a server takes the values of the fields you name out of what its tools answer, in JSON and in text such as YAML, also in files that a bot downloads and in the errors of the server. An answer that cannot be redacted is withheld with the new error code `result_withheld`. Off by default. A bot that writes a redacted answer back overwrites the real value with the placeholder. SPEC 12.14.
 - Server type `download`: `"type": "download"` in `mcp.json` gives bots one tool, `download_file`, that loads a file from the hosts you list straight into the directories you list, so the file goes neither through the model nor through base64. HTTPS and public addresses only; size, time and redirects are limited, and every loaded file is in the audit log as `file_fetched`. Without such an entry nothing changes. SPEC 12.15.
+- `request_unlock` takes a list `tools` instead of `tool`: a bot asks once for up to eight locked tools of one server and the operator approves once, all or none. The password page, the CLI and approk show every name, each tool gets a grant of its own, and an event for the request has `tools` instead of `tool`. `unlock.maxTools` (1 to 8, default 8) sets the limit per server. SPEC 7.1.
 
 ### Changed
 

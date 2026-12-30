@@ -9,6 +9,7 @@ params:
   - {name: server,  type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: minutes, type: int, min: 0, max: 240, required: true, description: "0 = only this one call"}
   - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
+  - {name: tools,   type: string, pattern: '^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$', default: "", description: "Names of all tools of a request for more than one; tool is empty then"}
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: arguments, type: string, max_len: 8192, default: "", description: "Arguments of a single call, shown to the approver; display only"}

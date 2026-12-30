@@ -314,7 +314,8 @@ It only ever creates: a password or bot that exists is left alone (log line `alr
 <td width="50%" valign="top">
 
 **🔐 Locked servers**
-- Grants for one tool for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
+- Grants per tool for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
+- One request and one approval for several tools of a server
 - One open request per bot and server, deny cooldown
 - Audit log of every request, decision and call (`mcportal audit`)
 - Emergency path on the command line (`mcportal unlock`)

@@ -37,7 +37,7 @@ Out of scope: a deployment that ignores [docs/deployment.md](docs/deployment.md)
 
 With the approk binding on (`MCPORTAL_APPROK_*`), whoever may approve runs of the `mcportal-unlock` action in approk, or controls approk itself, can unlock servers. That is intended, but it is a second path next to the password page. The binding limits it:
 
-- approk can only approve unlocks that a bot requested at MCPortal before; MCPortal binds the run to its own request and checks the run's parameters,
+- approk can only approve unlocks that a bot requested at MCPortal before; MCPortal binds the run to its own request and checks the run's parameters; a request for several tools is only sent if approk can show all of them,
 - a callback alone is never enough: MCPortal verifies its signature and reads the run back from approk's API,
 - the duration is capped by the server's `maxMinutes`,
 - the audit log shows for every grant whether it came from approk, the password page or the CLI.
