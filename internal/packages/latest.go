@@ -3,12 +3,12 @@ package packages
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 )
 
 // Latest asks the registry for the newest stable version of a package. It
-// installs nothing. A PyPI package is looked up for the interpreter of ref.
+// installs nothing. A PyPI package is looked up for the interpreter of ref. npm
+// and uv run in "/", so that they find no settings in the working directory.
 func (m *Manager) Latest(ctx context.Context, ref Ref) (string, error) {
 	spec := ref.Spec
 	ctx, cancel := context.WithTimeout(ctx, m.timeout)
@@ -18,7 +18,7 @@ func (m *Manager) Latest(ctx context.Context, ref Ref) (string, error) {
 		// Resolving the bare name gives the newest version that fits the
 		// interpreter and is not a pre-release.
 		out, err := m.run.Run(ctx, Cmd{
-			Dir: os.TempDir(), Name: "uv", Env: m.installerEnv(), Stdin: spec.Name + "\n",
+			Dir: "/", Name: "uv", Env: m.installerEnv(), Stdin: spec.Name + "\n",
 			Args: []string{"pip", "compile", "--no-header", "--no-annotate", "--python-version", m.pythonOf(ref), "-"},
 		})
 		if err != nil {
@@ -32,7 +32,7 @@ func (m *Manager) Latest(ctx context.Context, ref Ref) (string, error) {
 		return "", fmt.Errorf("%w: no version of %s found", ErrInstall, spec.Name)
 	default:
 		out, err := m.run.Run(ctx, Cmd{
-			Dir: os.TempDir(), Name: "npm", Env: m.installerEnv(),
+			Dir: "/", Name: "npm", Env: m.installerEnv(),
 			Args: []string{"view", spec.Name, "version", "--loglevel=error"},
 		})
 		if err != nil {

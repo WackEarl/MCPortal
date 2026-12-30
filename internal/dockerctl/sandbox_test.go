@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,6 +193,38 @@ func TestPullImage(t *testing.T) {
 	}
 	if err := c.PullImage(t.Context(), "example/server:latest"); err == nil {
 		t.Error("PullImage() of a tag succeeded; only digests are pulled")
+	}
+}
+
+// The progress of a large image is read to its end, however long it is; only a
+// single line has a limit.
+func TestPullImageLongProgress(t *testing.T) {
+	// Longer than the lines of Docker, so that the test is fast with -race.
+	progress := `{"status":"Downloading","progress":"` + strings.Repeat("=", 16<<10) + `"}` + "\r\n"
+	for name, tc := range map[string]struct {
+		lines   int // of progress before end
+		end     string
+		wantErr string // empty: the pull succeeds
+	}{
+		"success after 20 MiB":     {20<<20/len(progress) + 1, `{"status":"Status: Downloaded newer image"}` + "\n", ""},
+		"error line after 20 MiB":  {20<<20/len(progress) + 1, `{"error":"no space left on device"}` + "\n", "no space left on device"},
+		"line over 1 MiB":          {1, `{"status":"` + strings.Repeat("x", 1<<20) + `"}` + "\n", "too long"},
+		"line just under 1 MiB":    {1, `{"status":"` + strings.Repeat("x", 1<<20-64) + `"}` + "\n", ""},
+		"last line cut off":        {1, `{"status":"Downl`, "unexpected end of JSON"},
+		"last line without a \\n":  {1, `{"error":"manifest unknown"}`, "manifest unknown"},
+		"empty lines are no error": {1, "\n\r\n" + `{"status":"done"}` + "\n\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, strings.Repeat(progress, tc.lines)+tc.end)
+			}))
+			defer srv.Close()
+			err := New(srv.URL, nil).PullImage(t.Context(), testImage)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("PullImage() error = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

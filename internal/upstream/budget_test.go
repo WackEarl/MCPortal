@@ -146,6 +146,38 @@ func TestStartBudgetPullCarriesOn(t *testing.T) {
 	}
 }
 
+// A sleep or a reload ends the context of the session that asked for the pull,
+// not the pull: Docker would throw away what it has loaded so far.
+func TestPullSurvivesCancel(t *testing.T) {
+	d := fakedocker.New(t)
+	release := d.GatePulls()
+	c := NewConnector(sandboxOpts(d))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Connect(ctx, sandboxServer(), 30*time.Second)
+		errc <- err
+	}()
+	waitFor(t, "the pull to start", func() bool { return pulls(d) == 1 })
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Connect() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Connect() waits for the pull after its context was cancelled")
+	}
+	// Were the pull tied to ctx, its request would end now.
+	time.Sleep(100 * time.Millisecond)
+	release()
+	waitFor(t, "the pull to finish", func() bool { return d.HasImage(sandboxImage) })
+	if n := pulls(d); n != 1 {
+		t.Errorf("pulls = %d, want 1", n)
+	}
+}
+
 // A pull that fails after its caller gave up is still logged.
 func TestStartBudgetLatePullFailureIsLogged(t *testing.T) {
 	d := fakedocker.New(t)

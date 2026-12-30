@@ -485,6 +485,67 @@ func TestCheckRequirements(t *testing.T) {
 	}
 }
 
+// npm and uv work in "/" or in the install directory, and the user
+// configuration of npm is the operator's file or none, never the one in HOME.
+func TestInstallerIgnoresNpmrc(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want []string
+	}{
+		"default":        {nil, []string{"NPM_CONFIG_USERCONFIG=/dev/null"}},
+		"operator":       {map[string]string{"NPM_CONFIG_USERCONFIG": "/config/npmrc"}, []string{"NPM_CONFIG_USERCONFIG=/config/npmrc"}},
+		"lower case":     {map[string]string{"npm_config_userconfig": "/config/npmrc"}, []string{"npm_config_userconfig=/config/npmrc"}},
+		"empty is unset": {map[string]string{"NPM_CONFIG_USERCONFIG": ""}, []string{"NPM_CONFIG_USERCONFIG=/dev/null"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeRunner(t)
+			var cmds []Cmd
+			f.before = func(c Cmd) {
+				if c.Name == "npm" || c.Name == "uv" {
+					cmds = append(cmds, c)
+				}
+			}
+			dir := filepath.Join(t.TempDir(), "packages")
+			m := New(t.Context(), Options{Dir: dir, Runner: f, Lookup: func(k string) (string, bool) {
+				if k == "HOME" {
+					return "/cache/home", true
+				}
+				v, ok := tc.env[k]
+				return v, ok
+			}})
+			defer m.Close()
+			ref := npmRef("tool", "1.0.0", "")
+			if _, err := m.Latest(t.Context(), ref); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Latest(t.Context(), pypiRef("tool", "1.0", "", "")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Ensure(t.Context(), ref); err != nil {
+				t.Fatal(err)
+			}
+			wantDirs := []string{"/", "/", m.Dir(ref)}
+			if len(cmds) != len(wantDirs) {
+				t.Fatalf("commands = %+v, want npm view, uv pip compile and npm install", cmds)
+			}
+			for i, c := range cmds {
+				if c.Dir != wantDirs[i] {
+					t.Errorf("%s %s runs in %q, want %q", c.Name, c.Args[0], c.Dir, wantDirs[i])
+				}
+				var got []string
+				for _, e := range c.Env {
+					if k, _, _ := strings.Cut(e, "="); strings.EqualFold(k, "NPM_CONFIG_USERCONFIG") {
+						got = append(got, e)
+					}
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%s %s: user configuration %q, want %q", c.Name, c.Args[0], got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestLatest(t *testing.T) {
 	f := newFakeRunner(t)
 	m := newTestManager(t, f)

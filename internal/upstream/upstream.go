@@ -48,6 +48,9 @@ var (
 	// ErrRequestTooLarge: an HTTP server refused a request with status 413; it
 	// did not read it, and the session is still usable.
 	ErrRequestTooLarge = errors.New("request too large for the server")
+
+	// errSessionClosed is what a call gets that Close ended.
+	errSessionClosed = fmt.Errorf("%w: the session was closed", ErrTransport)
 )
 
 // DefaultMaxResultBytes is the largest answer of a stdio or docker server when
@@ -161,6 +164,10 @@ type Session struct {
 	done      chan struct{}
 	closing   sync.Once
 	closeErr  error
+
+	// calls ends when Close begins, and every running call with it.
+	calls    context.Context
+	endCalls context.CancelFunc
 }
 
 // Connector creates sessions.
@@ -258,6 +265,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		return nil, fmt.Errorf("%w: handshake failed: %s", ErrTransport, failureCause(scrub, err, exit))
 	}
 	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, kid: kid, closeIdle: closeIdle, scrub: scrub, done: make(chan struct{})}
+	s.calls, s.endCalls = context.WithCancel(context.WithoutCancel(ctx)) // ended by Close only
 	// Ends when the session ends: on Close, on a broken connection or when
 	// the child exits.
 	go func() {
@@ -393,8 +401,21 @@ func (s *Session) Stderr() string {
 	return s.kid.stderrText()
 }
 
+// untilClosed returns a context for one call: it ends with ctx, with cancel, or
+// with errSessionClosed as its cause when the session is closed.
+func (s *Session) untilClosed(ctx context.Context) (context.Context, context.CancelCauseFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(s.calls, func() { cancel(errSessionClosed) })
+	return ctx, func(cause error) {
+		stop()
+		cancel(cause)
+	}
+}
+
 // Tools lists all tools, following pagination.
 func (s *Session) Tools(ctx context.Context) ([]*mcp.Tool, error) {
+	ctx, cancel := s.untilClosed(ctx)
+	defer cancel(nil)
 	var out []*mcp.Tool
 	for t, err := range s.cs.Tools(ctx, nil) {
 		if err != nil {
@@ -413,6 +434,8 @@ func (s *Session) Tools(ctx context.Context) ([]*mcp.Tool, error) {
 // that says that the connection or the session is gone, a timeout or a
 // transport failure make Ping fail.
 func (s *Session) Ping(ctx context.Context) error {
+	ctx, cancel := s.untilClosed(ctx)
+	defer cancel(nil)
 	var err error
 	if s.usesDiscover() {
 		_, err = s.cs.Discover(ctx, nil)
@@ -450,10 +473,11 @@ func answered(err error) bool {
 }
 
 // Call calls a tool. The call is aborted with ErrCallTimeout when neither a
-// result nor a progress notification arrives within idle.
+// result nor a progress notification arrives within idle, and with ErrTransport
+// when the session is closed.
 func (s *Session) Call(ctx context.Context, name string, args any, idle time.Duration) (*mcp.CallToolResult, error) {
 	token := s.progress.newToken()
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := s.untilClosed(ctx)
 	defer cancel(nil)
 	timer := s.clock.AfterFunc(idle, func() { cancel(ErrCallTimeout) })
 	defer timer.Stop()
@@ -472,13 +496,26 @@ func (s *Session) Call(ctx context.Context, name string, args any, idle time.Dur
 	return res, nil
 }
 
-// Close ends the session. A stdio child gets its stdin closed, then SIGTERM
-// to its process group, then SIGKILL, each after the grace period. Close
-// returns early when ctx is done, after killing the process group.
+// Close ends the session and first the calls that still run on it, with
+// ErrTransport. A stdio child gets its stdin closed, then SIGTERM to its
+// process group, then SIGKILL, each after the grace period. Close returns early
+// when ctx is done, after killing the process group.
 func (s *Session) Close(ctx context.Context) error {
 	s.closing.Do(func() {
-		if err := s.cs.Close(); err != nil {
-			s.closeErr = errors.New(s.scrub.text(err.Error()))
+		// The SDK waits for the running calls, however long they take.
+		s.endCalls()
+		closed := make(chan error, 1)
+		go func() { closed <- s.cs.Close() }()
+		select {
+		case err := <-closed:
+			if err != nil {
+				s.closeErr = errors.New(s.scrub.text(err.Error()))
+			}
+		case <-ctx.Done():
+			// Something still holds the connection, for example a child that
+			// does not read its input. The shutdown below kills the child, which
+			// breaks the connection and ends the goroutine.
+			s.closeErr = fmt.Errorf("close the session: %w", ctx.Err())
 		}
 		if s.kid != nil {
 			s.kid.shutdown(ctx)
@@ -491,9 +528,12 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 // classify maps SDK errors to ErrProtocol, ErrRequestTooLarge or ErrTransport. Context errors of
-// the caller are returned unchanged. The result is built from parts without
+// the caller are returned unchanged; the end of the session is an ErrTransport. The result is built from parts without
 // the configured values (see scrubber).
 func (s *Session) classify(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errSessionClosed) {
+		return errSessionClosed
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

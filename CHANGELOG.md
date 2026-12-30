@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
 - An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
 - An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
+- npm of the package install reads only the configuration that the operator sets. `/cache/home/.npmrc` is no longer read when a `package` is installed or looked up. If you keep a private registry there, put the settings into a file that the servers cannot write to and name it in `NPM_CONFIG_USERCONFIG`; `NPM_CONFIG_REGISTRY` works as before (`docs/deployment.md`).
 
 ### Fixed
 
@@ -45,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commands refuse arguments and options that they do not take, with exit code 2 and a message. Before, `mcportal validate new.json` checked the default config and reported success, and `mcportal unlock revoke --server S --tool T` ended the grants of every tool of the server. A script that passes such an extra argument now fails; use `--config FILE` for another config.
 - `mcportal audit --limit 0` says what is wrong, and the flag help of `pin approve --hash` asks for the whole hash.
 - `mcportal parity` follows no redirect to another origin, so its tokens stay with the two hubs you name. This now includes `http` to `https` on the same host: give the `https` address.
+- The pull of a sandbox image is no longer cut off after 16 MiB of progress messages, which stopped the download of large images. Only a single message has a limit (1 MiB); the time limit of 30 minutes stays.
+- After a reload, a removal or a sleep, a call that still runs after 30 seconds is ended, and the old process or container with it. Before, the old process went on with the old configuration until the call was done.
 
 ## [1.2.3] - 2026-12-29
 
