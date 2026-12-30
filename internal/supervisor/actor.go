@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,9 @@ type lease struct {
 	ended      chan struct{} // closed when the session is completely gone
 	inflight   int
 	drain      clock.Timer // set while draining
+	// asleep: the session ends because the server was put to sleep. Set by the
+	// actor before the session is closed, read by the calls that used it.
+	asleep atomic.Bool
 }
 
 type connectResult struct {
@@ -657,6 +661,9 @@ func (a *actor) sleep(ctx context.Context) {
 	}
 	a.cancelConnect(ErrServerDown)
 	stopTimer(&a.backoff)
+	if a.current != nil {
+		a.current.asleep.Store(true)
+	}
 	a.detach(ctx)
 	a.setStatus(StatusSleeping)
 }

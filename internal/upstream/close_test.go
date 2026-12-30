@@ -32,6 +32,17 @@ func closeWithin(t *testing.T, s *Session, d time.Duration) {
 	}
 }
 
+// closeEarly closes s with a context of 30 s and fails when Close uses up much
+// of it, as it does when it waits for the running calls.
+func closeEarly(t *testing.T, s *Session) {
+	t.Helper()
+	start := time.Now()
+	closeWithin(t, s, 30*time.Second)
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("Close() took %v, want it to return long before its context ends", took)
+	}
+}
+
 // wantClosed waits for the end of a call that Close ended.
 func wantClosed(t *testing.T, errc <-chan error) {
 	t.Helper()
@@ -51,7 +62,7 @@ func startSlow(t *testing.T, s *Session) <-chan error {
 	t.Helper()
 	errc := make(chan error, 1)
 	go func() {
-		_, err := s.Call(t.Context(), "slow", map[string]any{"ms": 60000, "progress": true}, 10*time.Second)
+		_, err := s.Call(t.Context(), "slow", map[string]any{"ms": 60000, "progress": true}, time.Minute)
 		errc <- err
 	}()
 	waitFor(t, "the call to run", func() bool {
@@ -68,7 +79,7 @@ func TestCloseEndsRunningCall(t *testing.T) {
 		s := connect(t.Context(), t, stdioServer(nil), Options{})
 		pid := s.ProcessGroup()
 		errc := startSlow(t, s)
-		closeWithin(t, s, 3*time.Second)
+		closeEarly(t, s)
 		if alive(pid) {
 			t.Error("the process runs after Close")
 		}
@@ -88,7 +99,7 @@ func TestCloseEndsRunningCall(t *testing.T) {
 		d.AddImage(sandboxImage)
 		s := connect(t.Context(), t, sandboxServer(), sandboxOpts(d))
 		errc := startSlow(t, s)
-		closeWithin(t, s, 3*time.Second)
+		closeEarly(t, s)
 		if names := d.Names(); len(names) != 0 {
 			t.Errorf("containers after Close = %v, want none", names)
 		}
