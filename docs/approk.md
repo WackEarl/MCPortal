@@ -20,7 +20,7 @@ For a **single call** the approver also sees what will run, so that the approval
 - **Display only.** The grant stays bound to bot, server, tool and the SHA-256 hash of the arguments in MCPortal's own record; MCPortal does not read the `arguments` parameter back and never grants anything because of it.
 - **Secrets.** The arguments are the bytes the password page already shows the operator, nothing more, but a call that carries a secret (a password or token in an argument) now also leaves that value in approk, which keeps the parameters with the run record, on its approval and run pages and for the people and API clients that may read them. Lock only tools whose arguments the operators of approk may see, or leave `arguments` out of the action: MCPortal then puts the arguments into the reason instead (see below), so the exposure is the same. To keep arguments away from approk completely, decide such requests on the password page or with the CLI.
 
-An action without the `arguments` parameter (written before it existed) answers with an unknown parameter; MCPortal then asks again with the arguments in the reason (`…; arguments: <canonical JSON>`, or the too-large statement), remembers that for the rest of its run and logs one warning. Add the parameter to the action to have them in their own field.
+An action without the `arguments` parameter (written before it existed) answers with an unknown parameter; MCPortal then asks again with the arguments in the reason (`…; arguments: <canonical JSON>`), remembers that for the rest of its run and logs one warning. Add the parameter to the action to have them in their own field.
 
 ## Flow
 
@@ -93,9 +93,9 @@ The `--cancel` right lets MCPortal cancel the run when it ends a request itself:
 
 | Variable | Meaning |
 |---|---|
-| `MCPORTAL_APPROK_URL` | approk's address, e.g. `https://approk.example.com`. Empty: approk binding off. |
+| `MCPORTAL_APPROK_URL` | approk's address, e.g. `https://approk.example.com`. Not set: approk binding off. |
 | `MCPORTAL_APPROK_TOKEN` | The token of the `mcportal` client (or `MCPORTAL_APPROK_TOKEN_FILE`). |
-| `MCPORTAL_APPROK_CALLBACK_SECRET` | The callback signing secret (or `_FILE`). Empty: no `/approk/callback` endpoint, polling only. |
+| `MCPORTAL_APPROK_CALLBACK_SECRET` | The callback signing secret (or `_FILE`). Not set: no `/approk/callback` endpoint, polling only. |
 | `MCPORTAL_APPROK_ACTION` | The action ID, default `mcportal-unlock`. |
 
 ## When approk is unavailable

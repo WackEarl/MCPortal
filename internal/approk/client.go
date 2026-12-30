@@ -174,9 +174,9 @@ type runResponse struct {
 // Request creates a run of the unlock action (POST
 // /api/v1/actions/{action}/runs) with the parameters server, minutes, tool,
 // code and bot. For a single call the approver also sees what will run: the
-// canonical arguments in the parameter "arguments", or, when they are too
-// large, the statement that they are too large to show. The arguments are
-// display only; the grant stays bound to their hash in MCPortal.
+// canonical arguments in the parameter "arguments". When they are too large to
+// show there is no run: unlock.ErrArgumentsNotShown. The arguments are display
+// only; the grant stays bound to their hash in MCPortal.
 //
 // A request for several tools has their names in the parameter "tools" and an
 // empty "tool". An action without that parameter cannot show the list, so there

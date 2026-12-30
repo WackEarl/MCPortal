@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pull of a sandbox image is no longer cut off after 16 MiB of progress messages, which stopped the download of large images. Only a single message has a limit (1 MiB); the time limit of 30 minutes stays.
 - After a reload, a removal or a sleep, a call that still runs after 30 seconds is ended, and the old process or container with it. Before, the old process went on with the old configuration until the call was done.
 - A server that is put to sleep stays asleep: a read-only call that the sleep ended is no longer repeated, which started the server again. The bot gets the error of an interrupted call.
+- `mcportal doctor` and the documentation no longer say that the servers cannot change anything in `/packages`: the files of installed packages belong to their UID. `examples/compose.yaml` now has a volume for `/packages`.
 
 ## [1.2.3] - 2026-12-29
 

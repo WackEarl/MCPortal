@@ -237,13 +237,23 @@ func TestPackagesDirectory(t *testing.T) {
 		env.Settings.PackagesDir = filepath.Join(t.TempDir(), "nope")
 		wantLevel(t, Run(t.Context(), env), "packages directory", Info, "does not exist yet")
 	})
-	t.Run("readable, not writable for the servers", func(t *testing.T) {
+	t.Run("without a child UID", func(t *testing.T) {
+		env := baseEnv(t)
+		env.Settings.PackagesDir = t.TempDir()
+		env.Settings.ChildUID, env.Settings.ChildGID = nil, nil
+		rs := Run(t.Context(), env)
+		wantLevel(t, rs, "packages directory", OK, " is readable")
+		if got := find(rs, "packages directory"); len(got) != 1 || strings.Contains(got[0].Detail, "write") {
+			t.Errorf("results = %+v, want nothing about writing", got)
+		}
+	})
+	t.Run("readable, top directories not writable for the servers", func(t *testing.T) {
 		env := baseEnv(t)
 		env.Settings.PackagesDir = t.TempDir()
 		if err := os.Chmod(env.Settings.PackagesDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		wantLevel(t, Run(t.Context(), env), "packages directory", OK, "not writable for the servers")
+		wantLevel(t, Run(t.Context(), env), "packages directory", OK, "cannot write to it or its top directories, the files of installed packages belong to their UID")
 	})
 	t.Run("writable for everyone", func(t *testing.T) {
 		env := baseEnv(t)
