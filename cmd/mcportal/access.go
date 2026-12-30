@@ -25,7 +25,10 @@ func accessCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *bot == "" || fs.NArg() > 0 {
+	if extraArguments(stderr, fs.Args(), accessUsage) {
+		return 2
+	}
+	if *bot == "" {
 		fmt.Fprintln(stderr, accessUsage)
 		return 2
 	}

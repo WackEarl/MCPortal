@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
 // Level says how much a finding matters.
@@ -134,7 +136,10 @@ func connect(ctx context.Context, hc *http.Client, ep Endpoint) (*mcp.ClientSess
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcportal-parity", Version: "1"}, nil)
 	withToken := *hc
+	// bearer adds the token on every hop, so a redirect to another origin would
+	// hand it to a third party.
 	withToken.Transport = bearer{token: ep.Token, next: base}
+	withToken.CheckRedirect = upstream.RefuseForeignRedirect
 	return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ep.URL, HTTPClient: &withToken, MaxRetries: -1}, nil)
 }
 

@@ -53,14 +53,14 @@ func TestRefuseForeignRedirectTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := refuseForeignRedirect(mustReq(t, tt.method, tt.target), tt.via)
+			err := RefuseForeignRedirect(mustReq(t, tt.method, tt.target), tt.via)
 			switch {
 			case tt.wantErr == "" && err != nil:
-				t.Errorf("refuseForeignRedirect() = %v, want nil", err)
+				t.Errorf("RefuseForeignRedirect() = %v, want nil", err)
 			case tt.wantErr != "" && err == nil:
-				t.Errorf("refuseForeignRedirect() = nil, want error containing %q", tt.wantErr)
+				t.Errorf("RefuseForeignRedirect() = nil, want error containing %q", tt.wantErr)
 			case tt.wantErr != "" && !strings.Contains(err.Error(), tt.wantErr):
-				t.Errorf("refuseForeignRedirect() = %q, want it to contain %q", err, tt.wantErr)
+				t.Errorf("RefuseForeignRedirect() = %q, want it to contain %q", err, tt.wantErr)
 			}
 			if err != nil {
 				for _, leak := range []string{"evil:pw", "a:b", "pw", "/x", "/mcp"} {

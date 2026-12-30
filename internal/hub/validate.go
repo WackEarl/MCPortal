@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -38,12 +40,21 @@ var supportedDialects = map[string]bool{
 // A new listing makes new entries; the old ones go with the next reset.
 type schemaCache struct {
 	mu sync.Mutex
-	m  map[*mcp.Tool]*jsonschema.Resolved
+	m  map[*mcp.Tool]*argSchema
+}
+
+// argSchema is a resolved input schema.
+type argSchema struct {
+	*jsonschema.Resolved
+	// inexact: an enum or const holds a number from 2^53 on. Schemas are
+	// decoded with float64, so its last digits are lost and an exact argument
+	// would not equal it: arguments are compared as float64 too.
+	inexact bool
 }
 
 const maxCachedSchemas = 2048
 
-func (c *schemaCache) resolve(t *mcp.Tool, log *slog.Logger, tool string) *jsonschema.Resolved {
+func (c *schemaCache) resolve(t *mcp.Tool, log *slog.Logger, tool string) *argSchema {
 	c.mu.Lock()
 	rs, ok := c.m[t]
 	c.mu.Unlock()
@@ -59,7 +70,7 @@ func (c *schemaCache) resolve(t *mcp.Tool, log *slog.Logger, tool string) *jsons
 		return prev
 	}
 	if c.m == nil || len(c.m) >= maxCachedSchemas {
-		c.m = make(map[*mcp.Tool]*jsonschema.Resolved)
+		c.m = make(map[*mcp.Tool]*argSchema)
 	}
 	c.m[t] = rs
 	return rs
@@ -67,7 +78,7 @@ func (c *schemaCache) resolve(t *mcp.Tool, log *slog.Logger, tool string) *jsons
 
 // buildSchema returns the resolved input schema of t, or nil (with a warning in
 // the log) if it cannot be used to check arguments.
-func buildSchema(t *mcp.Tool, log *slog.Logger, tool string) *jsonschema.Resolved {
+func buildSchema(t *mcp.Tool, log *slog.Logger, tool string) *argSchema {
 	raw, err := json.Marshal(t.InputSchema)
 	if err != nil || string(raw) == "null" {
 		return nil
@@ -86,7 +97,69 @@ func buildSchema(t *mcp.Tool, log *slog.Logger, tool string) *jsonschema.Resolve
 		log.Warn("input schema not usable, arguments are not checked", "tool", tool, "error", err.Error())
 		return nil
 	}
-	return rs
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil // not reached: the schema was read from the same bytes
+	}
+	return &argSchema{Resolved: rs, inexact: bigEnum(doc, false)}
+}
+
+// maxExactFloat is 2^53: from here on not every integer has a float64.
+const maxExactFloat = 1 << 53
+
+// bigEnum reports whether an "enum" or "const" anywhere in the schema v holds a
+// number from 2^53 on; in says that v is inside of one.
+func bigEnum(v any, in bool) bool {
+	switch v := v.(type) {
+	case float64:
+		return in && math.Abs(v) >= maxExactFloat
+	case []any:
+		for _, e := range v {
+			if bigEnum(e, in) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range v {
+			if bigEnum(e, in || k == "enum" || k == "const") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkedNumbers replaces the json.Number values in v by what the validator
+// gets: an integer stays exact (unless inexact is set), so that two IDs from
+// 2^53 on are not taken for the same, and every other number becomes a float64
+// like the numbers of the schema: compared exactly, 0.1 would be less than
+// "minimum": 0.1. It returns an error for a number that is out of the range of
+// float64.
+func checkedNumbers(v any, inexact bool) (any, error) {
+	var err error
+	switch v := v.(type) {
+	case json.Number:
+		f, err := strconv.ParseFloat(v.String(), 64)
+		if err != nil {
+			return nil, err
+		}
+		if inexact || strings.ContainsAny(v.String(), ".eE") {
+			return f, nil
+		}
+	case []any:
+		for i := range v {
+			if v[i], err = checkedNumbers(v[i], inexact); err != nil {
+				return nil, err
+			}
+		}
+	case map[string]any:
+		for k := range v {
+			if v[k], err = checkedNumbers(v[k], inexact); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return v, nil
 }
 
 // validateArguments checks the arguments of a call against the tool's
@@ -105,8 +178,13 @@ func (h *Hub) validateArguments(server string, t *mcp.Tool, arguments json.RawMe
 	var instance any = map[string]any{}
 	if len(arguments) > 0 && string(arguments) != "null" {
 		dec := json.NewDecoder(bytes.NewReader(arguments))
+		dec.UseNumber()
 		if err := dec.Decode(&instance); err != nil {
 			return nil //nolint:nilerr // not valid JSON: refused earlier by Canonical
+		}
+		var err error
+		if instance, err = checkedNumbers(instance, rs.inexact); err != nil {
+			return nil //nolint:nilerr // a number like 1e999: left to the server
 		}
 	}
 	if err := rs.Validate(instance); err != nil {

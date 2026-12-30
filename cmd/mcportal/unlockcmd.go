@@ -27,6 +27,16 @@ const unlockUsage = `usage:
   mcportal unlock revoke --server SERVER [--bot BOT]
 `
 
+// unlockOptions are the options that each subcommand of "unlock" takes; for
+// "grant" those of the form with a request ID.
+var unlockOptions = map[string][]string{
+	"list":   nil,
+	"show":   nil,
+	"grant":  {"minutes", "yes"},
+	"deny":   nil,
+	"revoke": {"server", "bot"},
+}
+
 // cliEnv is what the CLI commands work on: the store and the unlock
 // service with the limits of the current config.
 type cliEnv struct {
@@ -94,8 +104,28 @@ func unlockCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		id, args = args[0], args[1:]
 	}
-	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+	if err := fs.Parse(args); err != nil {
 		fmt.Fprint(stderr, unlockUsage)
+		return 2
+	}
+	rest := fs.Args()
+	if id != "" && (sub == "list" || sub == "revoke") {
+		rest = []string{id} // they take no request ID
+	}
+	if extraArguments(stderr, rest, unlockUsage) {
+		return 2
+	}
+	takes, known := unlockOptions[sub]
+	if !known {
+		fmt.Fprint(stderr, unlockUsage)
+		return 2
+	}
+	if sub == "grant" && id == "" {
+		takes = []string{"bot", "server", "tool", "minutes"}
+	}
+	// Refused, not ignored: "revoke --tool X" would end more than X.
+	if o := foreignOption(fs, takes); o != "" {
+		fmt.Fprintf(stderr, "this form of \"unlock %s\" does not take %s\n%s", sub, o, unlockUsage)
 		return 2
 	}
 	env, err := openCLI(ctx, getenv, sub == "grant")
@@ -277,7 +307,14 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	fs.SetOutput(stderr)
 	limit := fs.Int("limit", 50, "number of entries")
 	bot := fs.String("bot", "", "only entries of this bot")
-	if err := fs.Parse(args); err != nil || *limit < 1 {
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if extraArguments(stderr, fs.Args(), "usage: mcportal audit [--limit N] [--bot BOT]") {
+		return 2
+	}
+	if *limit < 1 {
+		fmt.Fprintln(stderr, "--limit must be at least 1")
 		return 2
 	}
 	env, err := openCLI(ctx, getenv, false)

@@ -22,15 +22,19 @@ func parityCmd(ctx context.Context, args []string, stdout, stderr io.Writer, get
 	nextURL := fs.String("next", "", "URL of MCPortal's /hub (required)")
 	callsFile := fs.String("calls", "", "JSON file with read calls to make on both hubs: [{\"server\", \"tool\", \"arguments\"}]")
 	allTools := fs.Bool("all-tools", false, "compare the tools of every server, not only of servers that are up on both hubs (may start servers)")
+	const usage = "usage: mcportal parity --previous URL --next URL [--calls FILE] [--all-tools]"
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: mcportal parity --previous URL --next URL [--calls FILE] [--all-tools]")
+		fmt.Fprintln(stderr, usage)
 		fmt.Fprintln(stderr, "tokens: MCPORTAL_PARITY_PREVIOUS_TOKEN and MCPORTAL_PARITY_NEXT_TOKEN (or *_FILE)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *prevURL == "" || *nextURL == "" || fs.NArg() != 0 {
+	if extraArguments(stderr, fs.Args(), usage) {
+		return 2
+	}
+	if *prevURL == "" || *nextURL == "" {
 		fs.Usage()
 		return 2
 	}

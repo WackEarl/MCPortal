@@ -23,6 +23,7 @@ type server struct {
 	cmds   chan any      // commands to the actor (unbuffered)
 	done   chan struct{} // closed when the actor has ended
 	cancel context.CancelFunc
+	run    <-chan struct{} // closed when the supervisor stops, see stopped
 
 	mu         sync.Mutex
 	cfg        *config.Server
@@ -100,7 +101,18 @@ func (s *server) send(ctx context.Context, cmd any) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.done:
+		return s.stopped()
+	}
+}
+
+// stopped says why the actor ended or is ending: with the supervisor, or alone
+// because a reload took the server away.
+func (s *server) stopped() error {
+	select {
+	case <-s.run:
 		return ErrStopped
+	default:
+		return ErrServerRemoved
 	}
 }
 
