@@ -127,11 +127,36 @@ func TestNothingIsFoundInOrdinaryText(t *testing.T) {
 		strings.Repeat("A", 500),
 		strings.Repeat("0123456789abcdef", 64),
 		"password=hunter2 and token: abc",
+		"robot" + "123456789:A" + "A" + strings.Repeat("a", 33),
+		"http://[::1]:8080/@x",
+		"at 12:30@ home",
+		"ws://:8080/a@b",
 	} {
 		doc, _ := json.Marshal(s)
 		if res := ScanJSON("result", doc); !res.Clean() {
 			t.Errorf("%q: findings %v, want none", s, res.Findings)
 		}
+	}
+}
+
+// The token of a Telegram bot in the address of the API, where "bot" stands right
+// before it, and a password in a URL without a user name.
+func TestSecretsInURLs(t *testing.T) {
+	token := samples()["telegram-bot-token"]
+	for _, tc := range []struct {
+		name, text, kind string
+		offset           int
+	}{
+		{"telegram API", "https://api.telegram.org/bot" + token + "/sendMessage", "telegram-bot-token", len("https://api.telegram.org/")},
+		{"telegram token alone", token, "telegram-bot-token", 0},
+		{"password without a user name", "redis://" + ":hunter22@cache.internal:6379/0", "url-credentials", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ScanJSON("arguments", mustJSON(tc.text))
+			if len(res.Findings) != 1 || res.Findings[0].Kind != tc.kind || res.Findings[0].Offset != tc.offset {
+				t.Errorf("findings = %v, want one %s at %d", res.Findings, tc.kind, tc.offset)
+			}
+		})
 	}
 }
 
