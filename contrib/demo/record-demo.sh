@@ -117,7 +117,7 @@ cat > "$work/mcp.json" <<JSON
       "unlock": {"maxMinutes": 60}
     }
   },
-  "provision": {"bots": {"assistant": {"tokenFile": "$work/bot.token"}}}
+  "provision": {"bots": {"atlas": {"tokenFile": "$work/bot.token"}}}
 }
 JSON
 

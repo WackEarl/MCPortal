@@ -17,17 +17,13 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="#security-model">Security</a>
+  <a href="#security">Security</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/WackEarl/MCPortal/actions/workflows/ci.yml"><img src="https://github.com/WackEarl/MCPortal/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/WackEarl/MCPortal/releases"><img src="https://img.shields.io/github/v/release/WackEarl/MCPortal?include_prereleases" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/WackEarl/MCPortal" alt="License: MIT"></a>
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/WackEarl/MCPortal" alt="Go version"></a>
-  <img src="https://img.shields.io/badge/platforms-linux%2Famd64%20%7C%20linux%2Farm64-informational" alt="Platforms: linux/amd64 and linux/arm64">
-  <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1" alt="MCP over Streamable HTTP">
-  <a href="https://github.com/WackEarl/MCPortal/actions/workflows/ci.yml"><img src="https://raw.githubusercontent.com/WackEarl/MCPortal/badges/coverage.svg" alt="Test coverage"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/WackEarl/MCPortal"><img src="https://api.scorecard.dev/projects/github.com/WackEarl/MCPortal/badge" alt="OpenSSF Scorecard"></a>
   <a href="https://github.com/WackEarl/MCPortal/pkgs/container/mcportal"><img src="https://img.shields.io/badge/ghcr.io-wackearl%2Fmcportal-2496ED?logo=docker&logoColor=white" alt="Container image on ghcr.io"></a>
 </p>
@@ -40,25 +36,7 @@
   </picture>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-overview-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/unlock-overview.png">
-    <img src="docs/assets/unlock-overview.png" alt="MCPortal unlock page: open unlock requests with their code, bot, tool and time left and a Decide button each; below them the active unlocks with a Lock now button, a collapsed section to unlock in advance and the five most recent audit entries; the theme switch is in the header" width="900">
-  </picture>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/servers-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/servers.png">
-    <img src="docs/assets/servers.png" alt="MCPortal servers page: a table with one row per configured server showing its kind, status, uptime, memory, CPU use, number of tools and last error; the header links to the Servers and Unlock pages" width="900">
-  </picture>
-</p>
-
-> **Status:** stable. Releases follow [semantic versioning](https://semver.org); see the [changelog](CHANGELOG.md) for what changed. The design is in [docs/SPEC.md](docs/SPEC.md).
-
-## 💡 Why MCPortal?
+## Why MCPortal?
 
 Every MCP server you hand to a bot is a capability. Some are harmless, others
 can send mail, write files or open doors. MCPortal sits in between: bots talk to
@@ -69,26 +47,131 @@ closed until a person unlocks them, for a time window or for a single call.
 - **On-demand servers:** stdio servers start on the first call and sleep when idle; HTTP servers can have their containers started and stopped as well.
 - **Locked servers** with grants bound to the bot, the server and, for a single call, the tool and its exact arguments.
 - **Third-party code stays contained:** stdio servers run under an unprivileged UID and cannot read MCPortal's database, keys or environment. They share that one UID, one `HOME` and the caches with each other, so they are not isolated from each other; give servers of different trust or with secrets of their own `"type": "docker"` (a sandbox container each). See [Users and permissions](docs/deployment.md#users-and-permissions).
-- **Works with [approk](https://github.com/WackEarl/approk)**, an action service with human approval, which can decide the unlocks. MCPortal works just as well on its own, with its password page and command line.
+- **Works with [approk](https://github.com/WackEarl/approk)**, an action service that approves actions and answers questions (decisions); it can decide the unlocks. MCPortal works just as well on its own, with its password page and command line.
 
-## 🔁 How an unlock works
+> **Status:** stable. Releases follow [semantic versioning](https://semver.org); see the [changelog](CHANGELOG.md) for what changed. The design is in [docs/SPEC.md](docs/SPEC.md).
 
-```mermaid
-flowchart TD
-    B["Bot calls a locked tool"] --> M["MCPortal refuses and creates a request with a code"]
-    M --> H{"Operator compares the code"}
-    H -- "approve" --> G["Grant: time window or single call"]
-    H -- "deny" --> D["Denied, cooldown"]
-    G --> C["Call goes through and is audited"]
-```
+## How it works
 
 1. A bot calls a tool of a locked server. MCPortal answers with an unlock request: a short code, and (with `MCPORTAL_PUBLIC_URL` set) a link to it.
 2. The bot tells the operator the code. The operator signs in on the password page `/unlock` (or approves in approk, or on the command line), compares the code and decides.
 3. A grant is created for exactly that bot, server and tool, for the chosen minutes or for one call with those arguments. The audit log records who decided and how.
 
-<a id="quick-start"></a>
+## Screenshots
 
-## 🚀 Quick start
+<table>
+<tr>
+<td width="33%" align="center" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-overview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/unlock-overview.png">
+  <img src="docs/assets/unlock-overview.png" alt="MCPortal unlock page: open unlock requests with their code, bot, tool and time left and a Decide button each; below them the active unlocks with a Lock now button, a collapsed section to unlock in advance and the five most recent audit entries; the theme switch is in the header">
+</picture>
+
+Unlock overview
+
+</td>
+<td width="33%" align="center" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-request-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/unlock-request.png">
+  <img src="docs/assets/unlock-request.png" alt="MCPortal request page: code, bot, server, tool, requested duration and state, the arguments the model wrote for the call, and a decision form with a choice of how long to unlock plus Unlock and Deny buttons">
+</picture>
+
+Unlock request
+
+</td>
+<td width="33%" align="center" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/servers-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/servers.png">
+  <img src="docs/assets/servers.png" alt="MCPortal servers page: a table with one row per configured server showing its kind, status, uptime, memory, CPU use, number of tools and last error; the header links to the Servers and Unlock pages">
+</picture>
+
+Servers
+
+</td>
+</tr>
+</table>
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**🔐 Locked servers**
+- Grants per tool for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
+- One request and one approval for several tools of a server
+- One open request per bot and server, deny cooldown
+- Audit log of every request, decision and call (`mcportal audit`)
+- Emergency path on the command line (`mcportal unlock`)
+
+</td>
+<td width="50%" valign="top">
+
+**🔌 Upstreams**
+- stdio and Streamable HTTP servers
+- Start on demand, idle sleep, reconnects with backoff, clean process groups
+- Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
+- Locks that depend on the arguments ([`unlock.rules`](#configuration))
+- Call limits per tool and bot ([`rateLimit`](docs/SPEC.md#129-call-limit-per-tool-in-v11))
+- Tool pinning: only definitions you approved reach a bot ([`pinTools`](docs/SPEC.md#1210-tool-pinning-in-v11))
+- Redaction of named fields in what a tool answers ([`redactResults`](#configuration))
+- Secret detection in arguments and results, warning or blocking ([`secretScan`](docs/SPEC.md#1211-secret-detection-in-v11))
+- Fixed packages from `npm:` and `pypi:`, hash-checked at an exact version ([docs](docs/deployment.md#fixed-packages))
+- Container wake for HTTP servers behind a Docker socket proxy
+- Memory and CPU per server in `list_servers`, `wake_server`, `/health`, `/metrics` and on `/servers`
+- Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
+- Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
+- [Signed events](docs/deployment.md#signed-events) to your own receivers, HMAC-signed, filterable and retried
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🤖 Bots**
+- One Bearer token per bot, stored hashed, rotatable and revocable
+- Per-bot rate and concurrency limits
+- [File links](docs/deployment.md#file-links) (opt-in): files up to 90 MiB go to and from tools with `curl` and one-time tokens, not as base64 through the model
+- [Downloads](docs/deployment.md#downloads-from-allowed-hosts) (opt-in): a built-in server loads files from the hosts you allow into the directories you allow
+- Login throttle per client address, also behind a proxy
+
+</td>
+<td valign="top">
+
+**🛡️ Containment**
+- stdio servers under an unprivileged UID and GID, without access to the database, keys or environment (one UID for all of them: `docker` servers are the isolated kind)
+- Secrets in `${VAR}` and `MCPORTAL_*` are never passed to the servers
+- `mcportal doctor` checks the separation, permissions, runtimes and kernel hardening
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🖥️ Password page**
+- Argon2id password, optional TOTP, sessions with CSRF protection and a strict CSP
+- Mobile-first, light and dark theme, keyboard operable, WCAG AA contrast
+- Self-hosted fonts, no external requests by default
+
+</td>
+<td valign="top">
+
+**📦 Releases**
+- Static binaries and a container image for amd64 and arm64
+- Keyless Sigstore signatures, SBOMs and build provenance
+- [Migration guide](docs/migration.md) and `mcportal parity` for moving bots from another MCP gateway
+
+</td>
+</tr>
+</table>
+
+## Quick start
 
 ### Container
 
@@ -160,9 +243,7 @@ mcportal audit --bot my-bot
 
 To hand tokens over as files instead (container secrets, no command in the container), see [Provisioning from files](#provisioning-from-files).
 
-<a id="configuration"></a>
-
-## ⚙️ Configuration
+## Configuration
 
 Servers are listed in a Claude-style `mcp.json` (hot reload, `${VAR}` substitution). **You do not have to write it first:** when `MCPORTAL_CONFIG` (`/config/mcp.json` in the image) does not exist or is empty, `serve` writes [`examples/mcp.json`](examples/mcp.json) there (mode 0600, logged); a file with content is never touched. Mount a directory or a volume at `/config` for that, see [Default mcp.json](docs/deployment.md#default-mcpjson). The example has two open servers, one with a few locked tools and one locked as a whole, all without secrets and at exact versions:
 
@@ -285,14 +366,6 @@ mcportal totp enable   # optional; needs MCPORTAL_SECRET_KEY
 
 Or let MCPortal set it at start from a file, see below. It works on phones and desktops, in a light and a dark theme, and has a full, paged audit log on `/unlock/audit`. The servers page `/servers`, behind the same login, lists every configured server with its kind, status, uptime, memory, CPU use, number of tools and last error, and refreshes itself the same way. The overview refreshes itself every few seconds (not while the tab is hidden), so a new request appears without a reload; without JavaScript it works as before. The refresh does not count as activity: a tab left open still signs out after 30 minutes idle.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-request-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/unlock-request.png">
-    <img src="docs/assets/unlock-request.png" alt="MCPortal request page: code, bot, server, tool, requested duration and state, the arguments the model wrote for the call, and a decision form with a choice of how long to unlock plus Unlock and Deny buttons" width="700">
-  </picture>
-</p>
-
 ### Provisioning from files
 
 Instead of running `mcportal passwd` and `mcportal token create` in the container, you can hand the operator password and the bots' tokens over as files, for example as container secrets. At start MCPortal creates what is missing:
@@ -308,89 +381,11 @@ Instead of running `mcportal passwd` and `mcportal token create` in the containe
 
 It only ever creates: a password or bot that exists is left alone (log line `already set, skipping`), also when the file has another value, and a revoked bot stays revoked. To change a credential use `mcportal passwd` or `mcportal token rotate`. A file that is missing, empty or malformed stops the start before anything is created; `mcportal validate` and `mcportal doctor` check the files first. Values are never logged or printed, and a file that every user can read gives a warning (use mode `0400`). Details: [docs/deployment.md](docs/deployment.md#provisioning-from-files).
 
-## ✨ Features
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**🔐 Locked servers**
-- Grants per tool for a time window (up to the server's `maxMinutes`) or for a single call with exact arguments
-- One request and one approval for several tools of a server
-- One open request per bot and server, deny cooldown
-- Audit log of every request, decision and call (`mcportal audit`)
-- Emergency path on the command line (`mcportal unlock`)
-
-</td>
-<td width="50%" valign="top">
-
-**🔌 Upstreams**
-- stdio and Streamable HTTP servers
-- Start on demand, idle sleep, reconnects with backoff, clean process groups
-- Tool filters (`allowTools`, `denyTools`) that hide filtered tools completely
-- Locks that depend on the arguments (`unlock.rules`: for example only paths outside `/files` need an approval)
-- Call limits per tool and bot (`rateLimit`: for example 3 `send_mail` calls per hour)
-- Tool pinning (`pinTools`): only tool definitions that you approved reach a bot; a tool that a server rewrites later stays as approved until you approve it
-- Redaction (`redactResults`): takes the values of fields you name, such as passwords in a configuration, out of what a tool answers
-- Secret detection (`secretScan`): finds tokens and keys in the arguments of calls and in results; warns (log, audit log, event, metric) or blocks, never shows the value
-- Fixed packages: servers start from `npm:` and `pypi:` packages that are installed once at an exact version from a lock file (hash-checked), without `npx` or `uvx`
-- Container wake for HTTP servers behind a Docker socket proxy
-- Memory and CPU per server: `list_servers`, `wake_server`, `/health` (with a bot token), `/metrics` and the servers page `/servers` show the resident memory and the CPU use of each running stdio server
-- Prometheus metrics (opt-in, token or separate address) and `/livez`, `/readyz`, `/version` probes
-- Docker sandbox: stdio servers in locked-down containers (digest-pinned image, no network by default)
-- [Signed events](docs/deployment.md#signed-events) (server down/up, unlock granted/expired/revoked) to your own receivers, HMAC-signed, filterable by event type, bot and server (for example to wake a bot when its unlock is approved), with retries and a queue that never blocks MCPortal
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**🤖 Bots**
-- One Bearer token per bot, stored hashed, rotatable and revocable
-- Per-bot rate and concurrency limits
-- [File links](docs/deployment.md#file-links) (opt-in): files up to 90 MiB go to and from tools with `curl` and one-time tokens, not as base64 through the model
-- [Downloads](docs/deployment.md#downloads-from-allowed-hosts) (opt-in): a built-in server loads files from the hosts you allow into the directories you allow
-- Login throttle per client address, also behind a proxy
-
-</td>
-<td valign="top">
-
-**🛡️ Containment**
-- stdio servers under an unprivileged UID and GID, without access to the database, keys or environment (one UID for all of them: `docker` servers are the isolated kind)
-- Secrets in `${VAR}` and `MCPORTAL_*` are never passed to the servers
-- `mcportal doctor` checks the separation, permissions, runtimes and kernel hardening
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**🖥️ Password page**
-- Argon2id password, optional TOTP, sessions with CSRF protection and a strict CSP
-- Mobile-first, light and dark theme, keyboard operable, WCAG AA contrast
-- Self-hosted fonts, no external requests by default
-
-</td>
-<td valign="top">
-
-**📦 Releases**
-- Static binaries and a container image for amd64 and arm64
-- Keyless Sigstore signatures, SBOMs and build provenance
-- [Migration guide](docs/migration.md) and `mcportal parity` for moving bots from another MCP gateway
-
-</td>
-</tr>
-</table>
-
-<a id="security-model"></a>
-
-## 🛡️ Security model
+## Security
 
 MCPortal decides whether a call reaches a server, not what the server does with it. The main controls are the per-bot tokens, the locked servers with their grants, the separation of the stdio servers from MCPortal's data and the audit log. The in-scope threats, the residual risk of the optional approk binding and how to report a problem are in [SECURITY.md](SECURITY.md); a hardened deployment is described in [docs/deployment.md](docs/deployment.md).
 
-<a id="documentation"></a>
-
-## 📚 Documentation
+## Documentation
 
 | Document | Content |
 | --- | --- |
@@ -401,7 +396,7 @@ MCPortal decides whether a call reaches a server, not what the server does with 
 | [docs/releasing.md](docs/releasing.md) | Release pipeline and how to verify signatures |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
-## 🧑‍💻 Development
+## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide (build, tests, style, pull requests) and the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -411,6 +406,6 @@ golangci-lint run ./...
 go run ./cmd/mcportal validate --config examples/mcp.json
 ```
 
-## 📄 License
+## License
 
 [MIT](LICENSE)
