@@ -13,7 +13,7 @@ paths:
   actions: /actions
   archive: /archive
 approvals:
-  ttl: 1h # MCPortal asks for 10 minutes (approval_ttl); at least 10 minutes is needed
+  ttl: 1h # MCPortal asks for 30 minutes (approval_ttl); at least 30 minutes is needed
 limits:
   max_pending_per_client: 200
 callbacks:

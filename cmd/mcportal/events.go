@@ -114,7 +114,10 @@ func (p *portalEvents) onStatus(server string, from, to supervisor.Status) {
 // onGrant is store.GrantObserver. The payload never holds the argument hash.
 func (p *portalEvents) onGrant(e store.GrantEvent) {
 	data := map[string]any{"bot": e.Bot, "server": e.Server, "kind": e.Kind}
-	if e.Tool != "" {
+	switch {
+	case len(e.Tools) > 0:
+		data["tools"] = e.Tools
+	case e.Tool != "":
 		data["tool"] = e.Tool
 	}
 	var typ string

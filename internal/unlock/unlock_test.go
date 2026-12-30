@@ -693,7 +693,7 @@ func TestPendingRequestExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.clk.Advance(10 * time.Minute)
+	e.clk.Advance(30 * time.Minute)
 	if _, err := e.svc.Decide(ctx, st.Request.ID, true, nil, "cli", "operator"); !errors.Is(err, store.ErrNotPending) {
 		t.Errorf("Decide(expired) = %v, want ErrNotPending", err)
 	}
@@ -873,7 +873,7 @@ func TestCancelRunWhenTheOperatorDecidesElsewhere(t *testing.T) {
 func TestCancelRunWhenTheRequestExpires(t *testing.T) {
 	e := newEnv(t, true)
 	r := e.pendingRun(t, "alpha")
-	e.clk.Advance(11 * time.Minute)
+	e.clk.Advance(31 * time.Minute)
 	e.tickOnce(t)
 	if got := e.appr.cancels(); len(got) != 1 || got[0] != r.RunID {
 		t.Errorf("cancelled runs = %v, want [%s]", got, r.RunID)

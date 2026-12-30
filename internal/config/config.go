@@ -41,6 +41,9 @@ const (
 const (
 	DefaultUnlockMaxMinutes = 240
 	MaxUnlockMinutes        = 240
+	// MaxUnlockTools is the most tools one unlock request can name, and the
+	// default of maxTools.
+	MaxUnlockTools = 8
 )
 
 // Limits of the numeric settings. They keep the products with time.Minute
@@ -121,6 +124,18 @@ type Unlock struct {
 	Rules []argrules.Rule
 	// MaxMinutes is the longest time-window grant (0..240).
 	MaxMinutes int
+	// MaxTools is how many tools one unlock request can name (1..8); 0 means
+	// that it is not set. Read it with ToolLimit.
+	MaxTools int
+}
+
+// ToolLimit returns how many tools one unlock request can name: maxTools, or
+// the default if it is not set.
+func (u *Unlock) ToolLimit() int {
+	if u.MaxTools == 0 {
+		return MaxUnlockTools
+	}
+	return u.MaxTools
 }
 
 // Wake holds the container wake settings of an HTTP server.
@@ -487,7 +502,7 @@ var serverFields = []serverField{
 		hint: `the unlock settings are in "unlock"`,
 		// The settings of unlock, put on the server by mistake: the server would
 		// run without the lock that the operator meant.
-		inside: []string{"maxminutes", "lockunlessreadonly", "readonly", "rules"},
+		inside: []string{"maxminutes", "maxtools", "lockunlessreadonly", "readonly", "rules"},
 		parse: func(s *Server, raw json.RawMessage) (err error) {
 			s.Unlock, err = parseUnlock(raw)
 			return err
@@ -1095,13 +1110,14 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 	var obj struct {
 		Tools              *[]string       `json:"tools"`
 		MaxMinutes         *int            `json:"maxMinutes"`
+		MaxTools           json.RawMessage `json:"maxTools"`
 		LockUnlessReadOnly *bool           `json:"lockUnlessReadOnly"`
 		Rules              json.RawMessage `json:"rules"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&obj); err != nil {
-		return nil, errors.New("must be true or an object with only \"tools\", \"maxMinutes\", \"lockUnlessReadOnly\" (true or false) and \"rules\"")
+		return nil, errors.New("must be true or an object with only \"tools\", \"maxMinutes\", \"maxTools\", \"lockUnlessReadOnly\" (true or false) and \"rules\"")
 	}
 	u := &Unlock{Tools: []string{"*"}, MaxMinutes: DefaultUnlockMaxMinutes}
 	if obj.LockUnlessReadOnly != nil && *obj.LockUnlessReadOnly {
@@ -1133,6 +1149,14 @@ func parseUnlock(raw json.RawMessage) (*Unlock, error) {
 			return nil, fmt.Errorf("\"maxMinutes\" must be between 0 and %d", MaxUnlockMinutes)
 		}
 		u.MaxMinutes = *obj.MaxMinutes
+	}
+	if len(obj.MaxTools) > 0 {
+		// null is refused too: it would read as "no limit".
+		var n *int
+		if err := json.Unmarshal(obj.MaxTools, &n); err != nil || n == nil || *n < 1 || *n > MaxUnlockTools {
+			return nil, fmt.Errorf("\"maxTools\" must be a number between 1 and %d", MaxUnlockTools)
+		}
+		u.MaxTools = *n
 	}
 	return u, nil
 }

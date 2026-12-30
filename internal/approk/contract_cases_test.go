@@ -643,3 +643,14 @@ func TestContractRunWithoutApprovalGrantsNothing(t *testing.T) {
 	}
 	r.noGrant("auto-bot")
 }
+
+// An unlock action from before the parameter "tools" cannot show a list, so
+// approk refuses the request and there is no run; one tool still works.
+func TestContractToolListNeedsTheParameter(t *testing.T) {
+	r := newRig(t, rigOptions{config: apConfig{NoToolsParam: true}})
+	status, err := r.svc.RequestUnlock(r.ctx, unlock.Ask{Bot: "list-bot", Server: "mail", Tools: []string{"send_mail", "delete_mail"}})
+	if err != nil || status.Request.RunID != "" || !strings.Contains(status.ApprovalError, "cannot show a list of tools") {
+		t.Errorf("RequestUnlock(list) = %+v, %v, want no run and the reason", status, err)
+	}
+	r.request("one-bot")
+}

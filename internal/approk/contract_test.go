@@ -44,6 +44,7 @@ params:
   - {name: server,  type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: minutes, type: int, min: 0, max: 240, required: true}
   - {name: tool,    type: string, pattern: '^[A-Za-z0-9_.*-]{0,128}$', default: ""}
+  - {name: tools,   type: string, pattern: '^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$', default: ""}
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: arguments, type: string, max_len: 8192, default: ""}
@@ -98,6 +99,8 @@ type apConfig struct {
 	// NoArgumentsParam leaves the "arguments" parameter out of the action, as
 	// an action from before that parameter existed.
 	NoArgumentsParam bool
+	// NoToolsParam does the same for the "tools" parameter.
+	NoToolsParam bool
 	// Other adds a second action, "other-action", with the same parameters.
 	Other bool
 	// Addr is the address to try first (default: a free one); only the test
@@ -126,6 +129,9 @@ func (c apConfig) action(id string) string {
 	// approk accepts free text in a parameter only if somebody approves the run.
 	if c.NoArgumentsParam || c.NoApproval {
 		a = strings.Replace(a, "  - {name: arguments, type: string, max_len: 8192, default: \"\"}\n", "", 1)
+	}
+	if c.NoToolsParam || c.NoApproval {
+		a = strings.Replace(a, "  - {name: tools,   type: string, pattern: '^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$', default: \"\"}\n", "", 1)
 	}
 	if c.Script != "" {
 		a = strings.Replace(a, "executor: mcportal\n    language: http\n    code: \"call health\"", "executor: scr\n    language: sh\n    code: \"true\"", 1)
@@ -564,6 +570,31 @@ func TestContractWithRealApprok(t *testing.T) {
 		got, _ := st.GetRequest(ctx, r.ID)
 		if got.State != store.StateGranted || got.DecidedVia != "approk" {
 			t.Errorf("request after approval = %s via %q", got.State, got.DecidedVia)
+		}
+	})
+
+	t.Run("time window for two tools approved once", func(t *testing.T) {
+		tools := []string{"send_mail", "delete_mail"}
+		status, err := svc.RequestUnlock(ctx, unlock.Ask{Bot: "contract-bot-list", Server: "mail", Tools: tools})
+		if err != nil || status.ApprovalError != "" || status.Request.RunID == "" {
+			t.Fatalf("RequestUnlock() = %+v, %v", status, err)
+		}
+		out, err := client.Reconcile(ctx, unlock.RunRef{ID: status.Request.RunID})
+		if err != nil || out.Params["tools"] != "send_mail, delete_mail" || out.Params["tool"] != "" {
+			t.Fatalf("run at approk = %+v, %v, want both tools in \"tools\"", out, err)
+		}
+		op.approve(ctx, status.Request.ApprovalURL)
+		waitFor(t, "the grants of the list", func() bool {
+			got, _ := st.GetRequest(ctx, status.Request.ID)
+			return got.State == store.StateGranted
+		})
+		for _, tool := range tools {
+			if _, ok, err := svc.UnlockedUntil(ctx, "contract-bot-list", "mail", tool); err != nil || !ok {
+				t.Errorf("window for %s = %v, %v, want one", tool, ok, err)
+			}
+		}
+		if _, ok, _ := svc.UnlockedUntil(ctx, "contract-bot-list", "mail", "other"); ok {
+			t.Error("a tool that is not in the list is unlocked")
 		}
 	})
 

@@ -23,7 +23,7 @@ type stackEnv struct {
 	secrets string
 	// artifacts is where screenshots, traces and the report are written.
 	artifacts string
-	// fast skips the scenarios that wait for the ten minutes of an unlock
+	// fast skips the scenarios that wait for the 30 minutes of an unlock
 	// request (expiry) or for the cooldown of a denial.
 	fast bool
 	// strictKnown makes a known issue fail the run instead of being reported.

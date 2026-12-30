@@ -11,6 +11,10 @@ import (
 // never accept.
 const refusedForGood = "the approval service refused this request, so nobody is asked there; the operator can decide on the password page or with the mcportal command"
 
+// toolsNotShown is the problem of a request for several tools at an approval
+// service that cannot show the list.
+const toolsNotShown = "the approval service cannot show a list of tools (its unlock action has no parameter \"tools\"), so nobody is asked there; the operator can decide on the password page or with the mcportal command, or ask for one tool at a time"
+
 // refusedPause is how long a request waits after a failure that a new attempt
 // at the next sweep is unlikely to mend, or that is costly to repeat.
 const refusedPause = time.Minute

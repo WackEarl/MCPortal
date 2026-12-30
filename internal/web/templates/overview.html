@@ -35,8 +35,8 @@
 <div class="item-main">
 <span class="code">{{.Code}}</span>
 <span class="item-bot">{{.Bot}}</span>
-<code>{{.Tool}}</code>
-<span class="muted item-left">{{left $.Now .ExpiresAt}}</span>
+{{range .Tools}}<code>{{.}}</code>
+{{end}}<span class="muted item-left">{{left $.Now .ExpiresAt}}</span>
 </div>
 <a class="button small primary" href="/unlock/r/{{.ID}}">Decide<span class="sr-only"> request {{.Code}}</span></a>
 </li>

@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// ticksInTTL is how many sweeps fall into the life of a request (10 minutes,
+// ticksInTTL is how many sweeps fall into the life of a request (30 minutes,
 // one every 5 s), the request itself expiring with the next.
-const ticksInTTL = 119
+const ticksInTTL = 359
 
 func (e *env) sweep(t *testing.T, n int) {
 	t.Helper()
@@ -62,8 +62,8 @@ func TestRefusedPauseWaitsAMinute(t *testing.T) {
 		t.Errorf("inside the pause: problem %q, requests %d, want 1", le.ApprovalError, h.count())
 	}
 	e.sweep(t, ticksInTTL-11)
-	if n := h.count(); n != 10 {
-		t.Errorf("requests in 10 minutes = %d, want 10", n)
+	if n := h.count(); n != 30 {
+		t.Errorf("requests in 30 minutes = %d, want 30", n)
 	}
 }
 

@@ -41,6 +41,7 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 	}
 	limits := func(string) (int, bool) { return 0, false }
 	var toolLocked func(server, tool string) bool
+	var maxTools func(server string) int
 	if needConfig {
 		cfg, err := config.Load(ctx, settings.ConfigPath, os.LookupEnv, settings.ParseOptions()...)
 		if err != nil {
@@ -52,6 +53,13 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 				return 0, false
 			}
 			return s.Unlock.MaxMinutes, true
+		}
+		maxTools = func(server string) int {
+			s, ok := cfg.Servers[server]
+			if !ok || s.Error != "" || s.Unlock == nil {
+				return 0
+			}
+			return s.Unlock.ToolLimit()
 		}
 		toolLocked = func(server, tool string) bool {
 			s, ok := cfg.Servers[server]
@@ -65,7 +73,7 @@ func openCLI(ctx context.Context, getenv func(string) string, needConfig bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &cliEnv{db: db, svc: unlock.New(unlock.Options{Store: db, Limits: limits, ToolLocked: toolLocked})}, nil
+	return &cliEnv{db: db, svc: unlock.New(unlock.Options{Store: db, Limits: limits, MaxTools: maxTools, ToolLocked: toolLocked})}, nil
 }
 
 // unlockCmd is the emergency path without password page and approk.
@@ -172,7 +180,7 @@ func listUnlocks(ctx context.Context, env *cliEnv, stdout, stderr io.Writer) int
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "PENDING REQUEST\tCODE\tBOT\tSERVER\tTOOL\tMINUTES\tEXPIRES\tARGUMENTS")
 	for _, r := range reqs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", oneLine(r.ID), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.Tool), r.Minutes, r.ExpiresAt.Format(time.RFC3339), argsSummary(r))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", oneLine(r.ID), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.ToolNames()), r.Minutes, r.ExpiresAt.Format(time.RFC3339), argsSummary(r))
 	}
 	fmt.Fprintln(tw, "\nGRANT\tKIND\tBOT\tSERVER\tTOOL\tVIA\tEXPIRES")
 	for _, g := range grants {
@@ -223,7 +231,7 @@ func printRequest(w io.Writer, r store.UnlockRequest) {
 		kind = fmt.Sprintf("time window of %d minutes", r.Minutes)
 	}
 	fmt.Fprintf(w, "request: %s\nstate:   %s\ncode:    %s\nbot:     %s\nserver:  %s\ntool:    %s\nkind:    %s\nexpires: %s\n",
-		oneLine(r.ID), oneLine(string(r.State)), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.Tool), kind, r.ExpiresAt.Format(time.RFC3339))
+		oneLine(r.ID), oneLine(string(r.State)), oneLine(r.Code), oneLine(r.Bot), oneLine(r.Server), oneLine(r.ToolNames()), kind, r.ExpiresAt.Format(time.RFC3339))
 	switch {
 	case r.Minutes != 0:
 	case unlock.ShownInFull(r):

@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/WackEarl/mcportal/internal/config"
 	"github.com/WackEarl/mcportal/internal/unlock"
 )
 
@@ -57,7 +58,10 @@ func (invalidParams) Is(target error) bool { return target == unlock.ErrRefusedF
 var (
 	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	toolPattern = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
-	codePattern = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
+	// listedToolPattern is one name of the parameter "tools": no pattern and not
+	// empty.
+	listedToolPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	codePattern       = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
 )
 
 // ValidServerName reports whether approk's unlock action accepts a server
@@ -69,6 +73,10 @@ func ValidServerName(name string) bool { return namePattern.MatchString(name) }
 // the arguments of a single call; its max_len in characters is
 // unlock.MaxShownArguments (see docs/approk.md).
 const argumentsParam = "arguments"
+
+// toolsParam is the optional parameter of the unlock action that carries the
+// names of all tools of a request for more than one.
+const toolsParam = "tools"
 
 // maxResponse limits what is read from an approk answer.
 const maxResponse = 1 << 20
@@ -100,6 +108,8 @@ type Client struct {
 	// reason, which every action has.
 	noArguments atomic.Bool
 	warnOnce    sync.Once
+	// warnTools limits the warning about an action without "tools" to one.
+	warnTools sync.Once
 }
 
 // New returns a client.
@@ -167,6 +177,10 @@ type runResponse struct {
 // canonical arguments in the parameter "arguments", or, when they are too
 // large, the statement that they are too large to show. The arguments are
 // display only; the grant stays bound to their hash in MCPortal.
+//
+// A request for several tools has their names in the parameter "tools" and an
+// empty "tool". An action without that parameter cannot show the list, so there
+// is no second attempt and no run: unlock.ErrToolsNotShown.
 func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.RunRef, error) {
 	switch {
 	case !namePattern.MatchString(r.Server):
@@ -175,6 +189,8 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 		return unlock.RunRef{}, fmt.Errorf("%w: bot name", ErrInvalidParams)
 	case !toolPattern.MatchString(r.Tool):
 		return unlock.RunRef{}, fmt.Errorf("%w: tool name", ErrInvalidParams)
+	case len(r.Tools) > 0 && !validToolList(r):
+		return unlock.RunRef{}, fmt.Errorf("%w: list of tools", ErrInvalidParams)
 	case !codePattern.MatchString(r.Code):
 		return unlock.RunRef{}, fmt.Errorf("%w: code", ErrInvalidParams)
 	case r.Minutes < 0 || r.Minutes > 240:
@@ -199,6 +215,12 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 		})
 		err = c.create(ctx, r, short, false, &out)
 	}
+	if err != nil && len(r.Tools) > 0 && rejectsParam(err, toolsParam) {
+		c.warnTools.Do(func() {
+			c.log.Warn("the approk unlock action has no \"tools\" parameter, so requests for several tools are not sent to approk. Add the parameter to the action (docs/approk.md)", "action", c.action)
+		})
+		return unlock.RunRef{}, fmt.Errorf("%w: %w", unlock.ErrToolsNotShown, err)
+	}
 	if err != nil {
 		return unlock.RunRef{}, err
 	}
@@ -208,10 +230,20 @@ func (c *Client) Request(ctx context.Context, r unlock.ApprovalRequest) (unlock.
 	return unlock.RunRef{ID: out.RunID, ApprovalURL: out.ApprovalURL}, nil
 }
 
+// validToolList reports whether the unlock action accepts the list of r: up to
+// config.MaxUnlockTools names, and no single tool next to it.
+func validToolList(r unlock.ApprovalRequest) bool {
+	return r.Tool == "" && r.Minutes > 0 && len(r.Tools) <= config.MaxUnlockTools &&
+		!slices.ContainsFunc(r.Tools, func(tool string) bool { return !listedToolPattern.MatchString(tool) })
+}
+
 // create posts one run request. withParam sends the arguments of a single
 // call as the parameter "arguments"; otherwise they are part of the reason.
 func (c *Client) create(ctx context.Context, r unlock.ApprovalRequest, short string, withParam bool, out *runResponse) error {
 	params := map[string]any{"server": r.Server, "minutes": r.Minutes, "tool": r.Tool, "code": r.Code, "bot": r.Bot}
+	if len(r.Tools) > 0 {
+		params[toolsParam] = strings.Join(r.Tools, unlock.ToolSeparator)
+	}
 	text, _, single := shownArguments(r)
 	reason := "MCPortal unlock request " + short
 	if r.Minutes == 0 {

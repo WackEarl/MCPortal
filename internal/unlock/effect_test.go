@@ -62,7 +62,7 @@ func TestDecideWithoutEffectKeepsSingleCallsAndExpiry(t *testing.T) {
 		t.Errorf("single call on a single-call server = %q, %v, want granted", r.State, err)
 	}
 	old := lockedErr(t, e.svc.Gate(ctx, Call{Bot: "beta", Server: "once-only", Tool: "send"}))
-	e.clk.Advance(11 * time.Minute)
+	e.clk.Advance(31 * time.Minute)
 	if _, err := e.svc.Decide(ctx, old.Request.ID, true, &five, "cli", "cli"); !errors.Is(err, store.ErrNotPending) {
 		t.Errorf("expired request: %v, want ErrNotPending", err)
 	}

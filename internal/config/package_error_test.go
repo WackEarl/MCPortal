@@ -18,7 +18,7 @@ func TestPackageOfAServerWithAnError(t *testing.T) {
 		{"missing variable", pkg + `"env":{"X":"${NOPE}"}`, "env.X: environment variable NOPE is not set and has no default", true},
 		{"wake on stdio", pkg + `"wake":{"containers":["c"]}`, "wake is only supported for http servers", true},
 		{"idleMinutes", pkg + `"idleMinutes":0`, `field "idleMinutes" must be an integer from 1 to 10080`, true},
-		{"unlock", pkg + `"unlock":5`, `unlock: must be true or an object with only "tools", "maxMinutes", "lockUnlessReadOnly" (true or false) and "rules"`, true},
+		{"unlock", pkg + `"unlock":5`, `unlock: must be true or an object with only "tools", "maxMinutes", "maxTools", "lockUnlessReadOnly" (true or false) and "rules"`, true},
 		{"oauth", pkg + `"oauth":{}`, "upstream OAuth is not supported", true},
 		{"env type", pkg + `"env":{"X":1}`, `field "env" must be an object of strings`, true},
 		{"bot reference", pkg + `"args":["${bot.name}"]`, "args: a ${bot.…} reference is not allowed in this field (only in url and in the values of headers)", true},

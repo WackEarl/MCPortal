@@ -453,13 +453,13 @@ func (p *Pages) logout(w http.ResponseWriter, r *http.Request, _ store.Operator,
 // requestView is an unlock request as shown on the pages.
 type requestView struct {
 	store.UnlockRequest
-	Arguments string // pretty, with invisible characters made visible
-	Reason    string // the bot's reason, with invisible characters made visible
-	Bot       string // the name of the bot, with invisible characters made visible
-	Server    string // the server the bot named, with invisible characters made visible
-	Tool      string // the tool the bot named, with invisible characters made visible
-	Full      bool   // the arguments are shown in full
-	TooLarge  bool   // the arguments were too large to keep
+	Arguments string   // pretty, with invisible characters made visible
+	Reason    string   // the bot's reason, with invisible characters made visible
+	Bot       string   // the name of the bot, with invisible characters made visible
+	Server    string   // the server the bot named, with invisible characters made visible
+	Tools     []string // the tools the bot named (all of them), with invisible characters made visible
+	Full      bool     // the arguments are shown in full
+	TooLarge  bool     // the arguments were too large to keep
 	Max       int
 	Locked    bool
 }
@@ -468,7 +468,10 @@ func (p *Pages) view(r store.UnlockRequest) requestView {
 	v := requestView{UnlockRequest: r}
 	v.Max, v.Locked = p.opts.Unlock.MaxMinutes(r.Server)
 	v.Reason = unlock.EscapeInvisible(r.Reason)
-	v.Bot, v.Server, v.Tool = unlock.EscapeInvisible(r.Bot), unlock.EscapeInvisible(r.Server), unlock.EscapeInvisible(r.Tool)
+	v.Bot, v.Server = unlock.EscapeInvisible(r.Bot), unlock.EscapeInvisible(r.Server)
+	for _, tool := range r.AllTools() {
+		v.Tools = append(v.Tools, unlock.EscapeInvisible(tool))
+	}
 	if r.Minutes == 0 && unlock.ShownInFull(r) {
 		v.Arguments, v.Full = prettyArgs(r.Arguments), true
 	}

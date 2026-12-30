@@ -57,12 +57,18 @@ type Fake struct {
 	// NoArgumentsParam makes the action one from before the optional
 	// "arguments" parameter: approk then refuses it as an unknown parameter.
 	NoArgumentsParam bool
+	// NoToolsParam does the same for the optional "tools" parameter.
+	NoToolsParam bool
+	posts        int
 }
 
 var (
 	name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	tool = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
-	code = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
+	// tools is the list of a request for several tools. approk also sets the
+	// empty default of the parameter, which the fake leaves out.
+	tools = regexp.MustCompile(`^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$`)
+	tool  = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
+	code  = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
 )
 
 // New starts a fake with the given unlock action.
@@ -109,6 +115,9 @@ func newID() string {
 // requestRun checks the parameters like approk's action definition does
 // (types, patterns, ranges, no unknown parameters).
 func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.posts++
+	f.mu.Unlock()
 	if r.PathValue("id") != f.Action {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such action", "code": "not_found"})
 		return
@@ -129,9 +138,13 @@ func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range req.Params {
 		switch k {
-		case "server", "bot", "tool", "code":
+		case "server", "bot", "tool", "tools", "code":
+			if k == "tools" && f.NoToolsParam {
+				bad(fmt.Sprintf("unknown parameter %q", k))
+				return
+			}
 			s, ok := v.(string)
-			pat := map[string]*regexp.Regexp{"server": name, "bot": name, "tool": tool, "code": code}[k]
+			pat := map[string]*regexp.Regexp{"server": name, "bot": name, "tool": tool, "tools": tools, "code": code}[k]
 			if !ok || !pat.MatchString(s) {
 				bad(k)
 				return
@@ -309,6 +322,13 @@ func (f *Fake) Runs() []Run {
 		out = append(out, *r)
 	}
 	return out
+}
+
+// Posts returns how many runs were requested, refused ones included.
+func (f *Fake) Posts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.posts
 }
 
 // Bodies returns the raw bodies of all run requests.

@@ -209,7 +209,7 @@ func runServer(ctx context.Context, log *slog.Logger, settings *config.Settings)
 	installs.Go(func() { preinstall(supCtx, log, pkgs, cfg) })
 
 	us := unlock.New(unlock.Options{
-		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), ToolLocked: toolLockedOf(sv),
+		Store: db, Logger: log, Approver: approver, Limits: limitsOf(sv), MaxTools: maxToolsOf(sv), ToolLocked: toolLockedOf(sv),
 		OnGrantsEnded: func(ctx context.Context, server string, ended, holders []string) {
 			// On-demand servers sleep when their last unlock ended.
 			if err := sv.SleepAfterUnlock(ctx, server, ended, holders); err != nil {
@@ -524,6 +524,18 @@ func limitsOf(sv lookupSource) unlock.Limits {
 	}
 }
 
+// maxToolsOf returns how many tools one unlock request for a server can name
+// now; 0 for a server without unlock settings.
+func maxToolsOf(sv lookupSource) func(server string) int {
+	return func(server string) int {
+		cfg, err := sv.OwnConfig(server)
+		if err != nil || cfg.Error != "" || cfg.Unlock == nil {
+			return 0
+		}
+		return cfg.Unlock.ToolLimit()
+	}
+}
+
 // lookupSource is what the questions about the configuration need from the
 // supervisor: OwnConfig and OwnInfo, which are no status requests (no /proc
 // scan, no CPU sample), and not Info. Both see a server with bot variables as
@@ -612,7 +624,7 @@ func logConfig(log *slog.Logger, cfg *config.Config, docker dockerProxies) {
 		case s.Kind == config.KindDocker:
 			log.Info("docker sandbox server", "server", name, "network", s.Sandbox.Network, "memoryBytes", s.Sandbox.MemoryBytes)
 		case s.Unlock != nil:
-			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "rules", len(s.Unlock.Rules), "lockUnlessReadOnly", s.Unlock.LockUnlessReadOnly, "maxMinutes", s.Unlock.MaxMinutes)
+			log.Info("locked server", "server", name, "tools", s.Unlock.Tools, "rules", len(s.Unlock.Rules), "lockUnlessReadOnly", s.Unlock.LockUnlessReadOnly, "maxMinutes", s.Unlock.MaxMinutes, "maxTools", s.Unlock.ToolLimit())
 		}
 		if s.Error == "" && s.PinTools {
 			log.Info("tool pinning on: only approved tools are served; approve them with \"mcportal pin\"", "server", name)
