@@ -134,8 +134,7 @@ func packagesCmd(ctx context.Context, args []string, stdout, stderr io.Writer, g
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
-	if sub == "prune" && fs.NArg() > 0 {
-		fmt.Fprint(stderr, packagesUsage)
+	if sub != "install" && extraArguments(stderr, fs.Args(), packagesUsage) {
 		return 2
 	}
 	settings, cfg, code := loadForPackages(ctx, *path, stderr, getenv)

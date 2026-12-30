@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A changed `idleMinutes` applies to a running server at once, counted from its last call, not only after the next call.
 - A call that waits for a server while a reload removes it is told so, not that MCPortal is shutting down.
 - Provisioning from files: the token of a revoked bot under a new name stops the start with a clear message instead of `UNIQUE constraint failed`, and a bot that is created no longer takes over an unlock window or an open request that was left under its name.
+- Commands refuse arguments and options that they do not take, with exit code 2 and a message. Before, `mcportal validate new.json` checked the default config and reported success, and `mcportal unlock revoke --server S --tool T` ended the grants of every tool of the server. A script that passes such an extra argument now fails; use `--config FILE` for another config.
+- `mcportal audit --limit 0` says what is wrong, and the flag help of `pin approve --hash` asks for the whole hash.
+- `mcportal parity` follows no redirect to another origin, so its tokens stay with the two hubs you name. This now includes `http` to `https` on the same host: give the `https` address.
 
 ## [1.2.3] - 2026-12-29
 

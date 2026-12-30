@@ -21,6 +21,9 @@ func validate(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if extraArguments(stderr, fs.Args(), "usage: mcportal validate [--config FILE]   (use --config FILE to check another file)") {
+		return 2
+	}
 	settings, err := config.LoadSettings(getenv)
 	if err != nil {
 		fmt.Fprintln(stderr, "settings:", err)

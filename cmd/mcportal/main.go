@@ -91,6 +91,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "audit":
 		return auditCmd(ctx, args[1:], stdout, stderr, getenv)
 	case "version", "--version":
+		if extraArguments(stderr, args[1:], "usage: mcportal version") {
+			return 2
+		}
 		fmt.Fprintln(stdout, "mcportal", version)
 		return 0
 	case "help", "-h", "--help":

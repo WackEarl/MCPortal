@@ -74,7 +74,8 @@ func originText(u *url.URL) string {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
-// refuseForeignRedirect is the CheckRedirect of an HTTP upstream. The fixed
+// RefuseForeignRedirect is the CheckRedirect of an HTTP upstream (and of
+// "mcportal parity", which adds its token in the same way). The fixed
 // headers (Authorization) are added by headerTransport on every hop, so a
 // redirect to another origin would hand them to a third party: it is
 // refused (also http to https on the same host). A redirect inside the origin
@@ -82,12 +83,12 @@ func originText(u *url.URL) string {
 // to maxRedirects hops, unless it changes the method or the userinfo. The error
 // names no header value, path or query; it ends up in the log and on the
 // status page through failureCause, which scrubs it as well.
-func refuseForeignRedirect(req *http.Request, via []*http.Request) error {
+func RefuseForeignRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errors.New("stopped after 10 redirects")
 	}
 	if first := via[0].URL; !sameOrigin(first, req.URL) {
-		return fmt.Errorf("upstream redirected to a different origin (%s to %s); redirects to another origin are not followed, set the target URL in the server config",
+		return fmt.Errorf("upstream redirected to a different origin (%s to %s); redirects to another origin are not followed, use the target URL itself",
 			originText(first), originText(req.URL))
 	}
 	// The two checks of the MCP SDK's own default (RestrictRedirects) that
@@ -114,7 +115,7 @@ func httpTransport(srv *config.Server) (mcp.Transport, func()) {
 		Endpoint: srv.URL,
 		HTTPClient: &http.Client{
 			Transport:     headerTransport{base: base, headers: srv.Headers},
-			CheckRedirect: refuseForeignRedirect,
+			CheckRedirect: RefuseForeignRedirect,
 		},
 		// MCPortal reconnects itself (immediately on a call, otherwise
 		// with its own backoff), so the transport does not retry.

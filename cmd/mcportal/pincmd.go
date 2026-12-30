@@ -53,10 +53,13 @@ func pinCmd(ctx context.Context, args []string, stdout, stderr io.Writer, getenv
 	fs.SetOutput(stderr)
 	server := fs.String("server", "", "server name")
 	tool := fs.String("tool", "", "tool name")
-	hash := fs.String("hash", "", "approve only this definition (the start of its hash, at least 8 digits)")
+	hash := fs.String("hash", "", "approve only the definition with this hash (all 64 digits, as \"pin show\" prints it)")
 	all := fs.Bool("all", false, "approve every tool that waits for an approval")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+	if err := fs.Parse(args); err != nil {
 		fmt.Fprint(stderr, pinUsage)
+		return 2
+	}
+	if extraArguments(stderr, fs.Args(), pinUsage) {
 		return 2
 	}
 	var run func(*pinEnv) int

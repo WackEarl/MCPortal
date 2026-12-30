@@ -15,6 +15,8 @@ MCPortal offers the same meta-tools as a typical MCP gateway (`list_servers`, `l
    mcportal parity --previous https://hub.example.com/mcp --next https://mcportal.example.com/hub --calls calls.json
    ```
 
+   Give the final addresses: a redirect to another origin (also `http` to `https`) is not followed, so that the tokens stay with the two hubs.
+
    `calls.json` lists one **read-only** call per server type, for example:
 
    ```json

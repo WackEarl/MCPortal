@@ -149,7 +149,10 @@ with --yes, so that a script cannot grant what nobody read; a time window
 (--minutes N) needs no --yes. A single call whose arguments are too large to
 show cannot be granted as a single call, only as a time window.
 
-flags (grant, revoke):
+"revoke" ends the grants of every tool of the server; there is no revoke for one
+tool. An option that a subcommand does not take is an error.
+
+flags (grant; revoke takes --server and --bot):
   --minutes N     duration in minutes (capped to the server's maxMinutes)
   --bot BOT       bot name
   --server SERVER server name
@@ -189,6 +192,11 @@ Print the newest audit entries.
 flags:
   --limit N  number of entries (default 50)
   --bot BOT  only entries of this bot
+
+exit codes:
+  0  done
+  1  error
+  2  usage error
 `,
 	"passwd": `usage: mcportal passwd
 
