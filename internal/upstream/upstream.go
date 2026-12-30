@@ -265,7 +265,7 @@ func (c *Connector) Connect(ctx context.Context, srv *config.Server, handshake t
 		return nil, fmt.Errorf("%w: handshake failed: %s", ErrTransport, failureCause(scrub, err, exit))
 	}
 	s := &Session{cs: cs, clock: c.opts.Clock, progress: progress, kid: kid, closeIdle: closeIdle, scrub: scrub, done: make(chan struct{})}
-	s.calls, s.endCalls = context.WithCancel(context.Background())
+	s.calls, s.endCalls = context.WithCancel(context.WithoutCancel(ctx)) // ended by Close only
 	// Ends when the session ends: on Close, on a broken connection or when
 	// the child exits.
 	go func() {
