@@ -38,6 +38,27 @@ func metricsUpstream(t *testing.T) *httptest.Server {
 	return up
 }
 
+// waitServersUp waits until each of the servers is up on /metrics, which needs
+// MCPORTAL_METRICS_TOKEN=testMetricsToken. serve connects them after it has
+// started to listen. A server that is up has its tool list.
+func waitServersUp(t *testing.T, base string, servers ...string) {
+	t.Helper()
+	var missing []string
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		_, body := get(t, base+"/metrics", "Bearer "+testMetricsToken)
+		missing = nil
+		for _, s := range servers {
+			if !strings.Contains(body, `mcportal_server_status{server="`+s+`",status="up"} 1`+"\n") {
+				missing = append(missing, s)
+			}
+		}
+		if len(missing) == 0 {
+			return
+		}
+	}
+	t.Fatalf("servers not up after 30 s: %v", missing)
+}
+
 func TestProbesThroughServe(t *testing.T) {
 	_, base, _ := startServe(t, writeConfig(t, `{"mcpServers": {"a": {"command": "x"}}}`))
 	for path, want := range map[string]string{
