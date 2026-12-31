@@ -651,7 +651,7 @@ type toolEntry struct {
 	Name            string               `json:"name"`
 	Description     string               `json:"description,omitempty"`
 	Annotations     *mcp.ToolAnnotations `json:"annotations,omitempty"`
-	HasOutputSchema bool                 `json:"hasOutputSchema"`
+	HasOutputSchema bool                 `json:"hasOutputSchema,omitempty"`
 	Locked          bool                 `json:"locked,omitempty"`
 	// LockedWhen says which calls of a tool that is not locked for every call
 	// are locked, by the unlock rules of the server that are about it: the
@@ -803,10 +803,22 @@ func (h *Hub) getToolSchema(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return h.fail(ctx, ToolGetToolSchema, a.Server, err)
 	}
-	out := map[string]any{
-		"server": a.Server, "name": t.Name, "title": t.Title, "description": t.Description,
-		"inputSchema": t.InputSchema, "outputSchema": t.OutputSchema, "annotations": t.Annotations,
-		"locked": info.Locked(t.Name), "changePending": changePending(info, t.Name),
+	// What a tool does not have is left out; "locked": false is a statement.
+	out := map[string]any{"server": a.Server, "name": t.Name, "inputSchema": t.InputSchema, "locked": info.Locked(t.Name)}
+	if t.Title != "" {
+		out["title"] = t.Title
+	}
+	if t.Description != "" {
+		out["description"] = t.Description
+	}
+	if t.OutputSchema != nil {
+		out["outputSchema"] = t.OutputSchema
+	}
+	if t.Annotations != nil {
+		out["annotations"] = t.Annotations
+	}
+	if changePending(info, t.Name) {
+		out["changePending"] = true
 	}
 	if w := lockedWhen(info, t.Name); len(w) > 0 {
 		out["lockedWhen"] = w
