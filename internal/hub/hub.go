@@ -648,11 +648,11 @@ func truncate(s string, n int) string {
 }
 
 type toolEntry struct {
-	Name            string               `json:"name"`
-	Description     string               `json:"description,omitempty"`
-	Annotations     *mcp.ToolAnnotations `json:"annotations,omitempty"`
-	HasOutputSchema bool                 `json:"hasOutputSchema,omitempty"`
-	Locked          bool                 `json:"locked,omitempty"`
+	Name            string       `json:"name"`
+	Description     string       `json:"description,omitempty"`
+	Annotations     *listedHints `json:"annotations,omitempty"`
+	HasOutputSchema bool         `json:"hasOutputSchema,omitempty"`
+	Locked          bool         `json:"locked,omitempty"`
 	// LockedWhen says which calls of a tool that is not locked for every call
 	// are locked, by the unlock rules of the server that are about it: the
 	// conditions on the arguments, in words.
@@ -660,6 +660,36 @@ type toolEntry struct {
 	// ChangePending is set if the server changed the tool after the operator
 	// approved it: what is shown is the approved definition, the new one waits.
 	ChangePending bool `json:"changePending,omitempty"`
+}
+
+// listedHints are the annotations as list_tools sends them: only the hints that
+// differ from the MCP default, and no title. get_tool_schema shows them all.
+type listedHints struct {
+	ReadOnlyHint    bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
+// hintsToList returns nil if nothing differs from the defaults. It only reads a:
+// the annotations belong to the supervisor, locks and pins depend on them.
+func hintsToList(a *mcp.ToolAnnotations) *listedHints {
+	if a == nil {
+		return nil
+	}
+	out := listedHints{ReadOnlyHint: a.ReadOnlyHint, IdempotentHint: a.IdempotentHint}
+	// destructiveHint: true is the default, but next to readOnlyHint: true it
+	// is a contradiction that explains why lockUnlessReadOnly locks the tool.
+	if d := a.DestructiveHint; d != nil && (!*d || a.ReadOnlyHint) {
+		out.DestructiveHint = d
+	}
+	if o := a.OpenWorldHint; o != nil && !*o {
+		out.OpenWorldHint = o
+	}
+	if out == (listedHints{}) {
+		return nil
+	}
+	return &out
 }
 
 func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -688,7 +718,7 @@ func (h *Hub) listTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	lockInfo.Tools = tools
 	for _, t := range visibleTools(acc.toolFilter(ctx, info.Config, a.Server), tools) {
 		entries = append(entries, toolEntry{
-			Name: t.Name, Description: oneLine(t.Description), Annotations: t.Annotations,
+			Name: t.Name, Description: oneLine(t.Description), Annotations: hintsToList(t.Annotations),
 			HasOutputSchema: t.OutputSchema != nil, Locked: lockInfo.Locked(t.Name),
 			LockedWhen:    lockedWhen(lockInfo, t.Name),
 			ChangePending: changePending(info, t.Name),
