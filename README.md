@@ -47,7 +47,7 @@ closed until a person unlocks them, for a time window or for a single call.
 - **On-demand servers:** stdio servers start on the first call and sleep when idle; HTTP servers can have their containers started and stopped as well.
 - **Locked servers** with grants bound to the bot, the server and, for a single call, the tool and its exact arguments.
 - **Third-party code stays contained:** stdio servers run under an unprivileged UID and cannot read MCPortal's database, keys or environment. They share that one UID, one `HOME` and the caches with each other, so they are not isolated from each other; give servers of different trust or with secrets of their own `"type": "docker"` (a sandbox container each). See [Users and permissions](docs/deployment.md#users-and-permissions).
-- **Works with [approk](https://github.com/WackEarl/approk)**, an action service that approves actions and answers questions (decisions); it can decide the unlocks. MCPortal works just as well on its own, with its password page and command line.
+- **Works with [approk](https://github.com/WackEarl/approk)**: together they cover decide, unlock, execute. A bot asks a question in approk, gets a locked tool unlocked through MCPortal, and has its script approved and run by approk. MCPortal works just as well on its own, with its password page and command line.
 
 > **Status:** stable. Releases follow [semantic versioning](https://semver.org); see the [changelog](CHANGELOG.md) for what changed. The design is in [docs/SPEC.md](docs/SPEC.md).
 
