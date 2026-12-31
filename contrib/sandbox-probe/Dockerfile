@@ -3,7 +3,7 @@
 # repository root:
 #   docker buildx build -f contrib/sandbox-probe/Dockerfile --platform linux/amd64,linux/arm64 .
 # The probe-image workflow does this and pushes ghcr.io/wackearl/mcportal-probe.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

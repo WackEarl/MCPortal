@@ -51,7 +51,7 @@ func startBrowser(t *testing.T) playwright.Browser {
 	if err != nil {
 		t.Fatalf("start playwright (is the browser installed? see README.md): %v", err)
 	}
-	br, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: playwright.Bool(true)})
+	br, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: new(true)})
 	if err != nil {
 		_ = pw.Stop()
 		t.Fatalf("launch chromium: %v", err)
@@ -110,10 +110,10 @@ func newPage(t *testing.T, br playwright.Browser, p profile) (playwright.Page, *
 	opts := playwright.BrowserNewContextOptions{
 		Viewport:          &playwright.Size{Width: p.width, Height: p.height},
 		ExtraHttpHeaders:  map[string]string{"X-Forwarded-For": freshIP()},
-		IsMobile:          playwright.Bool(p.mobile),
-		HasTouch:          playwright.Bool(p.mobile),
-		DeviceScaleFactor: playwright.Float(map[bool]float64{true: 2, false: 1}[p.mobile]),
-		Locale:            playwright.String("en-US"),
+		IsMobile:          new(p.mobile),
+		HasTouch:          new(p.mobile),
+		DeviceScaleFactor: new(map[bool]float64{true: 2, false: 1}[p.mobile]),
+		Locale:            new("en-US"),
 		ColorScheme:       playwright.ColorSchemeLight,
 	}
 	if p.dark {
@@ -124,7 +124,7 @@ func newPage(t *testing.T, br playwright.Browser, p profile) (playwright.Page, *
 		t.Fatalf("new browser context: %v", err)
 	}
 	bc.SetDefaultTimeout(15000)
-	if err := bc.Tracing().Start(playwright.TracingStartOptions{Screenshots: playwright.Bool(true), Snapshots: playwright.Bool(true)}); err != nil {
+	if err := bc.Tracing().Start(playwright.TracingStartOptions{Screenshots: new(true), Snapshots: new(true)}); err != nil {
 		t.Fatalf("start trace: %v", err)
 	}
 	t.Cleanup(func() {
@@ -274,7 +274,7 @@ func audit(t *testing.T, page playwright.Page, p profile, name string) {
 		if err := page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{State: playwright.LoadStateNetworkidle}); err != nil {
 			t.Fatalf("wait for %s: %v", page.URL(), err)
 		}
-		if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(artifactPath(t, "screenshots", p.name+"-"+name+".png")), FullPage: playwright.Bool(true)}); err != nil {
+		if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: new(artifactPath(t, "screenshots", p.name+"-"+name+".png")), FullPage: new(true)}); err != nil {
 			t.Errorf("screenshot: %v", err)
 		}
 
@@ -426,7 +426,7 @@ func TestS08ApproveWithTheKeyboard(t *testing.T) {
 	if ring, _ := page.Evaluate(focusRing); ring != true {
 		t.Error("the focused Approve button shows no focus indicator")
 	}
-	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(artifactPath(t, "screenshots", "keyboard-approve-focused.png")), FullPage: playwright.Bool(true)}); err != nil {
+	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: new(artifactPath(t, "screenshots", "keyboard-approve-focused.png")), FullPage: new(true)}); err != nil {
 		t.Errorf("screenshot: %v", err)
 	}
 	if err := page.Keyboard().Press("Enter"); err != nil {
@@ -472,14 +472,14 @@ func TestS08ApproveOnAPhone(t *testing.T) {
 		}
 	}
 	// The exact name: the user button in the header is called "approver".
-	btn := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Approve", Exact: playwright.Bool(true)})
+	btn := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Approve", Exact: new(true)})
 	if err := btn.ScrollIntoViewIfNeeded(); err != nil {
 		t.Fatal(err)
 	}
 	if box, err := btn.BoundingBox(); err != nil || box.Width < 44 || box.Height < 44 {
 		t.Errorf("the Approve button is small for a finger: %+v (%v)", box, err)
 	}
-	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(artifactPath(t, "screenshots", "phone-approve.png"))}); err != nil {
+	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: new(artifactPath(t, "screenshots", "phone-approve.png"))}); err != nil {
 		t.Errorf("screenshot: %v", err)
 	}
 	if err := btn.Tap(); err != nil {

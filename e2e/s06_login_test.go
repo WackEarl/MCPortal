@@ -23,8 +23,8 @@ var (
 
 // adminTOTP switches on the second factor of the admin once and returns the
 // secret.
-func adminTOTP(t testing.TB) string {
-	t.Helper()
+func adminTOTP(tb testing.TB) string {
+	tb.Helper()
 	totpMu.Lock()
 	defer totpMu.Unlock()
 	if totpSecret != "" {
@@ -36,20 +36,20 @@ func adminTOTP(t testing.TB) string {
 		totpSecret, totpLastUse = strings.TrimSpace(string(b)), time.Now().Unix()/30
 		return totpSecret
 	}
-	c := newAPIClient(t)
-	pw := secret(t, "approk_bootstrap_password")
+	c := newAPIClient(tb)
+	pw := secret(tb, "approk_bootstrap_password")
 	if r := c.login("admin", pw, ""); r.Status != http.StatusOK {
-		t.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
+		tb.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
 	}
 	// Since 1.3.0 approk asks for the password again before it sets up a second factor.
 	s, _ := c.must(http.MethodPost, "/api/v1/me/totp", map[string]any{"password": pw}).JSON()["secret"].(string)
 	if s == "" {
-		t.Fatal("approk returned no TOTP secret")
+		tb.Fatal("approk returned no TOTP secret")
 	}
 	now := time.Now()
 	c.must(http.MethodPost, "/api/v1/me/totp/confirm", map[string]any{"code": totpCode(s, now)})
 	if err := os.WriteFile(secretFile, []byte(s+"\n"), 0o600); err != nil {
-		t.Fatalf("keep the TOTP secret: %v", err)
+		tb.Fatalf("keep the TOTP secret: %v", err)
 	}
 	totpSecret, totpLastUse = s, now.Unix()/30
 	return totpSecret
@@ -57,9 +57,9 @@ func adminTOTP(t testing.TB) string {
 
 // freshTOTP returns a code that approk has not seen: a code is good once, so a
 // second login in the same 30 seconds waits for the next step.
-func freshTOTP(t testing.TB) string {
-	t.Helper()
-	s := adminTOTP(t)
+func freshTOTP(tb testing.TB) string {
+	tb.Helper()
+	s := adminTOTP(tb)
 	totpMu.Lock()
 	defer totpMu.Unlock()
 	for time.Now().Unix()/30 <= totpLastUse {
