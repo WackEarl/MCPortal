@@ -285,6 +285,7 @@ func TestChangedToolKeepsTheApprovedDefinition(t *testing.T) {
 	}
 	// Approving the new definition makes it the served one.
 	pe.approve("mail", evil)
+	schema.ChangePending = false // omitted when false, so decoding would keep the old value
 	pe.ok(ToolGetToolSchema, map[string]any{"server": "mail", "tool": "echo"}, &schema)
 	if schema.Description != injected || schema.ChangePending {
 		t.Errorf("after the approval: description %q, changePending %v", schema.Description, schema.ChangePending)
