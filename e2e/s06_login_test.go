@@ -37,10 +37,12 @@ func adminTOTP(t testing.TB) string {
 		return totpSecret
 	}
 	c := newAPIClient(t)
-	if r := c.login("admin", secret(t, "approk_bootstrap_password"), ""); r.Status != http.StatusOK {
+	pw := secret(t, "approk_bootstrap_password")
+	if r := c.login("admin", pw, ""); r.Status != http.StatusOK {
 		t.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
 	}
-	s, _ := c.must(http.MethodPost, "/api/v1/me/totp", nil).JSON()["secret"].(string)
+	// Since 1.3.0 approk asks for the password again before it sets up a second factor.
+	s, _ := c.must(http.MethodPost, "/api/v1/me/totp", map[string]any{"password": pw}).JSON()["secret"].(string)
 	if s == "" {
 		t.Fatal("approk returned no TOTP secret")
 	}
@@ -143,13 +145,10 @@ func TestS06LoginWithAHugeUserName(t *testing.T) {
 	}
 	t.Logf("refused with %d after %s", r.Status, time.Since(start).Round(time.Millisecond))
 
-	knownIssue(t, "#392 (A3)", "a huge user name of a login does not end up in the audit log", func() error {
-		j := ap.must(http.MethodGet, "/api/v1/audit?q=login", nil)
-		if len(j.Body) > 256<<10 {
-			return fmt.Errorf("the audit log answers with %d bytes after one login with a 3 MiB user name", len(j.Body))
-		}
-		return nil
-	})
+	j := ap.must(http.MethodGet, "/api/v1/audit?q=login", nil)
+	if len(j.Body) > 256<<10 {
+		t.Fatalf("the audit log answers with %d bytes after one login with a 3 MiB user name", len(j.Body))
+	}
 }
 
 // A5 (Vikunja #392): successful logins are no failures; the counters of the
@@ -157,12 +156,9 @@ func TestS06LoginWithAHugeUserName(t *testing.T) {
 func TestS06ManySuccessfulLoginsAreNotLockedOut(t *testing.T) {
 	pw := secret(t, "approk_loginuser_password")
 
-	knownIssue(t, "#392 (A5)", "successful logins do not count towards the lockout", func() error {
-		for i := 1; i <= 60; i++ {
-			if r := newAPIClient(t).login("loginuser", pw, ""); r.Status != http.StatusOK {
-				return fmt.Errorf("successful login number %d with the right password: %d %s", i, r.Status, r.ErrorCode())
-			}
+	for i := 1; i <= 60; i++ {
+		if r := newAPIClient(t).login("loginuser", pw, ""); r.Status != http.StatusOK {
+			t.Fatalf("login number %d with the right password: %d %s, want 200", i, r.Status, r.ErrorCode())
 		}
-		return nil
-	})
+	}
 }
