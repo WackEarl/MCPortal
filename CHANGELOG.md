@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-31
+
+Feature release after 1.3.0. It is the code of `v1.4.0-rc1`, unchanged. Tool answers and tool lists cost a bot fewer tokens, errors name the arguments that a tool takes, and a server does not start next to a container that it conflicts with.
+
+> **Upgrading from 1.3.0:** no migration and no change to `mcp.json` is needed, and 1.3.0 runs on the same data again. Set the new fields only after the update. On the way back to 1.3.0, take `wake.conflictsWith` out first, because 1.3.0 refuses it; `omitResultFields` is ignored there with a warning (refused on a server of `type: "download"`).
+>
+> A client that reads `list_tools` or `get_tool_schema` with a program has to treat a missing field as its default.
+>
+> **Upgrading from 1.4.0-rc1:** nothing to do, the code is the same.
+
+### Added
+
+- `omitResultFields` leaves named fields out of the JSON answers of named tools, to save tokens, and adds a note that names them. It protects no secrets (that is `redactResults`), and results with errors stay whole. A client that checks `structuredContent` against the output schema may refuse a missing required field; a rule for a generic tool such as `do_action` also applies to reads. Older versions ignore the setting with a warning, but refuse it on a `type: "download"` server. SPEC 12.16.
+- `wake.conflictsWith` names containers that must not run while a server is woken: if one of them runs, nothing is started and the call fails with the new error code `wake_conflict`. MCPortal never stops the other container. An older version refuses the field as unknown, so update first and add it afterwards. SPEC 12.1.
+
+### Changed
+
+- Tool pinning (`pinTools`) hashes each tool that a server lists once instead of at every request, so calls to servers with many tools are checked faster; approvals and revocations still take effect at once.
+- An `invalid_arguments` answer for an unknown or a missing argument now lists the required and optional argument names of the tool. SPEC 5.2.
+- `list_tools` and `get_tool_schema` leave out empty fields: `hasOutputSchema` and `changePending` are only sent when `true`, and `get_tool_schema` omits `title`, `description`, `outputSchema` and `annotations` when the tool has none. SPEC 5.1.
+- `list_tools` sends only the annotation hints that differ from the MCP default and no `annotations.title`, to save tokens: a missing hint means the MCP default, `get_tool_schema` shows all of them. SPEC 5.1.
+
+### Fixed
+
+- `mcportal doctor` and the documentation no longer say that the servers cannot change anything in `/packages`: the files of installed packages belong to their UID. `examples/compose.yaml` now has a volume for `/packages`.
+
 ## [1.4.0-rc1] - 2026-12-31
 
 Feature release after 1.3.0, release candidate. Tool answers and tool lists cost a bot fewer tokens, errors name the arguments that a tool takes, and a server does not start next to a container that it conflicts with.
@@ -754,6 +780,7 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.4.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.4.0
 [1.4.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.4.0-rc1
 [1.3.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.3.0
 [1.3.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.3.0-rc1
