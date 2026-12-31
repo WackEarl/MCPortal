@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -70,20 +69,17 @@ func TestS04LargeArgumentsAreNotApprovedBlind(t *testing.T) {
 	b := newBot(t, 15)
 	ap := loginApprover(t)
 
-	knownIssue(t, "#391 (M2)", "a single call with arguments over 8 KiB is not approved blind", func() error {
-		big := strings.Repeat("y", 9000)
-		u := mustLocked(t, b.echo(big))
-		if u.ApprovalURL == "" {
-			t.Logf("no approval in approk for the large call (%s): only the password page decides", u.ApprovalError)
-			return nil
-		}
-		shown, _ := ap.approval(u.ApprovalURL).Params["arguments"].(string)
-		t.Logf("approk shows %q", clip(shown, 80))
-		ap.mustApprove(u.ApprovalURL)
-		time.Sleep(approvalSettle)
-		if r := b.echo(big); !r.IsError {
-			return fmt.Errorf("approk's approval, which shows only %q, granted a call with %d bytes of arguments", clip(shown, 60), len(big))
-		}
-		return nil
-	})
+	big := strings.Repeat("y", 9000)
+	u := mustLocked(t, b.echo(big))
+	if u.ApprovalURL == "" {
+		t.Logf("no approval in approk for the large call (%s): only the password page decides", u.ApprovalError)
+		return
+	}
+	shown, _ := ap.approval(u.ApprovalURL).Params["arguments"].(string)
+	t.Logf("approk shows %q", clip(shown, 80))
+	ap.mustApprove(u.ApprovalURL)
+	time.Sleep(approvalSettle)
+	if r := b.echo(big); !r.IsError {
+		t.Fatalf("approk's approval, which shows only %q, granted a call with %d bytes of arguments", clip(shown, 60), len(big))
+	}
 }

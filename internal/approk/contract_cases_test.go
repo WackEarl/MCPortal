@@ -666,6 +666,7 @@ func TestContractSingleCallArgumentsAtApprok(t *testing.T) {
 	}{
 		{name: "action with the parameter", wantParam: `{"to":"x"}`},
 		{name: "action from before the parameter", config: apConfig{NoArgumentsParam: true}},
+		{name: "action from before arguments and request", config: apConfig{NoArgumentsParam: true, NoRequestParam: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t, rigOptions{config: tt.config})
@@ -679,6 +680,9 @@ func TestContractSingleCallArgumentsAtApprok(t *testing.T) {
 			}
 			if got, has := out.Params["arguments"]; got != tt.wantParam || has != (tt.wantParam != "") {
 				t.Errorf("arguments = %q (present %v), want %q", got, has, tt.wantParam)
+			}
+			if reason := r.ap.run(r.ctx, r.token, le.Request.RunID).Reason; strings.HasSuffix(reason, `arguments: {"to":"x"}`) != (tt.wantParam == "") {
+				t.Errorf("reason = %q, want the arguments there only if the action has no parameter for them", reason)
 			}
 		})
 	}
