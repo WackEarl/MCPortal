@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -378,7 +377,7 @@ func (c *comparison) tools(ctx context.Context, server string) {
 			diffs = append(diffs, p.Name+" is missing")
 		case p.HasOutputSchema != n.HasOutputSchema:
 			diffs = append(diffs, fmt.Sprintf("%s: hasOutputSchema %v, was %v", p.Name, n.HasOutputSchema, p.HasOutputSchema))
-		case !sameJSON(p.Annotations, n.Annotations):
+		case !sameAnnotations(p.Annotations, n.Annotations):
 			diffs = append(diffs, p.Name+": other annotations")
 		case p.Description != n.Description:
 			infos = append(infos, p.Name+": other one-line description")
@@ -399,15 +398,28 @@ func (c *comparison) tools(ctx context.Context, server string) {
 	}
 }
 
-func sameJSON(a, b json.RawMessage) bool {
-	var x, y any
-	if len(a) > 0 && json.Unmarshal(a, &x) != nil {
-		return false
+// sameAnnotations compares the hints of two tools by meaning: a missing hint is
+// the MCP default and the title does not count, because a hub may leave both
+// out of its tool list. Annotations that cannot be read count as different.
+func sameAnnotations(a, b json.RawMessage) bool {
+	x, okA := hintsOf(a)
+	y, okB := hintsOf(b)
+	return okA && okB && x == y
+}
+
+type hints struct{ readOnly, destructive, idempotent, openWorld bool }
+
+func hintsOf(raw json.RawMessage) (hints, bool) {
+	var a mcp.ToolAnnotations
+	if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
+		return hints{}, false
 	}
-	if len(b) > 0 && json.Unmarshal(b, &y) != nil {
-		return false
-	}
-	return reflect.DeepEqual(x, y)
+	return hints{
+		readOnly:    a.ReadOnlyHint,
+		destructive: a.DestructiveHint == nil || *a.DestructiveHint,
+		idempotent:  a.IdempotentHint,
+		openWorld:   a.OpenWorldHint == nil || *a.OpenWorldHint,
+	}, true
 }
 
 func (c *comparison) call(ctx context.Context, call Call) {
