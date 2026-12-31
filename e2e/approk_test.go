@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // RFC 6238 specifies HMAC-SHA1
+	"crypto/sha1" // RFC 6238 specifies HMAC-SHA1
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
@@ -65,13 +65,15 @@ type apiClient struct {
 	ip     string
 }
 
-func newAPIClient(t testing.TB) *apiClient {
+func newAPIClient(tb testing.TB) *apiClient {
+	tb.Helper()
 	jar, _ := cookiejar.New(nil)
-	return &apiClient{t: t, base: stack.approk, hc: &http.Client{Jar: jar, Timeout: 30 * time.Second}, ip: freshIP()}
+	return &apiClient{t: tb, base: stack.approk, hc: &http.Client{Jar: jar, Timeout: 30 * time.Second}, ip: freshIP()}
 }
 
-func newBearerClient(t testing.TB, token string) *apiClient {
-	c := newAPIClient(t)
+func newBearerClient(tb testing.TB, token string) *apiClient {
+	tb.Helper()
+	c := newAPIClient(tb)
 	c.bearer = token
 	return c
 }
@@ -156,20 +158,20 @@ var (
 // loginApprover returns a client with the session of the approver (no second
 // factor). The session is shared by the scenarios: every login counts towards
 // the limits of the login, and the scenarios of the login test those limits.
-func loginApprover(t testing.TB) *apiClient {
-	t.Helper()
+func loginApprover(tb testing.TB) *apiClient {
+	tb.Helper()
 	approverOnce.Do(func() {
-		c := newAPIClient(t)
-		if r := c.login("approver", secret(t, "approk_approver_password"), ""); r.Status != http.StatusOK || c.csrf == "" {
-			t.Fatalf("approver login: %d %s", r.Status, clip(string(r.Body), 300))
+		c := newAPIClient(tb)
+		if r := c.login("approver", secret(tb, "approk_approver_password"), ""); r.Status != http.StatusOK || c.csrf == "" {
+			tb.Fatalf("approver login: %d %s", r.Status, clip(string(r.Body), 300))
 		}
 		approverBase = c
 	})
 	if approverBase == nil {
-		t.Fatal("the approver login failed in an earlier scenario")
+		tb.Fatal("the approver login failed in an earlier scenario")
 	}
 	cp := *approverBase
-	cp.t = t
+	cp.t = tb
 	return &cp
 }
 
@@ -220,7 +222,7 @@ func totpCode(secret string, at time.Time) string {
 		panic("e2e: TOTP secret is not base32: " + err.Error())
 	}
 	var msg [8]byte
-	binary.BigEndian.PutUint64(msg[:], uint64(at.Unix()/30)) //nolint:gosec // time is positive
+	binary.BigEndian.PutUint64(msg[:], uint64(at.Unix()/30)) // time is positive
 	mac := hmac.New(sha1.New, key)
 	mac.Write(msg[:])
 	sum := mac.Sum(nil)

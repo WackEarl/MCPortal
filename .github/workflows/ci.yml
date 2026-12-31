@@ -58,6 +58,20 @@ jobs:
         run: |
           go test -run '^$' -fuzz '^FuzzClientIP$' -fuzztime 10s ./internal/auth
           go test -run '^$' -fuzz '^FuzzThrottleKey$' -fuzztime 5s ./internal/auth
+      - name: Fuzz the rules for tool arguments (short)
+        run: |
+          go test -run '^$' -fuzz '^FuzzParseAndMatch$' -fuzztime 15s ./internal/argrules
+          go test -run '^$' -fuzz '^FuzzNotUnder$' -fuzztime 15s ./internal/argrules
+      - name: Fuzz the secret scan (short)
+        run: go test -run '^$' -fuzz '^FuzzScanJSON$' -fuzztime 15s ./internal/secretscan
+      - name: Fuzz the paths of secret files (short)
+        run: go test -run '^$' -fuzz '^FuzzSecretPath$' -fuzztime 15s ./internal/config
+      - name: Fuzz the address and the path of a download (short)
+        run: |
+          go test -run '^$' -fuzz '^FuzzDestPath$' -fuzztime 15s ./internal/download
+          go test -run '^$' -fuzz '^FuzzParseURL$' -fuzztime 15s ./internal/download
+      - name: Fuzz the redaction of results (short)
+        run: go test -run '^$' -fuzz '^FuzzText$' -fuzztime 15s ./internal/redact
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
@@ -69,8 +83,8 @@ jobs:
     env:
       # Update both pins together with the arm64 job below; the checksums are
       # the release's SHA256SUMS (github.com/WackEarl/approk/releases).
-      APPROK_VERSION: v1.1.0
-      APPROK_SHA256: 58573bd11e5f0f100ecb0e16b6cd22afdd01700d333180d01ae0037070dabfa1
+      APPROK_VERSION: v1.3.0
+      APPROK_SHA256: abc645f2825e7691befa173804e5ef73ad5f8e5acee8e0c860df4771973d6c0d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -91,8 +105,8 @@ jobs:
   test-arm64:
     runs-on: ubuntu-24.04-arm
     env:
-      APPROK_VERSION: v1.1.0
-      APPROK_SHA256: 6902baa11180275af7907e78f609bec43b0a4f7feb141af597688d01f35e766a
+      APPROK_VERSION: v1.3.0
+      APPROK_SHA256: 04c5fdedd159574b55aa09c7f271f02249aecb97e7156949eb85d04c8ba773f6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -215,6 +229,27 @@ jobs:
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.16.0
+
+  # The end-to-end tests are a module of their own and only run at night, for
+  # release candidates and by hand (e2e.yml). go vet compiles them here, so
+  # that a broken test or dependency shows up in the pull request.
+  e2e-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: e2e/go.sum
+      - name: go vet
+        working-directory: e2e
+        run: go vet ./...
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: e2e
 
   # axe-core and layout checks of the web interface in a real browser (light
   # and dark theme, skip link, keyboard focus, the status page at 390 and

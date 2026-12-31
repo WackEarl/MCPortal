@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-> **Upgrading:** the config is checked more strictly, so a config that was accepted before can now be refused. Run `mcportal validate` with the new image on your `mcp.json`, with the same environment and files, before you update. New errors:
+### Changed
+
+- Tool pinning (`pinTools`) hashes each tool that a server lists once instead of at every request, so calls to servers with many tools are checked faster; approvals and revocations still take effect at once.
+
+### Fixed
+
+- `mcportal doctor` and the documentation no longer say that the servers cannot change anything in `/packages`: the files of installed packages belong to their UID. `examples/compose.yaml` now has a volume for `/packages`.
+
+## [1.3.0] - 2026-12-31
+
+Feature release after 1.2.3. It is the code of `v1.3.0-rc1`, unchanged. Bots move files without base64 in the model (file links and the server type `download`), named fields are taken out of results, one unlock request can cover several tools, and the audit log has a retention. The config is checked more strictly, and the database is migrated: read the upgrade note first.
+
+> **Upgrading from 1.2.3:** the config is checked more strictly, so a config that was accepted before can now be refused. Run `mcportal validate` with the new image on your `mcp.json`, with the same environment and files, before you update. New errors:
 >
 > - The server is out of service (`config_error`): a tool pattern in `allowTools`, `denyTools`, `unlock.tools`, `unlock.rules` or `redactResults` that is empty, `null`, longer than 256 bytes, has a `*` anywhere but at the end, or holds a space or an invisible character; `${bot.…}` in the tools of `redactResults`; `"allowTools": []` or `null` (leave the field out to allow every tool); a header of an HTTP server with an invalid name, or the same name twice in different case; `"exists": null` in an unlock rule.
 > - The whole config is invalid: `"bots": null`.
@@ -17,7 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 >
 > With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours). For requests with several tools, add the parameter `tools` to the unlock action in approk (`docs/approk.md`) **before** you update MCPortal. Without it such requests are not sent to approk; everything else works as before.
 >
+> The unlock action in `docs/approk.md` also has a new parameter `request` and a block `display`, both optional. `request` works with every approk; `display` needs approk 1.3.0, and an older approk refuses a file that has it. So update approk first, then change the action while no unlock request is open, then update MCPortal. If you change the action after the update, restart MCPortal: it remembers until then that `request` is missing.
+>
 > The database is migrated at the start (migration 0010, one new column, additive), and an older version cannot open it afterwards: back up `/data` first; the way back is the backup. An older version also refuses a server whose `unlock` has `maxTools`.
+>
+> **Upgrading from 1.3.0-rc1:** nothing to do, the code is the same.
 
 ### Added
 
@@ -30,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The approval in approk is tidier. If the unlock action has the new parameter `request`, the reason of a run is only what the bot wrote, in quotes, and the start of the request ID is in that parameter; server, tool and duration are parameters already. The example action also shows them at the top with the block `display` of approk 1.3.0, with the title "Unlock SERVER" and the bot that asks. With an unchanged action the text stays as it was. SPEC 7.1, 8.2.
 - Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
 - An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
 - An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
@@ -49,7 +66,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pull of a sandbox image is no longer cut off after 16 MiB of progress messages, which stopped the download of large images. Only a single message has a limit (1 MiB); the time limit of 30 minutes stays.
 - After a reload, a removal or a sleep, a call that still runs after 30 seconds is ended, and the old process or container with it. Before, the old process went on with the old configuration until the call was done.
 - A server that is put to sleep stays asleep: a read-only call that the sleep ended is no longer repeated, which started the server again. The bot gets the error of an interrupted call.
-- `mcportal doctor` and the documentation no longer say that the servers cannot change anything in `/packages`: the files of installed packages belong to their UID. `examples/compose.yaml` now has a volume for `/packages`.
+
+## [1.3.0-rc1] - 2026-12-30
+
+Feature release after 1.2.3, release candidate. Bots move files without base64 in the model (file links and the server type `download`), named fields are taken out of results, one unlock request can cover several tools, and the audit log has a retention. The config is checked more strictly, and the database is migrated: read the upgrade note first.
+
+> **Upgrading from 1.2.3:** the config is checked more strictly, so a config that was accepted before can now be refused. Run `mcportal validate` with the new image on your `mcp.json`, with the same environment and files, before you update. New errors:
+>
+> - The server is out of service (`config_error`): a tool pattern in `allowTools`, `denyTools`, `unlock.tools`, `unlock.rules` or `redactResults` that is empty, `null`, longer than 256 bytes, has a `*` anywhere but at the end, or holds a space or an invisible character; `${bot.…}` in the tools of `redactResults`; `"allowTools": []` or `null` (leave the field out to allow every tool); a header of an HTTP server with an invalid name, or the same name twice in different case; `"exists": null` in an unlock rule.
+> - The whole config is invalid: `"bots": null`.
+> - MCPortal does not start: a `NAME_FILE` whose file is empty or holds only white space.
+>
+> **Old audit entries are deleted.** Shortly after the first start with this version, MCPortal deletes audit entries and finished unlock requests that are older than 365 days, and goes on doing so. To keep them, set `MCPORTAL_AUDIT_RETENTION_DAYS=0` **before** you update; another number of days (7 to 3650) works too. What was deleted comes back only from a backup.
+>
+> With approk: an unlock request is now valid for 30 minutes, so approk's `approvals.ttl` has to be at least 30 minutes (its default is 24 hours). For requests with several tools, add the parameter `tools` to the unlock action in approk (`docs/approk.md`) **before** you update MCPortal. Without it such requests are not sent to approk; everything else works as before.
+>
+> The unlock action in `docs/approk.md` also has a new parameter `request` and a block `display`, both optional. `request` works with every approk; `display` needs approk 1.3.0, and an older approk refuses a file that has it. So update approk first, then change the action while no unlock request is open, then update MCPortal. If you change the action after the update, restart MCPortal: it remembers until then that `request` is missing.
+>
+> The database is migrated at the start (migration 0010, one new column, additive), and an older version cannot open it afterwards: back up `/data` first; the way back is the backup. An older version also refuses a server whose `unlock` has `maxTools`.
+
+### Added
+
+- File links: bots upload files for a tool and download the files of an answer with `curl`, so that no base64 goes through the model. The new meta-tool `create_upload` gives a one-time link; the reference that the upload returns stands for the base64 of the file in the arguments of `call_tool`, and `filesAsLinks` replaces the images, audio and binary resources of an answer by links. Filters, call limits, unlocks and the audit log work as for any call. Off by default; turn it on with `MCPORTAL_FILE_LINKS_MB` (up to 90). SPEC 12.13.
+- `redactResults` on a server takes the values of the fields you name out of what its tools answer, in JSON and in text such as YAML, also in files that a bot downloads and in the errors of the server. An answer that cannot be redacted is withheld with the new error code `result_withheld`. Off by default. A bot that writes a redacted answer back overwrites the real value with the placeholder. SPEC 12.14.
+- Server type `download`: `"type": "download"` in `mcp.json` gives bots one tool, `download_file`, that loads a file from the hosts you list straight into the directories you list, so the file goes neither through the model nor through base64. HTTPS and public addresses only; size, time and redirects are limited, and every loaded file is in the audit log as `file_fetched`. Without such an entry nothing changes. SPEC 12.15.
+- `request_unlock` takes a list `tools` instead of `tool`: a bot asks once for up to eight locked tools of one server and the operator approves once, all or none. The password page, the CLI and approk show every name, each tool gets a grant of its own, and an event for the request has `tools` instead of `tool`. `unlock.maxTools` (1 to 8, default 8) sets the limit per server. SPEC 7.1.
+- `mcportal access --bot NAME` shows for each server with bot variables whether it can be resolved for the bot, and which other bots would share the instance. If it cannot be resolved, for example because a secret file is missing, the exit code is 1. SPEC 12.3a.
+- `MCPORTAL_AUDIT_RETENTION_DAYS` (default 365, 7 to 3650) limits how long audit entries and finished unlock requests are kept, so that the database and its backups stop growing. `0` switches the deletion off. Open requests and grants are never touched, and a run that deleted something writes the audit entry `audit_pruned`. The database file does not shrink; its free space is used again. SPEC 7.3.
+
+### Changed
+
+- The approval in approk is tidier. If the unlock action has the new parameter `request`, the reason of a run is only what the bot wrote, in quotes, and the start of the request ID is in that parameter; server, tool and duration are parameters already. The example action also shows them at the top with the block `display` of approk 1.3.0, with the title "Unlock SERVER" and the bot that asks. With an unchanged action the text stays as it was. SPEC 7.1, 8.2.
+- Stricter config validation: mistakes in tool patterns, an empty `allowTools`, `"bots": null`, header names, `"exists": null` and empty `NAME_FILE` files are reported (the list is in the upgrade note above), and a `servers.deny` pattern that matches no server gives a warning. SPEC 3.1, 3.3, 12.3, 12.3a, 12.12.
+- An unlock request is valid for 30 minutes instead of 10, on the password page, in the CLI and in approk (`approval_ttl`). An approved single call still has to be made within 10 minutes. SPEC 7.1.
+- An unlock rule that compares an argument starting with `mcportal-file:` locks the call, also while file links are off. SPEC 12.12, 12.13.
+- npm of the package install reads only the configuration that the operator sets. `/cache/home/.npmrc` is no longer read when a `package` is installed or looked up. If you keep a private registry there, put the settings into a file that the servers cannot write to and name it in `NPM_CONFIG_USERCONFIG`; `NPM_CONFIG_REGISTRY` works as before (`docs/deployment.md`).
+
+### Fixed
+
+- `secretScan` finds a Telegram bot token in the address of the Telegram API (`.../bot<token>/...`) and a password in a URL without a user name (`redis://:<password>@host`).
+- A server that refuses a request as too large (HTTP 413) is no longer taken for broken, and the bot is told the reason.
+- The check of the arguments against a tool's input schema compares integers exactly. Two different IDs from 2^53 on are no longer refused as equal (`uniqueItems`), and a value just over a `maximum` is no longer let through. The server always got the exact value.
+- A changed `idleMinutes` applies to a running server at once, counted from its last call, not only after the next call.
+- A call that waits for a server while a reload removes it is told so, not that MCPortal is shutting down.
+- Provisioning from files: the token of a revoked bot under a new name stops the start with a clear message instead of `UNIQUE constraint failed`, and a bot that is created no longer takes over an unlock window or an open request that was left under its name.
+- Commands refuse arguments and options that they do not take, with exit code 2 and a message. Before, `mcportal validate new.json` checked the default config and reported success, and `mcportal unlock revoke --server S --tool T` ended the grants of every tool of the server. A script that passes such an extra argument now fails; use `--config FILE` for another config.
+- `mcportal audit --limit 0` says what is wrong, and the flag help of `pin approve --hash` asks for the whole hash.
+- `mcportal parity` follows no redirect to another origin, so its tokens stay with the two hubs you name. This now includes `http` to `https` on the same host: give the `https` address.
+- The pull of a sandbox image is no longer cut off after 16 MiB of progress messages, which stopped the download of large images. Only a single message has a limit (1 MiB); the time limit of 30 minutes stays.
+- After a reload, a removal or a sleep, a call that still runs after 30 seconds is ended, and the old process or container with it. Before, the old process went on with the old configuration until the call was done.
+- A server that is put to sleep stays asleep: a read-only call that the sleep ended is no longer repeated, which started the server again. The bot gets the error of an interrupted call.
 
 ## [1.2.3] - 2026-12-29
 
@@ -672,6 +738,8 @@ First release candidate: MCPortal as a signed binary and a multi-arch container 
 - Container image `ghcr.io/wackearl/mcportal` with Node.js, npm/npx, uv, CPython 3.12 and 3.13, git and tini; signed multi-arch releases with SBOMs and build provenance. Before anything is signed, the release checks that the pushed manifest has `linux/amd64` and `linux/arm64` (`contrib/check-platforms.sh`) and starts both images; pull requests run the same check against a throw-away registry.
 - Community files: contributing guide, code of conduct, issue and pull request templates, Dependabot for Go modules, GitHub Actions and Docker.
 
+[1.3.0]: https://github.com/WackEarl/MCPortal/releases/tag/v1.3.0
+[1.3.0-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.3.0-rc1
 [1.2.3]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3
 [1.2.3-rc1]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.3-rc1
 [1.2.2]: https://github.com/WackEarl/MCPortal/releases/tag/v1.2.2

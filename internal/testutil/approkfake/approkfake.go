@@ -57,6 +57,8 @@ type Fake struct {
 	// NoArgumentsParam makes the action one from before the optional
 	// "arguments" parameter: approk then refuses it as an unknown parameter.
 	NoArgumentsParam bool
+	// NoRequestParam does the same for the optional "request" parameter.
+	NoRequestParam bool
 	// NoToolsParam does the same for the optional "tools" parameter.
 	NoToolsParam bool
 	posts        int
@@ -69,6 +71,8 @@ var (
 	tools = regexp.MustCompile(`^([A-Za-z0-9_.-]{1,128}(, [A-Za-z0-9_.-]{1,128}){0,7})?$`)
 	tool  = regexp.MustCompile(`^[A-Za-z0-9_.*-]{0,128}$`)
 	code  = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{6}$`)
+
+	request = regexp.MustCompile(`^[A-Za-z0-9-]{0,64}$`)
 )
 
 // New starts a fake with the given unlock action.
@@ -112,6 +116,21 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
+// hasParam reports whether the fake's unlock action has the parameter.
+func (f *Fake) hasParam(name string) bool {
+	switch name {
+	case "server", "minutes", "tool", "code", "bot":
+		return true
+	case "tools":
+		return !f.NoToolsParam
+	case "arguments":
+		return !f.NoArgumentsParam
+	case "request":
+		return !f.NoRequestParam
+	}
+	return false
+}
+
 // requestRun checks the parameters like approk's action definition does
 // (types, patterns, ranges, no unknown parameters).
 func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
@@ -133,18 +152,25 @@ func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := map[string]string{}
-	bad := func(p string) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid", "code": "validation_failed", "details": []string{p}})
+	bad := func(problems ...string) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid", "code": "validation_failed", "details": problems})
+	}
+	// Like approk, name every unknown parameter in one answer.
+	var unknown []string
+	for k := range req.Params {
+		if !f.hasParam(k) {
+			unknown = append(unknown, fmt.Sprintf("unknown parameter %q", k))
+		}
+	}
+	if len(unknown) > 0 {
+		bad(unknown...)
+		return
 	}
 	for k, v := range req.Params {
 		switch k {
-		case "server", "bot", "tool", "tools", "code":
-			if k == "tools" && f.NoToolsParam {
-				bad(fmt.Sprintf("unknown parameter %q", k))
-				return
-			}
+		case "server", "bot", "tool", "tools", "code", "request":
 			s, ok := v.(string)
-			pat := map[string]*regexp.Regexp{"server": name, "bot": name, "tool": tool, "tools": tools, "code": code}[k]
+			pat := map[string]*regexp.Regexp{"server": name, "bot": name, "tool": tool, "tools": tools, "code": code, "request": request}[k]
 			if !ok || !pat.MatchString(s) {
 				bad(k)
 				return
@@ -159,18 +185,11 @@ func (f *Fake) requestRun(w http.ResponseWriter, r *http.Request) {
 			params[k] = strconv.Itoa(int(n))
 		case "arguments":
 			s, ok := v.(string)
-			if f.NoArgumentsParam {
-				bad(fmt.Sprintf("unknown parameter %q", k))
-				return
-			}
 			if !ok || utf8.RuneCountInString(s) > 8192 {
 				bad(k)
 				return
 			}
 			params[k] = s
-		default:
-			bad(fmt.Sprintf("unknown parameter %q", k))
-			return
 		}
 	}
 	for _, k := range []string{"server", "minutes", "code", "bot"} {

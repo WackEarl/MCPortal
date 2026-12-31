@@ -24,7 +24,9 @@ func hostileText(kind string, n int) string {
 			}
 		}
 	case "runs": // every prefix followed by a long run of token characters
-		run := strings.Repeat("aB3_-", 2000)
+		// Short enough that a text of any size has every prefix: texts of
+		// different sizes can be compared.
+		run := strings.Repeat("aB3_-", min(2000, n/len(lits)/6))
 		for b.Len() < n {
 			for _, l := range lits {
 				b.WriteString(l)
@@ -43,11 +45,10 @@ func hostileText(kind string, n int) string {
 			b.WriteString("ask-")
 		}
 	case "jwt-refused": // a chain of prefixes behind a letter, each one inside the key of the one before
-		b.WriteString("a")
-		for b.Len() < n-len(jwtTail) {
-			b.WriteString("eyJ")
-		}
-		b.WriteString(jwtTail)
+		chain := strings.Repeat("eyJ", (n-len(jwtTail)-1)/3)
+		b.WriteString(strings.Repeat("a", n-len(jwtTail)-len(chain)))
+		b.WriteString(chain)
+		b.WriteString(jwtTail) // whole: without its last dot nothing matches
 	case "bearer":
 		for b.Len() < n {
 			b.WriteString("Bearer aaaa")
@@ -61,16 +62,44 @@ const jwtTail = ".eyJaaaaaaaa."
 var hostileKinds = []string{"literals", "runs", "one run", "urls", "refused", "jwt-refused", "bearer"}
 
 // A hostile text must cost time in proportion to its size (the expressions have
-// no backtracking): 1 MiB in a few seconds even under the race detector. The
-// numbers of the 8 MiB limit are in BenchmarkScanHostile.
+// no backtracking): four times the text may cost up to ten times the time
+// (linear is 4, quadratic 16). It is a ratio because the time itself depends on
+// the machine, its load and the race detector. The sizes grow, so that a badly
+// quadratic rule fails at a few KiB and does not run for minutes. The numbers of
+// the 8 MiB limit are in BenchmarkScanHostile.
 func TestHostileTextCostsTimeInProportionToItsSize(t *testing.T) {
-	const size = 1 << 20
-	for _, kind := range hostileKinds {
-		text := hostileText(kind, size)
+	const (
+		maxRatio = 10
+		attempts = 3
+		minTime  = 10 * time.Millisecond // a shorter time says nothing
+		wantSize = 64 << 10              // compare at least this size with four times of it
+		maxSize  = MaxScanBytes / 8
+	)
+	scan := func(text string) time.Duration {
 		start := time.Now()
 		ScanText("x", text)
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s: %d bytes took %v, want a few seconds at most", kind, size, d)
+		return time.Since(start)
+	}
+	for _, kind := range hostileKinds {
+		for size := 4 << 10; size <= maxSize; size *= 4 {
+			text := hostileText(kind, size)
+			small := scan(text)
+			if small < minTime && size < maxSize {
+				continue
+			}
+			text4 := hostileText(kind, 4*size)
+			large := scan(text4)
+			// Load only ever adds time, so the shortest of the attempts counts.
+			for n := 1; n < attempts && large > maxRatio*small; n++ {
+				small, large = min(small, scan(text)), min(large, scan(text4))
+			}
+			if large > maxRatio*small {
+				t.Errorf("%s: %d bytes took %v, %d bytes %v: more than %d times as long", kind, size, small, 4*size, large, maxRatio)
+				break
+			}
+			if size >= wantSize {
+				break
+			}
 		}
 	}
 }

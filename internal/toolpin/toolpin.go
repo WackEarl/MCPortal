@@ -131,6 +131,10 @@ type Entry struct {
 // approved only if every entry has the approved hash. A tool in pins that the
 // server does not list is Gone.
 func Classify(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool) []Entry {
+	return classify(live, pins, include, (*Hashes)(nil).Hash)
+}
+
+func classify(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool, hashOf func(*mcp.Tool) (string, error)) []Entry {
 	byName := map[string]*Entry{}
 	first := map[string]string{} // name -> hash of its first entry
 	var names []string
@@ -138,7 +142,7 @@ func Classify(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name
 		if t == nil || !include(t.Name) {
 			continue
 		}
-		_, hash, err := Of(t) // hash is "" if the definition cannot be hashed
+		hash, err := hashOf(t) // hash is "" if the definition cannot be hashed
 		pin, pinned := pins[t.Name]
 		e, seen := byName[t.Name]
 		if !seen {
@@ -207,7 +211,11 @@ type View struct {
 // other not, is served as not read-only. If a stored definition cannot be
 // read, the tool counts as new.
 func Apply(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool) View {
-	entries := Classify(live, pins, include)
+	return apply(live, pins, include, (*Hashes)(nil).Hash)
+}
+
+func apply(live []*mcp.Tool, pins map[string]store.ToolPin, include func(name string) bool, hashOf func(*mcp.Tool) (string, error)) View {
+	entries := classify(live, pins, include, hashOf)
 	state := make(map[string]Entry, len(entries))
 	var v View
 	for _, e := range entries {
