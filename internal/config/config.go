@@ -204,7 +204,10 @@ type Server struct {
 	SecretScan *SecretScan
 	// RedactResults are the fields whose values are taken out of results
 	// ("redactResults"); nil without.
-	RedactResults []RedactRule
+	RedactResults []FieldRule
+	// OmitResultFields are the fields that are left out of results
+	// ("omitResultFields"); nil without. It saves tokens and protects nothing.
+	OmitResultFields []FieldRule
 
 	// PerBot is set for a template: a server whose url or header values hold
 	// ${bot.…} references. URL and Headers then hold them as written, and
@@ -551,10 +554,15 @@ var serverFields = []serverField{
 			"maskresult", "maskresults", "maskfields", "hidefields", "hideresults"},
 		hint: `the redaction of results is in "redactResults"`,
 		parse: func(s *Server, raw json.RawMessage) (err error) {
-			s.RedactResults, err = parseRedactResults(raw)
+			s.RedactResults, err = parseFieldRules(raw)
 			return err
 		},
 	},
+	// No check for a misspelt name: the field protects nothing.
+	{key: "omitResultFields", parse: func(s *Server, raw json.RawMessage) (err error) {
+		s.OmitResultFields, err = parseFieldRules(raw)
+		return err
+	}},
 	{key: "wake", parse: func(s *Server, raw json.RawMessage) (err error) {
 		s.Wake, err = parseWake(raw)
 		return err
@@ -946,6 +954,11 @@ func (p *serverParser) rejectBotRefs() error {
 	for _, r := range s.RedactResults {
 		for _, t := range r.Tools {
 			checks = append(checks, struct{ field, v string }{"redactResults", t})
+		}
+	}
+	for _, r := range s.OmitResultFields {
+		for _, t := range r.Tools {
+			checks = append(checks, struct{ field, v string }{"omitResultFields", t})
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.RateLimits)) {

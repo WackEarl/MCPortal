@@ -44,6 +44,7 @@ var downloadFields = []string{"hosts", "directories", "maxMB", "timeoutMinutes"}
 // downloadServerFields are the other fields that a download server may have.
 var downloadServerFields = []string{
 	"type", "description", "idleMinutes", "allowTools", "denyTools", "unlock", "rateLimit", "pinTools", "secretScan", "redactResults",
+	"omitResultFields",
 }
 
 // parseDownload reads the settings of a download server. The type is new, so a
