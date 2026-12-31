@@ -247,3 +247,65 @@ func TestSchemaCacheParallel(t *testing.T) {
 		t.Error("a cached schema is translated again")
 	}
 }
+
+func TestValidationMessageNamesArguments(t *testing.T) {
+	h := bareHub(&bytes.Buffer{})
+	object := func(required []string, names ...string) string {
+		props := map[string]any{}
+		for _, n := range names {
+			props[n] = map[string]any{"type": "string", "description": "hidden-description", "default": "hidden-default"}
+		}
+		raw, err := json.Marshal(map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	var many, wrong []string
+	for i := range 25 {
+		many = append(many, fmt.Sprintf("p%02d", i))
+	}
+	for i := range 100 {
+		wrong = append(wrong, fmt.Sprintf(`"wrong_argument_%03d":1`, i))
+	}
+	var first20 []string
+	for _, n := range many[:20] {
+		first20 = append(first20, `"`+n+`"`)
+	}
+	long := strings.Repeat("x", 200)
+	const end = "; call get_tool_schema for the schema"
+	plain := object([]string{"task"}, "task", "format", "expand", "fields")
+	for _, c := range []struct {
+		name, schema, args, want string // want is what follows the violation, "" for no names
+	}{
+		{"wrong name", plain, `{"task":"a","id":"SECRET"}`, `["id"]; required: "task"; optional: "expand", "fields", "format"`},
+		{"missing required", plain, `{}`, `["task"]; required: "task"; optional: "expand", "fields", "format"`},
+		{"schema order", object([]string{"b", "a"}, "a", "b"), `{}`, `; required: "b", "a"`},
+		{"only required", object([]string{"task"}, "task"), `{"task":"a","id":1}`, `["id"]; required: "task"`},
+		{"only optional", object(nil, "b", "a"), `{"id":1}`, `["id"]; optional: "a", "b"`},
+		{"no properties", `{"type":"object","additionalProperties":false}`, `{"id":1}`, ""},
+		{"nested", `{"type":"object","properties":{"o":{"type":"object","properties":{"a":{}},"additionalProperties":false}}}`, `{"o":{"id":1}}`, ""},
+		{"type at the top", plain, `{"task":5}`, ""},
+		{"more than 20", object(nil, many...), `{"id":1}`, `["id"]; optional: ` + strings.Join(first20, ", ") + " and 5 more"},
+		{"long name and newline", object(nil, long, "a\nb"), `{"id":1}`, `["id"]; optional: "a\nb", "` + long[:64] + `…"`},
+		{"many wrong names", plain, `{` + strings.Join(wrong, ",") + `}`, `; required: "task"; optional: "expand", "fields", "format"`},
+	} {
+		te := h.validateArguments("s", schemaTool(t, "t", c.schema), json.RawMessage(c.args))
+		if te == nil {
+			t.Errorf("%s: the call passed", c.name)
+			continue
+		}
+		if c.want == "" {
+			if strings.Contains(te.msg, "; required:") || strings.Contains(te.msg, "; optional:") {
+				t.Errorf("%s: message %q lists names", c.name, te.msg)
+			}
+		} else if !strings.HasSuffix(te.msg, c.want+end) {
+			t.Errorf("%s: message %q, want it to end with %q", c.name, te.msg, c.want+end)
+		}
+		for _, never := range []string{"SECRET", "hidden-", "\n"} {
+			if strings.Contains(te.msg, never) {
+				t.Errorf("%s: message %q contains %q", c.name, te.msg, never)
+			}
+		}
+	}
+}

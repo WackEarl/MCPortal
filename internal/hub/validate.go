@@ -3,9 +3,12 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +20,13 @@ import (
 // maxValidationMessage caps (in characters) the description of the problem in
 // an error result.
 const maxValidationMessage = 400
+
+// An error about the argument names lists the names the tool takes, at most
+// maxListedNames of each kind, each cut to maxListedNameLen bytes.
+const (
+	maxListedNames   = 20
+	maxListedNameLen = 64
+)
 
 // The "$schema" values the validator can apply (jsonschema-go checks them in
 // Validate, not in Resolve): none, draft-07 and draft 2020-12. A schema that
@@ -188,7 +198,7 @@ func (h *Hub) validateArguments(server string, t *mcp.Tool, arguments json.RawMe
 		}
 	}
 	if err := rs.Validate(instance); err != nil {
-		return errorf(CodeInvalidArguments, "the arguments do not fit the input schema of %q: %s; call get_tool_schema for the schema", t.Name, describeViolation(err.Error()))
+		return errorf(CodeInvalidArguments, "the arguments do not fit the input schema of %q: %s%s; call get_tool_schema for the schema", t.Name, describeViolation(err.Error()), argumentNames(rs.Schema(), err.Error()))
 	}
 	return nil
 }
@@ -237,6 +247,44 @@ func describeViolation(msg string) string {
 		out = "the value does not fit the schema"
 	}
 	return oneLineMax(where+out, maxValidationMessage)
+}
+
+// argumentNames returns "; required: ...; optional: ..." for a violation about
+// the names of the arguments themselves (an unknown or a missing one at the top
+// level), and "" for every other violation. The names come from the schema that
+// the bot can read with get_tool_schema; values, descriptions, defaults and
+// enums never appear.
+func argumentNames(s *jsonschema.Schema, msg string) string {
+	if p := validatingPrefix.FindString(msg); p != "" {
+		if p[strings.LastIndex(p, "validating "):] != "validating root: " {
+			return ""
+		}
+		msg = msg[len(p):]
+	}
+	if !strings.HasPrefix(msg, "unexpected additional properties") && !strings.HasPrefix(msg, "required: ") {
+		return ""
+	}
+	optional := slices.DeleteFunc(slices.Sorted(maps.Keys(s.Properties)), func(name string) bool {
+		return slices.Contains(s.Required, name)
+	})
+	return listNames("required", s.Required) + listNames("optional", optional)
+}
+
+// listNames returns "; label: "a", "b"", or "" without names. %q keeps the
+// message on one line whatever a name holds.
+func listNames(label string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	more := ""
+	if n := len(names) - maxListedNames; n > 0 {
+		names, more = names[:maxListedNames], fmt.Sprintf(" and %d more", n)
+	}
+	short := make([]string, len(names))
+	for i, name := range names {
+		short[i] = shorten(name, maxListedNameLen)
+	}
+	return "; " + label + ": " + strings.Join(quoteAll(short), ", ") + more
 }
 
 // oneLineMax joins the lines of s into one and cuts it to n characters.

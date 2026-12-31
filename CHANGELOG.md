@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Tool pinning (`pinTools`) hashes each tool that a server lists once instead of at every request, so calls to servers with many tools are checked faster; approvals and revocations still take effect at once.
+- An `invalid_arguments` answer for an unknown or a missing argument now lists the required and optional argument names of the tool. SPEC 5.2.
 
 ### Fixed
 
