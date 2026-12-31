@@ -61,7 +61,7 @@ closed until a person unlocks them, for a time window or for a single call.
 
 <table>
 <tr>
-<td width="33%" align="center" valign="top">
+<td width="50%" align="center" valign="top">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-overview-dark.png">
@@ -72,7 +72,7 @@ closed until a person unlocks them, for a time window or for a single call.
 Unlock overview
 
 </td>
-<td width="33%" align="center" valign="top">
+<td width="50%" align="center" valign="top">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unlock-request-dark.png">
@@ -83,7 +83,9 @@ Unlock overview
 Unlock request
 
 </td>
-<td width="33%" align="center" valign="top">
+</tr>
+<tr>
+<td colspan="2" align="center" valign="top">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/servers-dark.png">
