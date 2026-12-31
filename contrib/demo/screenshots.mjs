@@ -59,6 +59,7 @@ try {
   await nova('mail', 'list_messages', {});
   await page.goto(base + '/unlock');
   await page.locator('a:has-text("Decide")').first().click();
+  await page.selectOption('#minutes', '30');
   await page.locator('button[value="grant"]').click();
   await page.waitForURL('**/unlock?done=granted');
   await nova('mail', 'list_messages', {});
