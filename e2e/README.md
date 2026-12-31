@@ -86,8 +86,8 @@ marker (`knownIssue(...)` in the test) can go. `E2E_STRICT_KNOWN=1` (input
 ### The second factor
 
 approk needs no test mode for it: the test enables the second factor of the admin
-through the API (`POST /api/v1/me/totp`, `.../confirm`) and computes the codes
-itself. The secret stays in the secrets directory of the run.
+through the API (`POST /api/v1/me/totp` with the password, `.../confirm`) and
+computes the codes itself. The secret stays in the secrets directory of the run.
 
 ## Running it on your machine
 
