@@ -479,12 +479,27 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-var errDuplicateField = errors.New("a field is listed twice")
-
-// objectFields splits a JSON object into its raw fields and refuses a repeated
-// one, which encoding/json would resolve silently.
+// objectFields splits raw, exactly one JSON object, into its fields (see
+// DecodeObject).
 func objectFields(raw []byte) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	out, err := DecodeObject(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data")
+	}
+	return out, nil
+}
+
+// ErrDuplicateField is the error of DecodeObject for a repeated field.
+var ErrDuplicateField = errors.New("a field is listed twice")
+
+// DecodeObject reads one JSON object from dec into its raw fields and refuses a
+// repeated one, which encoding/json would resolve silently. What follows the
+// object is left in dec.
+func DecodeObject(dec *json.Decoder) (map[string]json.RawMessage, error) {
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, errors.New("not an object")
 	}
@@ -500,15 +515,12 @@ func objectFields(raw []byte) (map[string]json.RawMessage, error) {
 			return nil, err
 		}
 		if _, dup := out[name]; dup {
-			return nil, errDuplicateField
+			return nil, ErrDuplicateField
 		}
 		out[name] = v
 	}
 	if _, err := dec.Token(); err != nil { // the closing brace
 		return nil, err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("trailing data")
 	}
 	return out, nil
 }

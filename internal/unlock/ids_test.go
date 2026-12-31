@@ -28,9 +28,9 @@ func TestNewCodeAndID(t *testing.T) {
 func TestArgHashCanonical(t *testing.T) {
 	h := func(s string) string {
 		t.Helper()
-		got, err := ArgHash(json.RawMessage(s))
+		_, got, err := canonicalArgs(json.RawMessage(s))
 		if err != nil {
-			t.Fatalf("ArgHash(%s) error = %v", s, err)
+			t.Fatalf("canonicalArgs(%s) error = %v", s, err)
 		}
 		return got
 	}
@@ -46,16 +46,16 @@ func TestArgHashCanonical(t *testing.T) {
 	if h(`{"n": 12345678901234567890}`) == h(`{"n": 12345678901234567891}`) {
 		t.Error("large integers lose precision")
 	}
-	if _, err := ArgHash(json.RawMessage(`{`)); err == nil {
-		t.Error("ArgHash(invalid) error = nil")
+	if _, _, err := canonicalArgs(json.RawMessage(`{`)); err == nil {
+		t.Error("canonicalArgs(invalid) error = nil")
 	}
 	for _, raw := range []string{`{} }`, `null ]`, `{}]`, `{"a":1}}`} {
-		if _, err := ArgHash(json.RawMessage(raw)); err == nil {
-			t.Errorf("ArgHash(%s) error = nil, want trailing data refused", raw)
+		if _, _, err := canonicalArgs(json.RawMessage(raw)); err == nil {
+			t.Errorf("canonicalArgs(%s) error = nil, want trailing data refused", raw)
 		}
 	}
-	if _, err := ArgHash(json.RawMessage(`{} {}`)); err == nil {
-		t.Error("ArgHash(two values) error = nil")
+	if _, _, err := canonicalArgs(json.RawMessage(`{} {}`)); err == nil {
+		t.Error("canonicalArgs(two values) error = nil")
 	}
 }
 
@@ -72,9 +72,9 @@ func TestArgHashRefusesAmbiguousArguments(t *testing.T) {
 		"keys differ in case, unicode": `{"ä":1,"Ä":2}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ArgHash(json.RawMessage(raw))
+			_, _, err := canonicalArgs(json.RawMessage(raw))
 			if !errors.Is(err, ErrAmbiguousArgs) {
-				t.Errorf("ArgHash() error = %v, want ErrAmbiguousArgs", err)
+				t.Errorf("canonicalArgs() error = %v, want ErrAmbiguousArgs", err)
 			}
 			if _, err := Canonical(json.RawMessage(raw)); !errors.Is(err, ErrAmbiguousArgs) {
 				t.Errorf("Canonical() error = %v, want ErrAmbiguousArgs", err)

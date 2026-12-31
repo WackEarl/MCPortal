@@ -107,9 +107,9 @@ The `--cancel` right lets MCPortal cancel the run when it ends a request itself:
 
 | Variable | Meaning |
 |---|---|
-| `MCPORTAL_APPROK_URL` | approk's address, e.g. `https://approk.example.com`. Empty: approk binding off. |
+| `MCPORTAL_APPROK_URL` | approk's address, e.g. `https://approk.example.com`. Not set: approk binding off. |
 | `MCPORTAL_APPROK_TOKEN` | The token of the `mcportal` client (or `MCPORTAL_APPROK_TOKEN_FILE`). |
-| `MCPORTAL_APPROK_CALLBACK_SECRET` | The callback signing secret (or `_FILE`). Empty: no `/approk/callback` endpoint, polling only. |
+| `MCPORTAL_APPROK_CALLBACK_SECRET` | The callback signing secret (or `_FILE`). Not set: no `/approk/callback` endpoint, polling only. |
 | `MCPORTAL_APPROK_ACTION` | The action ID, default `mcportal-unlock`. |
 
 ## When approk is unavailable

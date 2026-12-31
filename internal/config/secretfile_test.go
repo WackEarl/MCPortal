@@ -163,9 +163,9 @@ func TestFileRefNotAllowedInCommandArgsURL(t *testing.T) {
 			}
 		})
 	}
-	// Expand itself does not read files either.
-	if _, err := Expand("${file:"+tok+"}", env(nil)); err == nil || strings.Contains(err.Error(), leakValue) {
-		t.Errorf("Expand(file reference) error = %v, want an error", err)
+	// expand itself does not read files either.
+	if _, err := expand("${file:"+tok+"}", env(nil), nil); err == nil || strings.Contains(err.Error(), leakValue) {
+		t.Errorf("expand(file reference) error = %v, want an error", err)
 	}
 }
 

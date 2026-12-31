@@ -96,8 +96,8 @@ func TestStdioToolsAndCall(t *testing.T) {
 	if err := s.Ping(t.Context()); err != nil {
 		t.Errorf("Ping() error = %v", err)
 	}
-	if !strings.Contains(s.Stderr(), "fake server starting") {
-		t.Errorf("Stderr() = %q, want the child's stderr", s.Stderr())
+	if !strings.Contains(s.kid.stderrText(), "fake server starting") {
+		t.Errorf("stderr = %q, want the child's stderr", s.kid.stderrText())
 	}
 }
 
@@ -332,8 +332,8 @@ func TestHTTPWithFixedHeaders(t *testing.T) {
 	if err := s.Ping(t.Context()); err != nil {
 		t.Errorf("Ping() error = %v", err)
 	}
-	if s.Stderr() != "" {
-		t.Error("Stderr() of an HTTP session is not empty")
+	if s.kid != nil {
+		t.Error("an HTTP session has a child")
 	}
 	srv.Headers = map[string]string{"Authorization": "Bearer wrong"}
 	if _, err := NewConnector(Options{}).Connect(t.Context(), srv, 5*time.Second); err == nil {
@@ -426,8 +426,8 @@ func TestHugeStderrLineKeepsChildAlive(t *testing.T) {
 	if got := resultText(t, res); got != "still alive" {
 		t.Errorf("Call(echo) = %q", got)
 	}
-	if got := s.Stderr(); len(got) > stderrLimit {
-		t.Errorf("Stderr() has %d bytes, want at most %d", len(got), stderrLimit)
+	if got := s.kid.stderrText(); len(got) > stderrLimit {
+		t.Errorf("stderr has %d bytes, want at most %d", len(got), stderrLimit)
 	}
 }
 

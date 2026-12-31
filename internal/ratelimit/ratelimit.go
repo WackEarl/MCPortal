@@ -121,10 +121,3 @@ func (l *Limiter) store(k Key, hist []time.Time) {
 	}
 	l.calls[k] = hist
 }
-
-// Len returns the number of counters in use (keys with at least one call).
-func (l *Limiter) Len() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.calls)
-}

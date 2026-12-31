@@ -37,21 +37,13 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// ArgHash returns the SHA-256 (hex) of the canonical JSON form of tool
-// arguments: object keys sorted, no insignificant whitespace, numbers kept
-// exactly as written (json.Number). Missing arguments and null hash like {}.
-func ArgHash(args json.RawMessage) (string, error) {
-	_, hash, err := canonicalArgs(args)
-	return hash, err
-}
-
 // ErrAmbiguousArgs marks arguments that different JSON parsers read
 // differently: a repeated object key, invalid UTF-8 or an unpaired
 // surrogate escape. They are refused, so that what an operator approves is
 // what the server receives.
 var ErrAmbiguousArgs = errors.New("ambiguous arguments")
 
-// Canonical returns the canonical JSON of tool arguments (see ArgHash). It
+// Canonical returns the canonical JSON of tool arguments (see canonicalArgs). It
 // is what MCPortal shows to the operator, hashes and forwards. Ambiguous
 // arguments (ErrAmbiguousArgs) and invalid JSON are errors. Empty and null
 // arguments give {}.
@@ -201,8 +193,9 @@ func checkKeys(dec *json.Decoder) error {
 	return nil
 }
 
-// canonicalArgs returns the canonical JSON of args (sorted keys, numbers
-// unchanged, no HTML escaping; empty or null as {}) and its SHA-256.
+// canonicalArgs returns the canonical JSON of args (object keys sorted, no
+// insignificant whitespace, no HTML escaping, numbers kept exactly as written;
+// empty or null as {}) and its SHA-256 in hex.
 func canonicalArgs(args json.RawMessage) (canon, hash string, _ error) {
 	var v any = map[string]any{}
 	if trimmed := bytes.TrimSpace(args); len(trimmed) > 0 && string(trimmed) != "null" {

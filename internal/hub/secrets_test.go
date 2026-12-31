@@ -394,7 +394,7 @@ func TestSecretScanSeesTheTextOfAnUpstreamError(t *testing.T) {
 		h.opts.OnSecret = rec.on
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"` + tc.server + `","tool":"echo","arguments":{"text":"x"}}`)}}
-		res, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		res, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -436,7 +436,7 @@ func TestSecretScanSeesEveryPartOfAResult(t *testing.T) {
 		h.opts.OnSecret = rec.on
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"sres","tool":"echo","arguments":{"text":"x"}}`)}}
-		out, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		out, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +463,7 @@ func TestSecretScanResultThatCannotBeReadIsAFinding(t *testing.T) {
 		h.opts.OnSecret = rec.on
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"` + server + `","tool":"echo","arguments":{"text":"x"}}`)}}
-		out, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		out, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +497,7 @@ func TestSecretScanKeepsTheUpstreamErrorOutOfTheLog(t *testing.T) {
 			Logger: slog.New(slog.NewTextHandler(syncWriter{logs}, nil))})
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"` + server + `","tool":"echo","arguments":{"text":"x"}}`)}}
-		res, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		res, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -522,7 +522,7 @@ func TestSecretScanKeepsTheUpstreamErrorOutOfTheLog(t *testing.T) {
 		Options{Version: "test", MaxBodyBytes: 1 << 20, Logger: slog.New(slog.NewTextHandler(syncWriter{logs}, nil))})
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 		Arguments: json.RawMessage(`{"server":"swarn","tool":"echo","arguments":{"text":"x"}}`)}}
-	if _, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req); err != nil {
+	if _, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req); err != nil {
 		t.Fatal(err)
 	}
 	if log := logText(logs); !strings.Contains(log, "plain failure") {
@@ -566,7 +566,7 @@ func TestSecretScanSkipsBinaryDataAndCountsPartsSeparately(t *testing.T) {
 		h := New(resultBackend{Backend: e.sv, res: res}, Options{Version: "test", MaxBodyBytes: 1 << 20})
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"` + server + `","tool":"echo","arguments":{"text":"x"}}`)}}
-		out, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		out, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}

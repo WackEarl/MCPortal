@@ -848,15 +848,6 @@ func argsProblem(err error) string {
 	return "not valid JSON"
 }
 
-func hasTool(tools []*mcp.Tool, name string) bool {
-	for _, t := range tools {
-		if t.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *Hub) wakeServer(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	a, te := parseArgs(req, true, false)
 	if te != nil {

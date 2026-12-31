@@ -60,9 +60,9 @@ func TestOpenWALAndPermissions(t *testing.T) {
 
 func TestMigrationsAreIdempotent(t *testing.T) {
 	s, dir := openTest(t)
-	v1, err := s.SchemaVersion(t.Context())
+	v1, err := schemaVersion(t.Context(), s)
 	if err != nil || v1 < 1 {
-		t.Fatalf("SchemaVersion() = %d, %v, want >= 1", v1, err)
+		t.Fatalf("schemaVersion() = %d, %v, want >= 1", v1, err)
 	}
 	s.Close()
 	s2, err := Open(t.Context(), dir, nil)
@@ -70,9 +70,9 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("second Open() error = %v", err)
 	}
 	defer s2.Close()
-	v2, err := s2.SchemaVersion(t.Context())
+	v2, err := schemaVersion(t.Context(), s2)
 	if err != nil || v2 != v1 {
-		t.Errorf("SchemaVersion() after reopen = %d, %v, want %d", v2, err, v1)
+		t.Errorf("schemaVersion() after reopen = %d, %v, want %d", v2, err, v1)
 	}
 }
 
@@ -142,4 +142,11 @@ func TestPing(t *testing.T) {
 	if err := s.Ping(t.Context()); err == nil {
 		t.Error("Ping() on a closed store error = nil, want error")
 	}
+}
+
+// schemaVersion returns the highest applied migration.
+func schemaVersion(ctx context.Context, s *Store) (int, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&v)
+	return v, err
 }

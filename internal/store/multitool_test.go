@@ -33,7 +33,7 @@ func grantList(t *testing.T, s *Store, id string) {
 
 func grantedTools(t *testing.T, s *Store, bot string) []string {
 	t.Helper()
-	windows, err := s.Windows(t.Context(), bot, "mail")
+	windows, err := s.ActiveWindows(t.Context(), bot, "mail", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,8 @@ func grantedTools(t *testing.T, s *Store, bot string) []string {
 	for _, w := range windows {
 		tools = append(tools, w.Tool)
 	}
-	return tools
+	slices.Sort(tools)
+	return slices.Compact(tools)
 }
 
 func TestMultiToolRequestKeepsItsList(t *testing.T) {

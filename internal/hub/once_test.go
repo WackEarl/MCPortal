@@ -210,9 +210,9 @@ func forward(ctx context.Context, t *testing.T, e *env) *mcp.CallToolResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := e.hub.forwardCall(auth.WithBot(ctx, "alpha"), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool, Arguments: raw}})
+	res, err := e.hub.callTool(auth.WithBot(ctx, "alpha"), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool, Arguments: raw}})
 	if err != nil {
-		t.Fatalf("forwardCall error = %v", err)
+		t.Fatalf("callTool error = %v", err)
 	}
 	return res
 }

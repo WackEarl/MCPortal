@@ -649,52 +649,10 @@ func (s *Store) GrantWindow(ctx context.Context, id, bot, server, tool string, d
 	return g, nil
 }
 
-// WindowUntil returns the end of the bot's active time-window grant for
-// tool of server. An empty tool matches nothing, so a window without a tool
-// (one written by an older version) never opens a call.
-func (s *Store) WindowUntil(ctx context.Context, bot, server, tool string) (time.Time, bool, error) {
-	if tool == "" {
-		return time.Time{}, false, nil
-	}
-	var until sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MAX(expires_at) FROM grants
-		WHERE bot = ? AND server = ? AND tool = ? AND kind = 'window' AND expires_at > ?`, bot, server, tool, ms(s.clock.Now())).Scan(&until)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read grants: %w", err)
-	}
-	if !until.Valid {
-		return time.Time{}, false, nil
-	}
-	return fromMS(until.Int64), true, nil
-}
-
 // ToolWindow is the active time window of a bot for one tool.
 type ToolWindow struct {
 	Tool  string
 	Until time.Time
-}
-
-// Windows returns the bot's active time windows for server, one per tool,
-// sorted by tool name.
-func (s *Store) Windows(ctx context.Context, bot, server string) ([]ToolWindow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT tool, MAX(expires_at) FROM grants
-		WHERE bot = ? AND server = ? AND tool != '' AND kind = 'window' AND expires_at > ?
-		GROUP BY tool ORDER BY tool`, bot, server, ms(s.clock.Now()))
-	if err != nil {
-		return nil, fmt.Errorf("read grants: %w", err)
-	}
-	defer rows.Close()
-	var out []ToolWindow
-	for rows.Next() {
-		var w ToolWindow
-		var until int64
-		if err := rows.Scan(&w.Tool, &until); err != nil {
-			return nil, fmt.Errorf("read grants: %w", err)
-		}
-		w.Until = fromMS(until)
-		out = append(out, w)
-	}
-	return out, rows.Err()
 }
 
 // ActiveWindows returns the active time-window grants of bot for tool of

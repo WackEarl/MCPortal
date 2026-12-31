@@ -37,22 +37,22 @@ func TestExpand(t *testing.T) {
 		{in: "${1BAD}", wantErr: true},
 	}
 	for _, tt := range tests {
-		got, err := Expand(tt.in, lookup)
+		got, err := expand(tt.in, lookup, nil)
 		if (err != nil) != tt.wantErr {
-			t.Errorf("Expand(%q) error = %v, want error %v", tt.in, err, tt.wantErr)
+			t.Errorf("expand(%q) error = %v, want error %v", tt.in, err, tt.wantErr)
 			continue
 		}
 		if got != tt.want {
-			t.Errorf("Expand(%q) = %q, want %q", tt.in, got, tt.want)
+			t.Errorf("expand(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }
 
 func TestExpandMissingVarNamesVariable(t *testing.T) {
-	_, err := Expand("x ${API_KEY}", env(nil))
+	_, err := expand("x ${API_KEY}", env(nil), nil)
 	var mv *MissingVarError
 	if !errors.As(err, &mv) || mv.Name != "API_KEY" {
-		t.Fatalf("Expand() error = %v, want *MissingVarError for API_KEY", err)
+		t.Fatalf("expand() error = %v, want *MissingVarError for API_KEY", err)
 	}
 }
 

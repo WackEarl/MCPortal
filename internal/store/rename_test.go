@@ -108,10 +108,10 @@ func TestRenameClientMovesTheBot(t *testing.T) {
 	if found, err := s.ClientsByPrefix(ctx, "mcp_alpha"); err != nil || len(found) != 1 || found[0].Name != "beta" || found[0].TokenHash != "hash-alpha" {
 		t.Errorf("ClientsByPrefix(token prefix) = %+v, %v; want the token to find beta", found, err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail", "send"); !ok {
+	if _, ok, _ := windowUntil(ctx, s, "beta", "mail", "send"); !ok {
 		t.Error("the window grant did not move to beta")
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "alpha", "mail", "send"); ok {
 		t.Error("alpha keeps a window grant")
 	}
 	if r, err := s.GetRequest(ctx, "r-open"); err != nil || r.State != StateExpired || r.Bot != "alpha" {
@@ -208,7 +208,7 @@ func TestRenameAndCreateEndStrayRowsOfTheName(t *testing.T) {
 	if err := s.CreateClient(ctx, "ghost", "hash-ghost", "mcp_ghost", "cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "ghost", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "ghost", "mail", "send"); ok {
 		t.Error("token create passed a stray grant on to the new bot")
 	}
 	if r, err := s.GetRequest(ctx, "r-ghost"); err != nil || r.State == StatePending {
@@ -226,7 +226,7 @@ func TestRenameClientIsAtomicUnderLoad(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for ctx.Err() == nil {
-				a, _, _ := s.WindowUntil(ctx, "alpha", "mail", "send")
+				a, _, _ := windowUntil(ctx, s, "alpha", "mail", "send")
 				_ = a
 				clients, err := s.ClientsByPrefix(ctx, "mcp_alpha")
 				if err == nil && len(clients) != 1 && ctx.Err() == nil {
@@ -243,7 +243,7 @@ func TestRenameClientIsAtomicUnderLoad(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	wg.Wait()
-	if _, ok, _ := s.WindowUntil(t.Context(), "beta", "mail", "send"); !ok {
+	if _, ok, _ := windowUntil(t.Context(), s, "beta", "mail", "send"); !ok {
 		t.Error("the grant is not beta's after the rename")
 	}
 }
