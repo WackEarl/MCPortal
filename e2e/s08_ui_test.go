@@ -472,7 +472,7 @@ func TestS08ApproveOnAPhone(t *testing.T) {
 		}
 	}
 	// The exact name: the user button in the header is called "approver".
-	btn := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Approve", Exact: playwright.Bool(true)})
+	btn := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Approve", Exact: new(true)})
 	if err := btn.ScrollIntoViewIfNeeded(); err != nil {
 		t.Fatal(err)
 	}
