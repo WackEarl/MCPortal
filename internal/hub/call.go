@@ -91,7 +91,7 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 // rules for its arguments), then the wake, the check that all this still holds
 // (recheck) and the call, then the omission of binary data that the result
 // repeats, then the redaction of the listed fields, then the scan of the result,
-// then the links in the place of binary data.
+// then the omission of the fields that the server leaves out, then the links in the place of binary data.
 // Authentication happens before the request reaches the hub.
 //
 // This list is the one place that fixes the order, and TestCallToolStageOrder
@@ -99,8 +99,10 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 // scan before the limit and the gate (a call that is refused for them uses no
 // call of the limit and no approval), the limit before the gate (a call over
 // the limit uses no approval), the gate before every wake or forward. Of the
-// steps for the result, the omission compares it as the server sent it, and the
-// links come last, so that no file has what the redaction took out. A stage
+// steps for the result, the omission of binary data compares it as the server
+// sent it, the fields are left out after the scan, which so sees the whole
+// answer, and the links come last, so that no file has what the redaction took
+// out. A stage
 // that cannot decide refuses the call (fail closed).
 func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	defer c.end()
@@ -123,6 +125,7 @@ func (h *Hub) serveCall(ctx context.Context, c *callCtx) *mcp.CallToolResult {
 	res := omitRepeatedBinary(h.stageCall(ctx, c))
 	res = h.stageRedact(ctx, c, res)
 	res = h.stageResultScan(ctx, c, res)
+	res = stageOmit(c, res)
 	return h.linkFiles(ctx, c, res)
 }
 

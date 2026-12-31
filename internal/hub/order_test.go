@@ -196,6 +196,17 @@ func TestCallToolStageOrderOfTheResult(t *testing.T) {
 	if got := e.transfer(http.MethodGet, l.Authorization, nil).Body.String(); got != want {
 		t.Errorf("download = %.100q, want the redacted file", got)
 	}
+
+	// The fields of "omitResultFields" are left out behind the scan, which so
+	// finds a secret in one of them, and before the links.
+	e = newFileEnv(t, map[string]any{"ord": map[string]any{"command": "x",
+		"secretScan": map[string]any{"results": "block"}, "omitResultFields": redactRules("*", "token")}})
+	h, call = e.resultHub(&mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"token":"` + ghToken + `"}`}}})
+	rec = &secretRecorder{}
+	h.opts.OnSecret = rec.on
+	if out := call("ord", true); !out.IsError || len(rec.events()) == 0 {
+		t.Errorf("result = %s, findings %+v", text(out), rec.events())
+	}
 }
 
 // The filter acts before the tool list. A pinned server whose tools are not
