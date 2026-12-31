@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tool pinning (`pinTools`) hashes each tool that a server lists once instead of at every request, so calls to servers with many tools are checked faster; approvals and revocations still take effect at once.
+
 ## [1.3.0] - 2026-12-31
 
 Feature release after 1.2.3. It is the code of `v1.3.0-rc1`, unchanged. Bots move files without base64 in the model (file links and the server type `download`), named fields are taken out of results, one unlock request can cover several tools, and the audit log has a retention. The config is checked more strictly, and the database is migrated: read the upgrade note first.
