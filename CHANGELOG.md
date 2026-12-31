@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `omitResultFields` leaves named fields out of the JSON answers of named tools, to save tokens, and adds a note that names them. It protects no secrets (that is `redactResults`), and results with errors stay whole. A client that checks `structuredContent` against the output schema may refuse a missing required field; a rule for a generic tool such as `do_action` also applies to reads. Older versions ignore the setting with a warning, but refuse it on a `type: "download"` server. SPEC 12.16.
 - `wake.conflictsWith` names containers that must not run while a server is woken: if one of them runs, nothing is started and the call fails with the new error code `wake_conflict`. MCPortal never stops the other container. An older version refuses the field as unknown, so update first and add it afterwards. SPEC 12.1.
 
 ### Changed

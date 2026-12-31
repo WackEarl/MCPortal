@@ -34,7 +34,7 @@ func parseWithField(t *testing.T, field, value string) *Server {
 func TestMisspeltSecurityFieldsPutTheServerOutOfService(t *testing.T) {
 	// A new field of the table either gets typos and a hint or is named here
 	// on purpose.
-	withoutCheck := []string{"wake"}
+	withoutCheck := []string{"wake", "omitResultFields"}
 	for _, f := range serverFields {
 		if len(f.typos) == 0 {
 			if f.hint != "" || !slices.Contains(withoutCheck, f.key) {

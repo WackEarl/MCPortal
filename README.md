@@ -316,6 +316,14 @@ If you know which fields of an answer hold a password or a key, name them in `re
 
 Their values then reach neither the bot nor a file it downloads nor the log: they are replaced by `[redacted]` in JSON and in text such as YAML. An answer that cannot be redacted (for example one over 8 MiB) is withheld with the error `result_withheld`. It goes by the name of the field, so text that does not name it stays, and in doubt it takes out too much. **A bot that writes a redacted answer back overwrites the real value with `[redacted]`.** Limits and details: [SPEC](docs/SPEC.md), 12.14.
 
+If a tool answers with much that the bot does not need, such as the whole ticket after every write, leave fields out with `omitResultFields`:
+
+```json
+"omitResultFields": [{"tools": ["tasks_update", "tasks_create"], "fields": ["description", "created_by"]}]
+```
+
+The fields are removed with their values from JSON answers, and a note names them so that the bot does not take them for empty. **This protects no secrets** (use `redactResults`): text that is not JSON and errors pass unchanged. A client that checks `structuredContent` against the output schema may refuse an answer that lacks a required field. A rule for a generic tool such as `do_action` also applies to reads through it. Older versions ignore the setting with a warning, except on a `type: "download"` server, where it is an error. Details: [SPEC](docs/SPEC.md), 12.16.
+
 To let bots load files from the internet straight onto the server, add a server of the type `download`. MCPortal runs it itself; it has one tool, `download_file`:
 
 ```json

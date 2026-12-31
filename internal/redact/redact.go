@@ -63,6 +63,17 @@ func New(names []string) *Redactor {
 	return r
 }
 
+// Fold is the form in which the names of fields are compared: upper and lower
+// case are the same.
+func Fold(name string) string { return strings.Map(fold, name) }
+
+// TooDeep reports whether the brackets of the JSON in s are nested deeper than
+// what is looked at.
+func TooDeep(s string) bool { return tooDeep(s) }
+
+// StringEnd is the position after the JSON string that starts at i.
+func StringEnd(s []byte, i int) int { return stringEnd(s, i) }
+
 // fold maps the upper and lower case forms of a letter to one of them.
 func fold(r rune) rune {
 	if r < utf8.RuneSelf {

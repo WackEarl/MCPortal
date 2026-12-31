@@ -10,14 +10,15 @@ import (
 	"github.com/WackEarl/mcportal/internal/toolfilter"
 )
 
-// Limits of "redactResults".
+// Limits of "redactResults" and "omitResultFields".
 const (
-	maxRedactRules  = 32
-	maxRedactFields = 64
+	maxFieldRules = 32
+	maxFieldNames = 64
 )
 
-// RedactRule says which fields are redacted in the results of which tools.
-type RedactRule struct {
+// FieldRule names fields in the results of some tools, for "redactResults" and
+// "omitResultFields".
+type FieldRule struct {
 	Tools  []string // patterns as in allowTools
 	Fields []string
 }
@@ -28,8 +29,21 @@ func (s *Server) RedactFields(tool string) []string {
 	if s == nil {
 		return nil
 	}
+	return ruleFields(s.RedactResults, tool)
+}
+
+// OmitFields returns the names of the fields that are left out of the results of
+// tool: those of every rule that matches it, nil if none does.
+func (s *Server) OmitFields(tool string) []string {
+	if s == nil {
+		return nil
+	}
+	return ruleFields(s.OmitResultFields, tool)
+}
+
+func ruleFields(rules []FieldRule, tool string) []string {
 	var out []string
-	for _, r := range s.RedactResults {
+	for _, r := range rules {
 		if toolfilter.MatchAny(r.Tools, tool) {
 			out = append(out, r.Fields...)
 		}
@@ -37,12 +51,12 @@ func (s *Server) RedactFields(tool string) []string {
 	return out
 }
 
-// parseRedactResults reads "redactResults" of a server: null (off) or a list of
-// {"tools": [...], "fields": [...]}. It is strict, because a mistake must not
-// let a value through that the operator wanted redacted: anything else, also a
-// pattern or a name that can never match, is an error, which puts the server
-// out of service. The errors name the problem, not the values.
-func parseRedactResults(raw json.RawMessage) ([]RedactRule, error) {
+// parseFieldRules reads "redactResults" or "omitResultFields" of a server: null
+// (off) or a list of {"tools": [...], "fields": [...]}. It is strict, because a
+// mistake must not let a value through that the operator wanted redacted:
+// anything else, also a pattern or a name that can never match, is an error,
+// which puts the server out of service. The errors name the problem, not the values.
+func parseFieldRules(raw json.RawMessage) ([]FieldRule, error) {
 	raw = bytes.TrimSpace(raw)
 	if string(raw) == "null" {
 		return nil, nil
@@ -51,12 +65,12 @@ func parseRedactResults(raw json.RawMessage) ([]RedactRule, error) {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, errors.New(`must be a list of objects with "tools" and "fields"`)
 	}
-	if len(list) == 0 || len(list) > maxRedactRules {
+	if len(list) == 0 || len(list) > maxFieldRules {
 		return nil, errors.New("must have 1 to 32 rules")
 	}
-	out := make([]RedactRule, 0, len(list))
+	out := make([]FieldRule, 0, len(list))
 	for _, item := range list {
-		r, err := parseRedactRule(item)
+		r, err := parseFieldRule(item)
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +79,7 @@ func parseRedactResults(raw json.RawMessage) ([]RedactRule, error) {
 	return out, nil
 }
 
-func parseRedactRule(raw json.RawMessage) (r RedactRule, err error) {
+func parseFieldRule(raw json.RawMessage) (r FieldRule, err error) {
 	fields, err := decodeHeaderObject(raw)
 	switch {
 	case errors.Is(err, errDuplicateKey):
@@ -78,21 +92,21 @@ func parseRedactRule(raw json.RawMessage) (r RedactRule, err error) {
 			return r, errors.New(`unknown field in a rule (only "tools" and "fields")`)
 		}
 	}
-	if r.Tools, err = redactNames(fields["tools"]); err != nil {
+	if r.Tools, err = ruleNames(fields["tools"]); err != nil {
 		return r, errors.New(`"tools" of a rule must be a list of tool names, not empty, without spaces around a name`)
 	}
 	if !validToolPatterns(r.Tools) {
 		return r, errors.New(`"tools" of a rule ` + invalidToolPattern)
 	}
-	if r.Fields, err = redactNames(fields["fields"]); err != nil || len(r.Fields) > maxRedactFields {
+	if r.Fields, err = ruleNames(fields["fields"]); err != nil || len(r.Fields) > maxFieldNames {
 		return r, errors.New(`"fields" of a rule must be a list of 1 to 64 field names, without spaces around a name`)
 	}
 	return r, nil
 }
 
-// redactNames reads a list of at least one name. The elements are read as
+// ruleNames reads a list of at least one name. The elements are read as
 // pointers, because null would otherwise be read as "".
-func redactNames(raw json.RawMessage) ([]string, error) {
+func ruleNames(raw json.RawMessage) ([]string, error) {
 	errList := errors.New("not a list of names")
 	var list []*string
 	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
@@ -108,8 +122,8 @@ func redactNames(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-func redactResultsEqual(a, b []RedactRule) bool {
-	return slices.EqualFunc(a, b, func(x, y RedactRule) bool {
+func fieldRulesEqual(a, b []FieldRule) bool {
+	return slices.EqualFunc(a, b, func(x, y FieldRule) bool {
 		return slices.Equal(x.Tools, y.Tools) && slices.Equal(x.Fields, y.Fields)
 	})
 }
