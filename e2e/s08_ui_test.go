@@ -471,7 +471,8 @@ func TestS08ApproveOnAPhone(t *testing.T) {
 			t.Errorf("the approval page does not show %q:\n%s", want, clip(body, 1500))
 		}
 	}
-	btn := page.Locator("button:has-text('Approve')")
+	// The exact name: the user button in the header is called "approver".
+	btn := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Approve", Exact: playwright.Bool(true)})
 	if err := btn.ScrollIntoViewIfNeeded(); err != nil {
 		t.Fatal(err)
 	}
