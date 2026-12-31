@@ -75,6 +75,7 @@ func TestListToolsLeavesOutDefaultHints(t *testing.T) {
 
 // canonical returns raw with sorted keys, "" if there is nothing.
 func canonical(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
 	if raw == nil {
 		return ""
 	}
