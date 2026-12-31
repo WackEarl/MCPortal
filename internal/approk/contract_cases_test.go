@@ -30,7 +30,27 @@ import (
 type capturedCallback struct {
 	body   []byte
 	header http.Header
+	// status is the answer approk got; 0 while the callback is being handled.
+	status int
 }
+
+// callbackAttempts is how often approk tries to deliver one event
+// (callbacks.attempts in contractConfig).
+const callbackAttempts = 3
+
+// statusWriter remembers the status of an answer.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets the handler set its read deadline (http.ResponseController).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // callbackProxy sits between approk and MCPortal's callback handler: it can
 // refuse the first deliveries and keeps every one it saw.
@@ -51,16 +71,23 @@ type callbackProxy struct {
 func newCallbackProxy(t *testing.T, fail int) *callbackProxy {
 	t.Helper()
 	p := &callbackProxy{failLeft: fail}
-	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := &statusWriter{ResponseWriter: rw, status: http.StatusOK}
 		body, _ := io.ReadAll(r.Body)
 		p.mu.Lock()
-		p.seen = append(p.seen, capturedCallback{body, r.Header.Clone()})
+		i := len(p.seen)
+		p.seen = append(p.seen, capturedCallback{body: body, header: r.Header.Clone()})
 		refuse := p.failLeft > 0
 		if refuse {
 			p.failLeft--
 			p.failed++
 		}
 		p.mu.Unlock()
+		defer func() {
+			p.mu.Lock()
+			p.seen[i].status = w.status
+			p.mu.Unlock()
+		}()
 		if refuse {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
@@ -86,6 +113,31 @@ func (p *callbackProxy) has(event string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.ContainsFunc(p.seen, func(cb capturedCallback) bool { return cb.header.Get(approk.HeaderEvent) == event })
+}
+
+// ended reports whether approk is done with each of these events of a run:
+// the callback was accepted or all attempts were used, and none of them is
+// still being handled.
+func (p *callbackProxy) ended(events ...string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, event := range events {
+		attempts, accepted := 0, false
+		for _, cb := range p.seen {
+			if cb.header.Get(approk.HeaderEvent) != event {
+				continue
+			}
+			if cb.status == 0 {
+				return false
+			}
+			attempts++
+			accepted = accepted || cb.status == http.StatusOK
+		}
+		if !accepted && attempts < callbackAttempts {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *callbackProxy) first() capturedCallback {
@@ -341,7 +393,7 @@ func TestContractStaleApproval(t *testing.T) {
 // decides, MCPortal can restart in between, and the callbacks that arrive
 // late, or a replay of any of them, change nothing.
 func TestContractCallbacksRefusedPollingDecides(t *testing.T) {
-	r := newRig(t, rigOptions{failCallbacks: 3}) // approk makes 3 attempts per event
+	r := newRig(t, rigOptions{failCallbacks: 3})
 	req := r.request("poll-bot")
 	r.closeMCPortal() // approval happens while MCPortal is down
 	r.op.approve(r.ctx, req.ApprovalURL)
@@ -357,6 +409,13 @@ func TestContractCallbacksRefusedPollingDecides(t *testing.T) {
 	if n := r.grants(); n != 1 {
 		t.Fatalf("grants = %d, want 1", n)
 	}
+	// The refused callbacks can belong to different events, which approk then
+	// tries again. A replay that arrives while MCPortal handles such an attempt
+	// of the same delivery is rightly answered 503, so replay only once approk
+	// is done with all events of the run.
+	waitFor(t, "approk to end its own deliveries", func() bool {
+		return r.proxy.ended("approval_requested", "approved", "run_finished")
+	})
 	// Every callback approk sent, replayed now (a late delivery): accepted
 	// as known or harmless, never a second grant.
 	r.proxy.mu.Lock()
