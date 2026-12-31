@@ -36,6 +36,9 @@ func TestToolCallOutcomesAreAllCounted(t *testing.T) {
 	}}})
 	cfgPath := writeConfig(t, string(cfg))
 	_, base, _ := startServe(t, cfgPath, "MCPORTAL_METRICS_TOKEN="+testMetricsToken)
+	// Before the first connection nothing says which tools a server has: a
+	// locked call, which wakes nothing, is then counted as tool="unknown".
+	waitServersUp(t, base, "http", "nolist", "locked", "denied", "filtered", "limited")
 	cs := connectHub(t, base)
 	calls := 0
 	call := func(arguments map[string]any) *mcp.CallToolResult {

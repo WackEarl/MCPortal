@@ -1,10 +1,8 @@
 package e2e
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
-	"time"
 )
 
 // A saved action that a client submitted and an approver reviewed. Its one
@@ -52,18 +50,7 @@ func TestS05DisabledActionCannotBeApprovedAndRun(t *testing.T) {
 		t.Fatalf("a run of a disabled action was accepted: %d %s", r.Status, clip(string(r.Body), 200))
 	}
 
-	knownIssue(t, "#388 (A1)", "an open approval of a disabled action is no longer approvable", func() error {
-		r := ap.approve(approvalURL)
-		defer func() { t.Logf("approve after disable: %d %s", r.Status, r.ErrorCode()) }()
-		if r.Status/100 != 2 {
-			return nil // refused, as intended
-		}
-		// Accepted: the run must at least not start.
-		time.Sleep(3 * time.Second)
-		state, _ := ap.must(http.MethodGet, "/api/v1/runs/"+runID, nil).JSON()["run"].(map[string]any)["state"].(string)
-		if state == "succeeded" || state == "running" {
-			return fmt.Errorf("the approval of a disabled action was accepted and the run is %s", state)
-		}
-		return nil
-	})
+	if r := ap.approve(approvalURL); r.Status != http.StatusConflict {
+		t.Fatalf("approve after disable: %d %s, want 409", r.Status, clip(string(r.Body), 200))
+	}
 }

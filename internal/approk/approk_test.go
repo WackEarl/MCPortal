@@ -109,7 +109,7 @@ func granted(t *testing.T, e *env) bool {
 }
 
 // A time window has no arguments: the run carries the five parameters and
-// leaves "arguments" out.
+// the request ID, and leaves "arguments" out.
 func TestRunRequestOfAWindowCarriesNoArguments(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
@@ -118,8 +118,8 @@ func TestRunRequestOfAWindowCarriesNoArguments(t *testing.T) {
 		t.Fatalf("%d runs, want 1", len(runs))
 	}
 	p := runs[0].Params
-	if p["server"] != "mail" || p["minutes"] != "15" || p["tool"] != "send_mail" || p["code"] != r.Code || p["bot"] != "alpha" || p["arguments"] != "" || len(p) != 6 {
-		t.Errorf("run params = %v, want the five parameters and an empty default for arguments", p)
+	if p["server"] != "mail" || p["minutes"] != "15" || p["tool"] != "send_mail" || p["code"] != r.Code || p["bot"] != "alpha" || p["request"] != r.ID[:8] || p["arguments"] != "" || len(p) != 7 {
+		t.Errorf("run params = %v, want the five parameters, the request and an empty default for arguments", p)
 	}
 	for _, body := range e.fake.Bodies() {
 		if bytes.Contains(body, []byte(`"arguments"`)) {
@@ -194,12 +194,12 @@ func TestCallbackGrantIsLoggedWithTriggerKindAndTool(t *testing.T) {
 	}
 }
 
-// The reason of the run names the request; the tool and the duration the
-// approver decides on are the parameters of the run.
-func TestRunReasonNamesTheRequestAndParamsTheTool(t *testing.T) {
+// The request, the tool and the duration the approver decides on are parameters
+// of the run; the reason does not repeat them.
+func TestRunParamsNameTheRequestAndTheToolNotTheReason(t *testing.T) {
 	e := newEnv(t)
 	r := e.request(t)
-	for _, want := range []string{`"reason":"MCPortal unlock request ` + r.ID[:8] + `"`, `"tool":"send_mail"`, `"minutes":15`} {
+	for _, want := range []string{`"reason":""`, `"request":"` + r.ID[:8] + `"`, `"tool":"send_mail"`, `"minutes":15`} {
 		for _, body := range e.fake.Bodies() {
 			if !bytes.Contains(body, []byte(want)) {
 				t.Errorf("run request = %s, want %s", body, want)

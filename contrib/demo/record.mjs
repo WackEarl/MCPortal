@@ -114,7 +114,7 @@ function installOverlay(css) {
     if (panel.dataset.n !== String(lines.length) || !panel.firstChild) {
       panel.replaceChildren();
       const h = document.createElement('h2');
-      h.textContent = 'Bot "assistant" · MCP client → /hub';
+      h.textContent = 'Bot "atlas" · MCP client → /hub';
       panel.append(h);
       for (const [cls, text] of lines) {
         const d = document.createElement('div');
@@ -239,7 +239,7 @@ try {
 
   await go(page, '/servers');
   await caption(page, 'Servers start on demand and sleep while idle');
-  await log(page, 'res', 'connected to /hub as bot "assistant"');
+  await log(page, 'res', 'connected to /hub as bot "atlas"');
   const storyStart = (Date.now() - started) / 1000;
   await sleep(1600);
 

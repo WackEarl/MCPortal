@@ -82,8 +82,8 @@ func (r toolResult) Unlock() (unlockRequest, bool) {
 		return unlockRequest{}, false
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }
-	min, _ := m["minutes"].(float64)
-	return unlockRequest{RequestID: s("requestId"), Code: s("code"), ApprovalURL: s("approvalUrl"), UnlockURL: s("unlockUrl"), ApprovalError: s("approvalError"), Minutes: int(min)}, true
+	minutes, _ := m["minutes"].(float64)
+	return unlockRequest{RequestID: s("requestId"), Code: s("code"), ApprovalURL: s("approvalUrl"), UnlockURL: s("unlockUrl"), ApprovalError: s("approvalError"), Minutes: int(minutes)}, true
 }
 
 // meta calls a meta-tool of the hub (list_servers, call_tool, request_unlock, ...).
@@ -136,14 +136,14 @@ func (b *bot) requestWindow(minutes int, reason string) toolResult {
 
 // mustLocked fails unless the result is the answer of a locked call with a
 // pending request, and returns that request.
-func mustLocked(t testing.TB, r toolResult) unlockRequest {
-	t.Helper()
+func mustLocked(tb testing.TB, r toolResult) unlockRequest {
+	tb.Helper()
 	if r.Code() != "locked" {
-		t.Fatalf("want a locked call, got error=%v code=%q: %s", r.IsError, r.Code(), clip(r.Text, 300))
+		tb.Fatalf("want a locked call, got error=%v code=%q: %s", r.IsError, r.Code(), clip(r.Text, 300))
 	}
 	u, ok := r.Unlock()
 	if !ok || u.Code == "" {
-		t.Fatalf("a locked call without an unlock request: %s", clip(r.Text, 300))
+		tb.Fatalf("a locked call without an unlock request: %s", clip(r.Text, 300))
 	}
 	return u
 }
@@ -179,26 +179,26 @@ type dummyStats struct {
 	Down       bool
 }
 
-func getDummyStats(t testing.TB) dummyStats {
-	t.Helper()
+func getDummyStats(tb testing.TB) dummyStats {
+	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, stack.dummy+"/ctl/stats", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("dummy stats: %v", err)
+		tb.Fatalf("dummy stats: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var s dummyStats
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
-		t.Fatalf("dummy stats: %v", err)
+		tb.Fatalf("dummy stats: %v", err)
 	}
 	return s
 }
 
 // setDummyDown makes the dummy server refuse (503) or accept MCP requests again.
-func setDummyDown(t testing.TB, down bool) {
-	t.Helper()
+func setDummyDown(tb testing.TB, down bool) {
+	tb.Helper()
 	p := "/ctl/up"
 	if down {
 		p = "/ctl/down"
@@ -208,7 +208,7 @@ func setDummyDown(t testing.TB, down bool) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, stack.dummy+p, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("dummy %s: %v", p, err)
+		tb.Fatalf("dummy %s: %v", p, err)
 	}
 	_ = resp.Body.Close()
 }

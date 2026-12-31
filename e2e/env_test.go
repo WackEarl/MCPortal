@@ -75,7 +75,7 @@ func waitHTTP(url string, d time.Duration) error {
 	deadline := time.Now().Add(d)
 	var last error
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(url) //nolint:gosec,noctx // the URL is the stack under test
+		resp, err := http.Get(url) // the URL is the stack under test
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -92,22 +92,22 @@ func waitHTTP(url string, d time.Duration) error {
 
 // secret reads a file of the secrets directory (trailing line break removed).
 // The value is never logged.
-func secret(t testing.TB, name string) string {
-	t.Helper()
+func secret(tb testing.TB, name string) string {
+	tb.Helper()
 	b, err := os.ReadFile(filepath.Join(stack.secrets, name))
 	if err != nil {
-		t.Fatalf("read secret %s: %v", name, err)
+		tb.Fatalf("read secret %s: %v", name, err)
 	}
 	return strings.TrimRight(string(b), "\r\n")
 }
 
 // waitFor polls cond until it holds or the time is up.
-func waitFor(t testing.TB, what string, d time.Duration, cond func() bool) {
-	t.Helper()
+func waitFor(tb testing.TB, what string, d time.Duration, cond func() bool) {
+	tb.Helper()
 	deadline := time.Now().Add(d)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %s waiting for %s", d, what)
+			tb.Fatalf("timed out after %s waiting for %s", d, what)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

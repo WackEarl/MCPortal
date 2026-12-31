@@ -35,6 +35,8 @@ var (
 // and a description of what went wrong when the bug is still there. A problem
 // of the test itself (stack down, unexpected answer before the point under
 // test) must not be returned but reported with t.Fatal.
+//
+//nolint:unused // no finding is open right now; the next one uses it again (README, "Known issues")
 func knownIssue(t *testing.T, ticket, what string, check func() error) {
 	t.Helper()
 	err := check()
@@ -86,7 +88,7 @@ func writeKnownReport() {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", k.ticket, k.what, state)
 	}
-	_ = os.WriteFile(filepath.Join(stack.artifacts, "known-issues.md"), []byte(b.String()), 0o644) //nolint:gosec // a report, not a secret
+	_ = os.WriteFile(filepath.Join(stack.artifacts, "known-issues.md"), []byte(b.String()), 0o644) // a report, not a secret
 }
 
 func oneLine(s string) string {
