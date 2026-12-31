@@ -21,6 +21,7 @@ const (
 	CodeUnknownTool      Code = "unknown_tool"
 	CodeServerDown       Code = "server_down"
 	CodeWakeTimeout      Code = "wake_timeout"
+	CodeWakeConflict     Code = "wake_conflict"
 	CodeLocked           Code = "locked"
 	CodeDenyCooldown     Code = "deny_cooldown"
 	CodeDenied           Code = "denied"
@@ -94,6 +95,8 @@ func mapError(ctx context.Context, server string, err error) *toolError {
 		return errorf(CodeConfigError, "server %q has too many instances for bots and none is free for this one; tell the operator", server)
 	case errors.Is(err, supervisor.ErrConfig):
 		return errorf(CodeConfigError, "server %q has a config error and is not served; the operator has to fix the configuration", server)
+	case errors.Is(err, supervisor.ErrWakeConflict):
+		return errorf(CodeWakeConflict, "server %q was not started because another container that must not run at the same time is running; try again later", server)
 	case errors.Is(err, supervisor.ErrWakeTimeout):
 		return errorf(CodeWakeTimeout, "server %q did not start in time; try again in a minute", server)
 	case errors.Is(err, supervisor.ErrToolsChanged) && !errors.Is(err, supervisor.ErrCallInterrupted):

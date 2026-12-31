@@ -15,6 +15,7 @@ import (
 
 	"github.com/WackEarl/mcportal/internal/clock"
 	"github.com/WackEarl/mcportal/internal/config"
+	"github.com/WackEarl/mcportal/internal/dockerctl"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/upstream"
 )
@@ -431,6 +432,20 @@ func (a *actor) wakeConnect(ctx context.Context, cfg *config.Server, stops []<-c
 	if err := waitAll(ready, stops); err != nil {
 		return fail(nil, err)
 	}
+	// Checked even when the own containers already run: someone else may have
+	// started them. Any doubt means no start.
+	for _, name := range cfg.Wake.ConflictsWith {
+		running, err := o.Containers.Running(ready, name)
+		if errors.Is(err, dockerctl.ErrNoSuchContainer) {
+			continue
+		}
+		if err != nil {
+			return fail(nil, err)
+		}
+		if running {
+			return fail(nil, fmt.Errorf("%w: %q", ErrWakeConflict, name))
+		}
+	}
 	var started []string
 	for _, name := range cfg.Wake.Containers {
 		ok, err := o.Containers.Start(ready, name)
@@ -504,6 +519,8 @@ func (a *actor) connected(ctx context.Context, r connectResult) {
 		a.discard(ctx, r, a.opts().CloseTimeout, &a.bg)
 		werr := ErrServerDown
 		switch {
+		case errors.Is(r.err, ErrWakeConflict):
+			werr = ErrWakeConflict
 		case errors.Is(r.err, ErrNoDocker):
 			werr = ErrNoDocker
 		case errors.Is(r.err, upstream.ErrNoSandbox):

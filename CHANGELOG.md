@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `wake.conflictsWith` names containers that must not run while a server is woken: if one of them runs, nothing is started and the call fails with the new error code `wake_conflict`. MCPortal never stops the other container. An older version refuses the field as unknown, so update first and add it afterwards. SPEC 12.1.
+
 ### Changed
 
 - Tool pinning (`pinTools`) hashes each tool that a server lists once instead of at every request, so calls to servers with many tools are checked faster; approvals and revocations still take effect at once.

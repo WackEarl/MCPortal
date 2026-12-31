@@ -143,6 +143,9 @@ type Wake struct {
 	// Containers are started in this order before connecting and stopped
 	// in reverse order after idle.
 	Containers []string
+	// ConflictsWith names containers that must not run while this server
+	// is woken. MCPortal only looks at them, it never stops them.
+	ConflictsWith []string
 	// ReadyTimeout bounds the wait for a successful connection after the
 	// containers were started.
 	ReadyTimeout time.Duration
@@ -1192,14 +1195,15 @@ func hasRaw(raw json.RawMessage) bool {
 
 func parseWake(raw json.RawMessage) (*Wake, error) {
 	var obj struct {
-		Containers          []string `json:"containers"`
-		ReadyTimeoutSeconds *int     `json:"readyTimeoutSeconds"`
-		IdleMinutes         *int     `json:"idleMinutes"`
+		Containers          []string        `json:"containers"`
+		ConflictsWith       json.RawMessage `json:"conflictsWith"`
+		ReadyTimeoutSeconds *int            `json:"readyTimeoutSeconds"`
+		IdleMinutes         *int            `json:"idleMinutes"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&obj); err != nil {
-		return nil, errors.New("must be an object with only \"containers\", \"readyTimeoutSeconds\" and \"idleMinutes\"")
+		return nil, errors.New("must be an object with only \"containers\", \"conflictsWith\", \"readyTimeoutSeconds\" and \"idleMinutes\"")
 	}
 	if len(obj.Containers) == 0 || len(obj.Containers) > MaxWakeContainers {
 		return nil, fmt.Errorf("\"containers\" must list 1 to %d container names", MaxWakeContainers)
@@ -1215,6 +1219,24 @@ func parseWake(raw json.RawMessage) (*Wake, error) {
 		seen[c] = true
 	}
 	w := &Wake{Containers: obj.Containers, ReadyTimeout: DefaultWakeReadyTimeout}
+	if obj.ConflictsWith != nil {
+		// null is refused too: it would silently switch the check off.
+		var names []string
+		if err := json.Unmarshal(obj.ConflictsWith, &names); err != nil || len(names) == 0 || len(names) > MaxWakeContainers {
+			return nil, fmt.Errorf("\"conflictsWith\" must list 1 to %d container names", MaxWakeContainers)
+		}
+		for i, c := range names {
+			switch {
+			case !validContainerName(c):
+				return nil, errors.New("\"conflictsWith\" holds an invalid container name")
+			case slices.Contains(names[:i], c):
+				return nil, errors.New("\"conflictsWith\" lists a container twice")
+			case seen[c]:
+				return nil, errors.New("a container cannot be in both \"containers\" and \"conflictsWith\"")
+			}
+		}
+		w.ConflictsWith = names
+	}
 	if obj.ReadyTimeoutSeconds != nil {
 		if *obj.ReadyTimeoutSeconds < 1 || *obj.ReadyTimeoutSeconds > MaxWakeReadySeconds {
 			return nil, fmt.Errorf("\"readyTimeoutSeconds\" must be an integer from 1 to %d", MaxWakeReadySeconds)

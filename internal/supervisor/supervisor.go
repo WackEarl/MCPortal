@@ -45,6 +45,7 @@ var (
 	ErrUnknownServer = errors.New("unknown server")
 	ErrServerDown    = errors.New("server is down")
 	ErrWakeTimeout   = errors.New("server did not start in time")
+	ErrWakeConflict  = errors.New("a conflicting container is running")
 	ErrConfig        = errors.New("server has a config error")
 	ErrAlwaysRunning = errors.New("server is always running")
 	ErrStopped       = errors.New("supervisor stopped")
@@ -119,6 +120,9 @@ type Containers interface {
 	// running; such a container is never stopped. started is also true
 	// together with an error when the start may have happened.
 	Start(ctx context.Context, name string) (started bool, err error)
+	// Running reports whether a container is running. For a container that
+	// does not exist it returns dockerctl.ErrNoSuchContainer.
+	Running(ctx context.Context, name string) (bool, error)
 	// Stop stops a container; Docker kills it after timeout.
 	Stop(ctx context.Context, name string, timeout time.Duration) error
 }
