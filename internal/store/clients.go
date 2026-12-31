@@ -84,12 +84,19 @@ func endBotState(ctx context.Context, tx *sql.Tx, name string, now time.Time) ([
 	if err != nil {
 		return nil, 0, fmt.Errorf("end grants: %w", err)
 	}
-	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, ms(now), name)
+	r, err := expireRequests(ctx, tx, name, now)
+	return gone, r, err
+}
+
+// expireRequests expires the pending unlock requests of a bot name and returns
+// their number.
+func expireRequests(ctx context.Context, tx *sql.Tx, name string, now time.Time) (int64, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, ms(now), name)
 	if err != nil {
-		return nil, 0, fmt.Errorf("end requests: %w", err)
+		return 0, fmt.Errorf("end requests: %w", err)
 	}
-	r, _ := requests.RowsAffected()
-	return gone, r, nil
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // RenameResult is what RenameClient moved or ended.
@@ -132,9 +139,9 @@ func (s *Store) RenameClient(ctx context.Context, oldName, newName, actor string
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return RenameResult{}, ErrNotFound
 	}
-	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, ms(now), oldName)
+	requests, err := expireRequests(ctx, tx, oldName, now)
 	if err != nil {
-		return RenameResult{}, fmt.Errorf("token_renamed: end requests: %w", err)
+		return RenameResult{}, fmt.Errorf("token_renamed: %w", err)
 	}
 	grants, err := tx.ExecContext(ctx, `UPDATE grants SET bot = ? WHERE bot = ?`, newName, oldName)
 	if err != nil {
@@ -148,8 +155,7 @@ func (s *Store) RenameClient(ctx context.Context, oldName, newName, actor string
 	}
 	out := RenameResult{}
 	g, _ := grants.RowsAffected()
-	r, _ := requests.RowsAffected()
-	out.Grants, out.Requests = int(g), int(r)
+	out.Grants, out.Requests = int(g), int(requests)
 	if err := s.audit(ctx, tx, AuditEntry{At: now, Actor: actor, Event: "token_renamed", Bot: oldName,
 		Detail: fmt.Sprintf("to=%s grants=%d requests=%d", newName, out.Grants, out.Requests)}); err != nil {
 		return RenameResult{}, err
@@ -260,19 +266,12 @@ func (s *Store) RevokeClient(ctx context.Context, name, actor string) error {
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrNotFound
 	}
-	now := ms(s.clock.Now())
-	gone, err := deleteReturning(ctx, tx, `DELETE FROM grants WHERE bot = ? RETURNING `+goneCols, []any{name})
+	gone, requests, err := endBotState(ctx, tx, name, s.clock.Now())
 	if err != nil {
-		return fmt.Errorf("token_revoked: end grants: %w", err)
+		return fmt.Errorf("token_revoked: %w", err)
 	}
-	requests, err := tx.ExecContext(ctx, `UPDATE unlock_requests SET state = 'expired', decided_at = ? WHERE bot = ? AND state = 'pending'`, now, name)
-	if err != nil {
-		return fmt.Errorf("token_revoked: end requests: %w", err)
-	}
-	g := len(gone)
-	r, _ := requests.RowsAffected()
 	if err := s.audit(ctx, tx, AuditEntry{Actor: actor, Event: "token_revoked", Bot: name,
-		Detail: fmt.Sprintf("grants=%d requests=%d", g, r)}); err != nil {
+		Detail: fmt.Sprintf("grants=%d requests=%d", len(gone), requests)}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

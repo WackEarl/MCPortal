@@ -95,16 +95,6 @@ func (a *Access) Tools(bot, server string) *toolfilter.Filter {
 	return f
 }
 
-// Restricted reports whether bot has an access list: an entry of its own, or no
-// entry but a defaultRole.
-func (a *Access) Restricted(bot string) bool {
-	if a == nil {
-		return false
-	}
-	_, ok := a.bots[bot]
-	return ok || a.hasDefault
-}
-
 // Bots returns the names of the bots with an entry, sorted.
 func (a *Access) Bots() []string {
 	if a == nil {

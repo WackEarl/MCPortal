@@ -22,15 +22,6 @@ func (e *MissingVarError) Error() string {
 // LookupFunc returns the value of an environment variable.
 type LookupFunc func(name string) (string, bool)
 
-// Expand replaces ${VAR} and ${VAR:-default} in s. "$${" produces a literal
-// "${". Values are inserted once; they are not expanded again. A variable
-// without a value and without a default is an error (*MissingVarError). A
-// ${file:...} reference is an error here: only the fields that take one
-// read files (see resolver).
-func Expand(s string, lookup LookupFunc) (string, error) {
-	return expand(s, lookup, nil)
-}
-
 // fileFunc returns the value of the secret file at a path. A nil fileFunc
 // does not take ${file:...} references.
 type fileFunc func(path string) (string, error)
@@ -38,6 +29,10 @@ type fileFunc func(path string) (string, error)
 // filePrefix starts the expression of a file reference: ${file:/secrets/x}.
 const filePrefix = "file:"
 
+// expand replaces ${VAR} and ${VAR:-default} in s. "$${" produces a literal
+// "${". Values are inserted once; they are not expanded again. A variable
+// without a value and without a default is an error (*MissingVarError), and so
+// is a ${file:...} reference without file.
 func expand(s string, lookup LookupFunc, file fileFunc) (string, error) {
 	if !strings.Contains(s, "${") {
 		return s, nil

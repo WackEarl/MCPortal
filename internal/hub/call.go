@@ -83,11 +83,6 @@ func (h *Hub) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Call
 	return res, nil
 }
 
-// forwardCall is callTool without the event.
-func (h *Hub) forwardCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return h.serveCall(ctx, newCallCtx(req)), nil
-}
-
 // serveCall runs the stages of call_tool in the order of SPEC 5.3: the request
 // itself, the bot's server list and the server, the filter (unknown?), the tool
 // list, the canonical arguments, the files they name (and the slot for a call
@@ -203,7 +198,7 @@ func (h *Hub) settleTool(ctx context.Context, meta, server, tool string, info *s
 		}
 		info.Tools, info.ToolsKnown = tools, true
 	}
-	if info.ToolsKnown && !hasTool(info.Tools, tool) {
+	if info.ToolsKnown && toolNamed(info.Tools, tool) == nil {
 		return errorResult(unknownTool(server, tool, filter, info.Tools))
 	}
 	return nil
@@ -536,7 +531,7 @@ func (h *Hub) callEvent(ctx context.Context, c *callCtx, res *mcp.CallToolResult
 	if f == nil {
 		f = c.access.toolFilter(ctx, info.Config, c.a.Server)
 	}
-	if hasTool(info.Tools, c.a.Tool) && f.Allowed(c.a.Tool) {
+	if toolNamed(info.Tools, c.a.Tool) != nil && f.Allowed(c.a.Tool) {
 		ev.Tool = c.a.Tool
 	}
 	return ev

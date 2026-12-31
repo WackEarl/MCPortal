@@ -172,7 +172,7 @@ func TestBinaryRepeatedDataAndSecretScan(t *testing.T) {
 		}}, Options{Version: "test", MaxBodyBytes: 1 << 20})
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ToolCallTool,
 			Arguments: json.RawMessage(`{"server":"sblock","tool":"echo","arguments":{"text":"x"}}`)}}
-		out, err := h.forwardCall(auth.WithBot(t.Context(), "alpha"), req)
+		out, err := h.callTool(auth.WithBot(t.Context(), "alpha"), req)
 		if err != nil {
 			t.Fatal(err)
 		}

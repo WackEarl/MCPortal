@@ -23,77 +23,6 @@ type proc struct {
 	start      uint64 // start time, to tell a reused PID apart
 }
 
-// TreeRSS returns the resident memory of the process root and of all its
-// descendants, in bytes. Descendants are found through the parent links and
-// through the process group, so that a process that left its parent (a
-// wrapper that exited) is still counted while it stays in the group that the
-// server was started in. A root that does not exist any more gives (0, false).
-func TreeRSS(root int) (int64, bool) {
-	if runtime.GOOS != "linux" || root <= 0 {
-		return 0, false
-	}
-	return treeRSS(procRoot, root)
-}
-
-func treeRSS(dir string, root int) (int64, bool) {
-	procs, err := readProcs(dir)
-	if err != nil {
-		return 0, false
-	}
-	return sumTree(procs, root)
-}
-
-// TreesRSS is TreeRSS for several roots from one read of /proc, so that a
-// status of many servers reads /proc once. Roots that do not exist are
-// missing from the result.
-func TreesRSS(roots []int) map[int]int64 {
-	out := map[int]int64{}
-	if runtime.GOOS != "linux" || len(roots) == 0 {
-		return out
-	}
-	procs, err := readProcs(procRoot)
-	if err != nil {
-		return out
-	}
-	for _, root := range roots {
-		if rss, ok := sumTree(procs, root); ok && root > 0 {
-			out[root] = rss
-		}
-	}
-	return out
-}
-
-func sumTree(procs map[int]proc, root int) (int64, bool) {
-	if _, ok := procs[root]; !ok {
-		return 0, false
-	}
-	children := map[int][]int{}
-	for pid, p := range procs {
-		children[p.ppid] = append(children[p.ppid], pid)
-	}
-	seen := map[int]bool{root: true}
-	queue := []int{root}
-	for pid, p := range procs {
-		if p.pgid == root && !seen[pid] {
-			seen[pid] = true
-			queue = append(queue, pid)
-		}
-	}
-	var total int64
-	for len(queue) > 0 {
-		pid := queue[0]
-		queue = queue[1:]
-		total += procs[pid].rss
-		for _, c := range children[pid] {
-			if !seen[c] {
-				seen[c] = true
-				queue = append(queue, c)
-			}
-		}
-	}
-	return total, true
-}
-
 func readProcs(dir string) (map[int]proc, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -213,7 +142,10 @@ func Trees(roots []int) map[int]Usage {
 	return out
 }
 
-// treeUsage sums RSS and CPU ticks of the tree. The CPU time of children
+// treeUsage sums RSS and CPU ticks of the process root and of all its
+// descendants. They are found through the parent links and through the process
+// group, so that a process that left its parent (a wrapper that exited) is
+// still counted while it stays in the group that the server was started in. The CPU time of children
 // that already ended is part of cutime/cstime of their parent, so it is
 // included as long as the parent lives.
 func treeUsage(procs map[int]proc, root int) (Usage, bool) {

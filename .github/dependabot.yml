@@ -41,9 +41,16 @@ updates:
       interval: weekly
     commit-message:
       prefix: deps
+  # Both Dockerfiles build with the same golang image: one pull request moves
+  # it in both.
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /contrib/sandbox-probe
     schedule:
       interval: weekly
+    groups:
+      golang:
+        patterns: ["golang"]
     commit-message:
       prefix: docker

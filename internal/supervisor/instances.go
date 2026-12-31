@@ -363,10 +363,12 @@ func (sv *Supervisor) infoFor(bot, name string) (Info, error) {
 		info = in.info()
 		info.Config = cfg
 		_, info.Since, info.LastError = in.state()
-	} else if tools, ok := sv.snapshotTools(name, cfg); ok {
+		return sv.withPins(info), nil
+	}
+	if tools, ok := sv.snapshotTools(name, cfg); ok {
 		info.Tools, info.ToolsKnown = tools, true
 	}
-	return sv.withPins(info), nil
+	return sv.withSnapshotPins(info), nil
 }
 
 // snapshotTools reads the tool list that was saved for the logical server.

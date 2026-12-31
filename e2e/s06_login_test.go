@@ -23,8 +23,8 @@ var (
 
 // adminTOTP switches on the second factor of the admin once and returns the
 // secret.
-func adminTOTP(t testing.TB) string {
-	t.Helper()
+func adminTOTP(tb testing.TB) string {
+	tb.Helper()
 	totpMu.Lock()
 	defer totpMu.Unlock()
 	if totpSecret != "" {
@@ -36,18 +36,20 @@ func adminTOTP(t testing.TB) string {
 		totpSecret, totpLastUse = strings.TrimSpace(string(b)), time.Now().Unix()/30
 		return totpSecret
 	}
-	c := newAPIClient(t)
-	if r := c.login("admin", secret(t, "approk_bootstrap_password"), ""); r.Status != http.StatusOK {
-		t.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
+	c := newAPIClient(tb)
+	pw := secret(tb, "approk_bootstrap_password")
+	if r := c.login("admin", pw, ""); r.Status != http.StatusOK {
+		tb.Fatalf("admin login before TOTP: %d %s", r.Status, clip(string(r.Body), 300))
 	}
-	s, _ := c.must(http.MethodPost, "/api/v1/me/totp", nil).JSON()["secret"].(string)
+	// Since 1.3.0 approk asks for the password again before it sets up a second factor.
+	s, _ := c.must(http.MethodPost, "/api/v1/me/totp", map[string]any{"password": pw}).JSON()["secret"].(string)
 	if s == "" {
-		t.Fatal("approk returned no TOTP secret")
+		tb.Fatal("approk returned no TOTP secret")
 	}
 	now := time.Now()
 	c.must(http.MethodPost, "/api/v1/me/totp/confirm", map[string]any{"code": totpCode(s, now)})
 	if err := os.WriteFile(secretFile, []byte(s+"\n"), 0o600); err != nil {
-		t.Fatalf("keep the TOTP secret: %v", err)
+		tb.Fatalf("keep the TOTP secret: %v", err)
 	}
 	totpSecret, totpLastUse = s, now.Unix()/30
 	return totpSecret
@@ -55,9 +57,9 @@ func adminTOTP(t testing.TB) string {
 
 // freshTOTP returns a code that approk has not seen: a code is good once, so a
 // second login in the same 30 seconds waits for the next step.
-func freshTOTP(t testing.TB) string {
-	t.Helper()
-	s := adminTOTP(t)
+func freshTOTP(tb testing.TB) string {
+	tb.Helper()
+	s := adminTOTP(tb)
 	totpMu.Lock()
 	defer totpMu.Unlock()
 	for time.Now().Unix()/30 <= totpLastUse {
@@ -143,13 +145,10 @@ func TestS06LoginWithAHugeUserName(t *testing.T) {
 	}
 	t.Logf("refused with %d after %s", r.Status, time.Since(start).Round(time.Millisecond))
 
-	knownIssue(t, "#392 (A3)", "a huge user name of a login does not end up in the audit log", func() error {
-		j := ap.must(http.MethodGet, "/api/v1/audit?q=login", nil)
-		if len(j.Body) > 256<<10 {
-			return fmt.Errorf("the audit log answers with %d bytes after one login with a 3 MiB user name", len(j.Body))
-		}
-		return nil
-	})
+	j := ap.must(http.MethodGet, "/api/v1/audit?q=login", nil)
+	if len(j.Body) > 256<<10 {
+		t.Fatalf("the audit log answers with %d bytes after one login with a 3 MiB user name", len(j.Body))
+	}
 }
 
 // A5 (Vikunja #392): successful logins are no failures; the counters of the
@@ -157,12 +156,9 @@ func TestS06LoginWithAHugeUserName(t *testing.T) {
 func TestS06ManySuccessfulLoginsAreNotLockedOut(t *testing.T) {
 	pw := secret(t, "approk_loginuser_password")
 
-	knownIssue(t, "#392 (A5)", "successful logins do not count towards the lockout", func() error {
-		for i := 1; i <= 60; i++ {
-			if r := newAPIClient(t).login("loginuser", pw, ""); r.Status != http.StatusOK {
-				return fmt.Errorf("successful login number %d with the right password: %d %s", i, r.Status, r.ErrorCode())
-			}
+	for i := 1; i <= 60; i++ {
+		if r := newAPIClient(t).login("loginuser", pw, ""); r.Status != http.StatusOK {
+			t.Fatalf("login number %d with the right password: %d %s, want 200", i, r.Status, r.ErrorCode())
 		}
-		return nil
-	})
+	}
 }

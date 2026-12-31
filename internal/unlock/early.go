@@ -56,9 +56,3 @@ func (e *earlyRuns) take(runID string, now time.Time) bool {
 	delete(e.seen, runID)
 	return ok && now.Sub(at) < earlyRunTTL
 }
-
-func (e *earlyRuns) len() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.seen)
-}

@@ -470,7 +470,11 @@ func packagesDir(env *Env) []Result {
 		out = append(out, Result{Warn, check, fmt.Sprintf("%s (mode %04o) is not readable for the servers (UID %d): packages cannot start; use mode 0755", dir, perm, *uid)})
 	}
 	if len(out) == 0 {
-		out = append(out, Result{OK, check, dir + " is readable, not writable for the servers"})
+		detail := dir + " is readable"
+		if uid != nil && gid != nil { // otherwise nothing checked who can write
+			detail += fmt.Sprintf("; the servers cannot write to it or its top directories, the files of installed packages belong to their UID (%d)", *uid)
+		}
+		out = append(out, Result{OK, check, detail})
 	}
 	return out
 }

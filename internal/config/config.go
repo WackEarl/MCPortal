@@ -1269,6 +1269,25 @@ func validContainerName(name string) bool {
 	return true
 }
 
+// fieldExpander expands fields one after the other and keeps the first error,
+// which names the field, never a value.
+type fieldExpander struct {
+	rs  *resolver
+	err error
+}
+
+func (x *fieldExpander) expand(field string, v *string, allowFile bool) {
+	if x.err != nil {
+		return
+	}
+	out, err := x.rs.expand(*v, allowFile)
+	if err != nil {
+		x.err = fmt.Errorf("%s: %w", field, err)
+		return
+	}
+	*v = out
+}
+
 // substitute expands ${VAR} everywhere and ${file:...} in env and headers,
 // the two fields for secrets: command, args and url show in the process
 // list and in logs. The first error wins and names the field, never a
@@ -1276,29 +1295,18 @@ func validContainerName(name string) bool {
 // template: it keeps them as written (see ForBot), and is only checked here
 // with a stand-in value for each reference.
 func (s *Server) substitute(rs *resolver) error {
-	var err error
-	one := func(field string, v *string, allowFile bool) {
-		if err != nil {
-			return
-		}
-		var out string
-		if out, err = rs.expand(*v, allowFile); err != nil {
-			err = fmt.Errorf("%s: %w", field, err)
-			return
-		}
-		*v = out
-	}
-	one("command", &s.Command, false)
+	x := &fieldExpander{rs: rs}
+	x.expand("command", &s.Command, false)
 	for i := range s.Args {
-		one("args", &s.Args[i], false)
+		x.expand("args", &s.Args[i], false)
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 		v := s.Env[k]
-		one("env."+k, &v, true)
+		x.expand("env."+k, &v, true)
 		s.Env[k] = v
 	}
-	if err != nil {
-		return err
+	if x.err != nil {
+		return x.err
 	}
 	if !s.hasBotRefs() {
 		return s.substituteTarget(rs)
@@ -1347,28 +1355,17 @@ func (s *Server) checkTemplate(rs *resolver) error {
 // substituteTarget expands ${VAR} in the url and ${VAR} and ${file:...} in the
 // header values, after the ${bot.…} references (see resolver).
 func (s *Server) substituteTarget(rs *resolver) error {
-	var err error
-	one := func(field string, v *string, allowFile bool) {
-		if err != nil {
-			return
-		}
-		var out string
-		if out, err = rs.expand(*v, allowFile); err != nil {
-			err = fmt.Errorf("%s: %w", field, err)
-			return
-		}
-		*v = out
-	}
-	one("url", &s.URL, false)
+	x := &fieldExpander{rs: rs}
+	x.expand("url", &s.URL, false)
 	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
 		v := s.Headers[k]
 		fromFile := strings.Contains(v, "${file:")
-		one("headers."+k, &v, true)
+		x.expand("headers."+k, &v, true)
 		// A header with a line break (a secret file that holds more than
 		// one line) cannot be sent; saying so now beats an error at the
 		// first call.
-		if err == nil && strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
-			err = fmt.Errorf("headers.%s: the value contains a control character (a line break inside a secret file, for example)", k)
+		if x.err == nil && strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			x.err = fmt.Errorf("headers.%s: the value contains a control character (a line break inside a secret file, for example)", k)
 		}
 		// A value from a secret file that starts or ends with a space or a tab,
 		// or has a byte order mark (a file saved by a Windows editor), would be
@@ -1380,12 +1377,12 @@ func (s *Server) substituteTarget(rs *resolver) error {
 		// keeps working. The template is searched as written, so the escape
 		// "$${file:x}" counts as well, and a space in the template that ends up
 		// at the edge of the value is refused.
-		if err == nil && fromFile && (v != strings.Trim(v, " \t") || strings.ContainsRune(v, '\ufeff')) {
-			err = fmt.Errorf("headers.%s: the value starts or ends with a space or contains a byte order mark (a secret file saved by an editor, for example)", k)
+		if x.err == nil && fromFile && (v != strings.Trim(v, " \t") || strings.ContainsRune(v, '\ufeff')) {
+			x.err = fmt.Errorf("headers.%s: the value starts or ends with a space or contains a byte order mark (a secret file saved by an editor, for example)", k)
 		}
 		s.Headers[k] = v
 	}
-	return err
+	return x.err
 }
 
 func hashStart(s *Server) string {

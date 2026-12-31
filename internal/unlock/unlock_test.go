@@ -367,13 +367,22 @@ func TestGrantInAdvanceNeedsOneLockedTool(t *testing.T) {
 	}
 }
 
-// A grant without a tool, as an older version wrote it, opens no call, whatever
-// tool is asked for.
+// A window covers one tool: none can be granted without a tool, and a running
+// window for send does not open a call that names no tool.
 func TestGrantWithoutToolOpensNothing(t *testing.T) {
 	e := newEnv(t, false)
 	ctx := t.Context()
 	if _, err := e.st.GrantWindow(ctx, "g1", "alpha", "mail", "", time.Hour, "cli", "op"); !errors.Is(err, store.ErrToolRequired) {
 		t.Fatalf("GrantWindow(no tool) = %v, want store.ErrToolRequired", err)
+	}
+	if _, err := e.st.GrantWindow(ctx, "g2", "alpha", "mail", "send", time.Hour, "cli", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.svc.UnlockedUntil(ctx, "alpha", "mail", "send"); err != nil || !ok {
+		t.Fatalf("UnlockedUntil(send) = %v, %v, want the window", ok, err)
+	}
+	if until, ok, err := e.svc.UnlockedUntil(ctx, "alpha", "mail", ""); err != nil || ok || !until.IsZero() {
+		t.Errorf("UnlockedUntil(no tool) = %v, %v, %v, want locked", until, ok, err)
 	}
 	if err := e.svc.Gate(ctx, call("alpha", "", `{}`)); !errors.Is(err, ErrLocked) {
 		t.Errorf("Gate(no tool) = %v, want locked", err)

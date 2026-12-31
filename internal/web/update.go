@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The update hint tells the operator that a newer release exists. It is off
+// The update hint tells the operator that a newer release exists. It is on
 // unless MCPORTAL_UPDATE_CHECK is set to false. The latest release is read from
 // GitHub in the background and cached; a page never waits for it and shows
 // what is cached.

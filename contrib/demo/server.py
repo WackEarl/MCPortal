@@ -2,13 +2,14 @@
 """A tiny demo MCP server over stdio for the README demo.
 
 It answers a few harmless tools from memory and talks to nothing else.
-Usage: server.py notes|mail
+Usage: server.py notes|mail|calendar
 """
 import json
 import sys
 
 TOOLS = {
     "notes": [("list_notes", "List the saved notes.")],
+    "calendar": [("add_event", "Add an event to the calendar.")],
     "mail": [
         ("list_messages", "List the messages in the inbox."),
         ("send_mail", "Send a mail."),
@@ -19,6 +20,8 @@ TOOLS = {
 def answer(kind, name, args):
     if kind == "notes" and name == "list_notes":
         return "3 notes: shopping list, meeting notes"
+    if kind == "calendar" and name == "add_event":
+        return "Event added: " + str(args.get("title", ""))
     if kind == "mail" and name == "list_messages":
         return "2 messages: Invoice 2026-12, Team lunch on Friday"
     if kind == "mail" and name == "send_mail":
@@ -39,7 +42,7 @@ def reply(id_, result=None, error=None):
 def main():
     kind = sys.argv[1] if len(sys.argv) > 1 else "notes"
     if kind not in TOOLS:
-        sys.exit("usage: server.py notes|mail")
+        sys.exit("usage: server.py notes|mail|calendar")
     for line in sys.stdin:
         line = line.strip()
         if not line:

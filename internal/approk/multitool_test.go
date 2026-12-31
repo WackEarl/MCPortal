@@ -128,6 +128,42 @@ func TestMultiToolActionWithoutTheParameter(t *testing.T) {
 	}
 }
 
+// Without "request" a list is asked for once more, with all its tools and the
+// text that names the request.
+func TestMultiToolRequestWithoutTheRequestParameter(t *testing.T) {
+	e := newEnv(t)
+	e.fake.NoRequestParam = true
+	st := e.requestList(t, "send_mail", "delete_mail")
+	if st.ApprovalError != "" || st.Request.RunID == "" {
+		t.Fatalf("status = %+v, want a run", st)
+	}
+	params, reason, _ := lastRequest(t, e)
+	if params["tools"] != "send_mail, delete_mail" || params["tool"] != "" || reason != "MCPortal unlock request "+st.Request.ID[:8] {
+		t.Errorf("params = %v, reason = %q, want both tools and the request in the reason", params, reason)
+	}
+	if n := e.fake.Posts(); n != 2 {
+		t.Errorf("%d POSTs, want 2", n)
+	}
+}
+
+// Without "tools" there is no repetition and no run, also when "request" is
+// missing in the same answer. That one is remembered.
+func TestMultiToolRequestWithoutBothParameters(t *testing.T) {
+	e := newEnv(t)
+	e.fake.NoRequestParam, e.fake.NoToolsParam = true, true
+	st := e.requestList(t, "send_mail", "delete_mail")
+	if st.Request.RunID != "" || !strings.Contains(st.ApprovalError, "cannot show a list of tools") {
+		t.Errorf("status = %+v, want no run and the reason", st)
+	}
+	if posts, runs := e.fake.Posts(), len(e.fake.Runs()); posts != 1 || runs != 0 {
+		t.Errorf("%d POSTs and %d runs, want 1 and 0", posts, runs)
+	}
+	e.requestFor(t, "beta", "")
+	if n := e.fake.Posts(); n != 2 {
+		t.Errorf("%d POSTs after a request for one tool, want 2", n)
+	}
+}
+
 func TestMultiToolNameThatDoesNotFitIsNotSent(t *testing.T) {
 	e := newEnv(t)
 	good := unlock.ApprovalRequest{RequestID: "0123456789", Server: "mail", Minutes: 5, Code: "ABC234", Bot: "alpha"}

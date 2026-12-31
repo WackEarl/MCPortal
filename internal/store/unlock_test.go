@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -100,15 +101,15 @@ func TestWindowGrantAndExpiry(t *testing.T) {
 	if _, err := s.Decide(ctx, Decision{RequestID: "r1", Grant: true, Duration: 30 * time.Minute, Via: "approk", Actor: "approk"}); err != nil {
 		t.Fatal(err)
 	}
-	until, ok, err := s.WindowUntil(ctx, "alpha", "mail", "send")
+	until, ok, err := windowUntil(ctx, s, "alpha", "mail", "send")
 	if err != nil || !ok || !until.Equal(clk.Now().Add(30*time.Minute)) {
-		t.Errorf("WindowUntil() = %v, %v, %v", until, ok, err)
+		t.Errorf("windowUntil() = %v, %v, %v", until, ok, err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "beta", "mail", "send"); ok {
 		t.Error("grant of alpha applies to beta")
 	}
 	clk.Advance(30 * time.Minute)
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "alpha", "mail", "send"); ok {
 		t.Error("grant still active at its expiry")
 	}
 	ended, err := s.Sweep(ctx)
@@ -211,7 +212,7 @@ func TestConsumeOnceExactlyOnce(t *testing.T) {
 	if used.Load() != 1 {
 		t.Errorf("grant used %d times, want 1", used.Load())
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "alpha", "mail", "send"); ok {
 		t.Error("single-call grant counts as a time window")
 	}
 }
@@ -303,10 +304,10 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 	if err := s.RevokeClient(ctx, "alpha", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "alpha", "mail", "send"); ok {
 		t.Error("revoked bot keeps its grant")
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "beta", "mail", "send"); !ok {
+	if _, ok, _ := windowUntil(ctx, s, "beta", "mail", "send"); !ok {
 		t.Error("revoking alpha ended beta's grant")
 	}
 	if r, err := s.GetRequest(ctx, "r-alpha"); err != nil || r.State == StatePending {
@@ -316,7 +317,7 @@ func TestRevokeClientEndsItsGrantsAndRequests(t *testing.T) {
 	if err := s.CreateClient(ctx, "alpha", "hash-new", "mcp_new", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.WindowUntil(ctx, "alpha", "mail", "send"); ok {
+	if _, ok, _ := windowUntil(ctx, s, "alpha", "mail", "send"); ok {
 		t.Error("re-created bot inherited a grant")
 	}
 }
@@ -559,8 +560,8 @@ func TestGrantInAdvanceAuditNamesTheTool(t *testing.T) {
 	}
 }
 
-// A time window belongs to one tool: another tool of the server, another bot
-// and a window without a tool all find nothing.
+// A time window belongs to one tool: another tool, another server and
+// another bot find nothing.
 func TestWindowIsBoundToBotServerAndTool(t *testing.T) {
 	s, _ := openFake(t)
 	ctx := t.Context()
@@ -573,23 +574,21 @@ func TestWindowIsBoundToBotServerAndTool(t *testing.T) {
 	}{
 		{"alpha", "mail", "send", true},
 		{"alpha", "mail", "delete", false},
-		{"alpha", "mail", "", false},
 		{"alpha", "files", "send", false},
 		{"beta", "mail", "send", false},
 	} {
-		if _, ok, err := s.WindowUntil(ctx, tc.bot, tc.server, tc.tool); err != nil || ok != tc.want {
-			t.Errorf("WindowUntil(%q, %q, %q) = %v, %v, want %v", tc.bot, tc.server, tc.tool, ok, err, tc.want)
+		if _, ok, err := windowUntil(ctx, s, tc.bot, tc.server, tc.tool); err != nil || ok != tc.want {
+			t.Errorf("windowUntil(%q, %q, %q) = %v, %v, want %v", tc.bot, tc.server, tc.tool, ok, err, tc.want)
 		}
 	}
 	if _, err := s.GrantWindow(ctx, "g2", "alpha", "mail", "delete", time.Hour, "cli", "op"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Windows(ctx, "alpha", "mail")
-	if err != nil || len(got) != 2 || got[0].Tool != "delete" || got[1].Tool != "send" {
-		t.Errorf("Windows() = %+v, %v, want delete and send", got, err)
+	if got := grantedTools(t, s, "alpha"); !slices.Equal(got, []string{"delete", "send"}) {
+		t.Errorf("tools with a window = %v, want delete and send", got)
 	}
-	if got, err := s.Windows(ctx, "beta", "mail"); err != nil || len(got) != 0 {
-		t.Errorf("Windows(beta) = %+v, %v, want none", got, err)
+	if got := grantedTools(t, s, "beta"); len(got) != 0 {
+		t.Errorf("tools with a window of beta = %v, want none", got)
 	}
 }
 
@@ -674,4 +673,13 @@ func TestSweepAndClampReportEachPairOnce(t *testing.T) {
 	if err != nil || shortened != 0 || !slices.Equal(got, []BotServer{{"beta", "mail"}}) {
 		t.Errorf("ClampWindows() = %v, %d, %v, want beta on mail once", got, shortened, err)
 	}
+}
+
+// windowUntil returns the end of the bot's active time window for tool.
+func windowUntil(ctx context.Context, s *Store, bot, server, tool string) (time.Time, bool, error) {
+	grants, err := s.ActiveWindows(ctx, bot, server, tool)
+	if err != nil || len(grants) == 0 {
+		return time.Time{}, false, err
+	}
+	return grants[len(grants)-1].ExpiresAt, true, nil // sorted by their end
 }

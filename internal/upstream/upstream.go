@@ -393,14 +393,6 @@ func (s *Session) ProcessGroup() int {
 	return p.pgid
 }
 
-// Stderr returns the last lines the child wrote to stderr (stdio and docker).
-func (s *Session) Stderr() string {
-	if s.kid == nil {
-		return ""
-	}
-	return s.kid.stderrText()
-}
-
 // untilClosed returns a context for one call: it ends with ctx, with cancel, or
 // with errSessionClosed as its cause when the session is closed.
 func (s *Session) untilClosed(ctx context.Context) (context.Context, context.CancelCauseFunc) {

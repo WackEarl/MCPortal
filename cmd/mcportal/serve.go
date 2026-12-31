@@ -583,7 +583,6 @@ func newApprover(log *slog.Logger, settings *config.Settings, cfg *config.Config
 	return client, nil
 }
 
-// dockerProxies tells which Docker socket proxies are configured.
 // warnUnknownBots logs the bots of the access lists that have no active
 // token: usually a typo in the bot name, which would leave the real bot
 // without its list.
@@ -608,6 +607,7 @@ func warnUnknownBots(ctx context.Context, log *slog.Logger, db *store.Store, acc
 	}
 }
 
+// dockerProxies tells which Docker socket proxies are configured.
 type dockerProxies struct{ wake, sandbox bool }
 
 // logConfig logs the servers that need attention. docker tells which Docker

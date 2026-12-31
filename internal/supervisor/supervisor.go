@@ -22,6 +22,7 @@ import (
 	"github.com/WackEarl/mcportal/internal/procmem"
 	"github.com/WackEarl/mcportal/internal/store"
 	"github.com/WackEarl/mcportal/internal/toolhint"
+	"github.com/WackEarl/mcportal/internal/toolpin"
 	"github.com/WackEarl/mcportal/internal/upstream"
 )
 
@@ -217,6 +218,9 @@ type Supervisor struct {
 	// readPins reads the approved tool definitions of a server (see pinReader);
 	// nil until Run has started.
 	readPins func(server string) (map[string]store.ToolPin, error)
+	// pinHashes remembers the hashes of the tools that the servers list. It has
+	// its own lock.
+	pinHashes toolpin.Hashes
 
 	reloads chan reloadRequest
 	ready   chan struct{} // closed once Run has created the actors
@@ -646,7 +650,7 @@ func (sv *Supervisor) OwnInfo(name string) (Info, error) {
 	if tools, ok := sv.snapshotTools(name, cfg); ok {
 		info.Tools, info.ToolsKnown = tools, true
 	}
-	return sv.withPins(info), nil
+	return sv.withSnapshotPins(info), nil
 }
 
 // Tools returns the tool list of a server. Known lists (live or snapshot)
@@ -669,7 +673,7 @@ func (sv *Supervisor) Tools(ctx context.Context, name string) ([]*mcp.Tool, erro
 	}
 	s.release(r.lease, false)
 	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
-		tools, state := sv.pinView(cfg, r.tools)
+		tools, state := sv.pinView(cfg, r.tools, &sv.pinHashes)
 		if state.Unreadable {
 			return nil, ErrPinsUnreadable
 		}
@@ -863,7 +867,7 @@ func NoRetry(ctx context.Context) bool {
 // a tool retryable by changing its annotation.
 func (sv *Supervisor) servedTools(s *server, tools []*mcp.Tool) []*mcp.Tool {
 	if cfg := s.info().Config; cfg.PinTools && cfg.Error == "" {
-		served, _ := sv.pinView(cfg, tools)
+		served, _ := sv.pinView(cfg, tools, &sv.pinHashes)
 		return served
 	}
 	return tools

@@ -27,7 +27,7 @@ func writeProc(t *testing.T, dir string, pid int, comm string, ppid, pgid, rssKB
 	}
 }
 
-func TestTreeRSSSumsTheTreeAndTheGroup(t *testing.T) {
+func TestTreeUsageSumsTheTreeAndTheGroup(t *testing.T) {
 	dir := t.TempDir()
 	writeProc(t, dir, 1, "init", 0, 1, 1000)
 	writeProc(t, dir, 100, "npx (node)", 1, 100, 5000)    // root, name with spaces and parentheses
@@ -39,27 +39,35 @@ func TestTreeRSSSumsTheTreeAndTheGroup(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "sys"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := treeRSS(dir, 100)
-	if !ok {
-		t.Fatal("treeRSS ok = false")
+	procs, err := readProcs(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := int64(5000+20000+3000+2000+700) * 1024; got != want {
-		t.Errorf("treeRSS = %d, want %d", got, want)
+	u, ok := treeUsage(procs, 100)
+	if !ok {
+		t.Fatal("treeUsage ok = false")
+	}
+	if want := int64(5000+20000+3000+2000+700) * 1024; u.RSS != want {
+		t.Errorf("RSS = %d, want %d", u.RSS, want)
 	}
 }
 
-func TestTreeRSSUnknownRoot(t *testing.T) {
+func TestTreeUsageUnknownRoot(t *testing.T) {
 	dir := t.TempDir()
 	writeProc(t, dir, 1, "init", 0, 1, 1000)
-	if _, ok := treeRSS(dir, 42); ok {
+	procs, err := readProcs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := treeUsage(procs, 42); ok {
 		t.Error("ok = true for a root that does not exist")
 	}
-	if _, ok := treeRSS(filepath.Join(dir, "missing"), 1); ok {
-		t.Error("ok = true without /proc")
+	if _, err := readProcs(filepath.Join(dir, "missing")); err == nil {
+		t.Error("no error without /proc")
 	}
 }
 
-func TestTreeRSSOfARealProcess(t *testing.T) {
+func TestTreesOfARealProcess(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux only")
 	}
@@ -69,12 +77,12 @@ func TestTreeRSSOfARealProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	got, ok := TreeRSS(cmd.Process.Pid)
-	if !ok || got <= 0 {
-		t.Errorf("TreeRSS = %d, %v; want a positive size", got, ok)
+	got := Trees([]int{cmd.Process.Pid, 0})
+	if got[cmd.Process.Pid].RSS <= 0 {
+		t.Errorf("Trees = %v; want a positive size", got)
 	}
-	if _, ok := TreeRSS(0); ok {
-		t.Error("TreeRSS(0) ok = true")
+	if _, ok := got[0]; ok {
+		t.Error("Trees has a usage for root 0")
 	}
 }
 

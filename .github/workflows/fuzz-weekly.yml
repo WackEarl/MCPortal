@@ -1,0 +1,63 @@
+# Runs every fuzz target for five minutes each week; ci.yml runs them for a few
+# seconds. A new target belongs into both files.
+#
+# This repository is public, and an input that breaks a target can show a
+# security problem before it is fixed. So a failed job names only its target:
+# the output of go test is dropped, nothing is uploaded, and no Go cache is
+# saved (it would hold the inputs the fuzzer found). To see the problem, run the
+# target on your own machine until it fails:
+#   go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 30m ./internal/config
+# Report it as described in SECURITY.md, not in a public issue.
+name: Fuzz (weekly)
+
+on:
+  schedule:
+    - cron: "30 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {package: config, target: FuzzParse}
+          - {package: config, target: FuzzSecretPath}
+          - {package: approk, target: FuzzCallbackBody}
+          - {package: approk, target: FuzzSignatureHeader}
+          - {package: unlock, target: FuzzCanonical}
+          - {package: auth, target: FuzzClientIP}
+          - {package: auth, target: FuzzThrottleKey}
+          - {package: argrules, target: FuzzParseAndMatch}
+          - {package: argrules, target: FuzzNotUnder}
+          - {package: secretscan, target: FuzzScanJSON}
+          - {package: download, target: FuzzDestPath}
+          - {package: download, target: FuzzParseURL}
+          - {package: redact, target: FuzzText}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # see above
+      - name: Build the test
+        env:
+          PACKAGE: ./internal/${{ matrix.package }}
+        run: go test -run '^$' "$PACKAGE"
+      - name: Fuzz
+        env:
+          PACKAGE: ./internal/${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ! go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 5m "$PACKAGE" >/dev/null 2>&1; then
+            echo "$TARGET failed; run it on your own machine to see why"
+            exit 1
+          fi

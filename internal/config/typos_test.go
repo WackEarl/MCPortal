@@ -81,11 +81,11 @@ func TestMisspeltBotsRefusesTheConfig(t *testing.T) {
 		}
 	}
 	// "bots" itself and other unknown top-level fields are as before.
-	cfg, err := Parse([]byte(`{"mcpServers": {"a": {"command": "x"}}, "bots": {"alpha": {"servers": ["a"]}}, "hub": {}}`), env(nil))
+	cfg, err := Parse([]byte(`{"mcpServers": {"a": {"command": "x"}, "b": {"command": "x"}}, "bots": {"alpha": {"servers": ["a"]}}, "hub": {}}`), env(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Access.Restricted("alpha") {
+	if cfg.Access.Allows("alpha", "b") {
 		t.Error("bots: alpha is not restricted")
 	}
 	if !slices.Contains(cfg.Warnings, `top-level field "hub" is ignored`) {
@@ -117,7 +117,7 @@ func TestMisspeltBotsNextToBots(t *testing.T) {
 	if cfg.Servers["b"].Error == "" || cfg.Servers["a"].Error != "" {
 		t.Errorf("errors: a %q, b %q; only b is out of service", cfg.Servers["a"].Error, cfg.Servers["b"].Error)
 	}
-	if !cfg.Access.Restricted("alpha") || cfg.Access.Allows("alpha", "b") {
+	if cfg.Access.Allows("alpha", "b") {
 		t.Error("bots does not apply next to a misspelt server field")
 	}
 }
