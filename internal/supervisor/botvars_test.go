@@ -532,3 +532,30 @@ func TestBotVarsStopsBeingATemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// After the end of the supervisor the first call of a bot makes no instance:
+// nothing would stop it any more.
+func TestBotVarsNoInstanceAfterTheEnd(t *testing.T) {
+	e := newVarsEnv(t, varsCfg)
+	e.withTokens()
+	e.once.Do(func() {
+		e.stop()
+		select {
+		case <-e.done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("Run did not return after cancel")
+		}
+	})
+	if err := e.call("hiwy", "vikunja"); !errors.Is(err, ErrStopped) {
+		t.Errorf("first call after the end = %v, want ErrStopped", err)
+	}
+	e.sv.instMu.Lock()
+	n := len(e.sv.insts)
+	e.sv.instMu.Unlock()
+	if n != 0 {
+		t.Errorf("%d instances after the end, want none", n)
+	}
+	if c := e.connections(); len(c) != 0 {
+		t.Errorf("%d connections after the end, want none", len(c))
+	}
+}

@@ -13,6 +13,16 @@ params:
   - {name: code,    type: string, pattern: '^[A-HJ-NP-Z2-9]{6}$', required: true}
   - {name: bot,     type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', required: true}
   - {name: arguments, type: string, max_len: 8192, default: "", description: "Arguments of a single call, shown to the approver; display only"}
+  - {name: request, type: string, pattern: '^[A-Za-z0-9-]{0,64}$', default: "", description: "First characters of the request ID in MCPortal; display only"}
+display:
+  title: "Unlock ${server}"
+  requested_by: bot
+  highlight:
+    - {param: tool,    label: "Tool"}
+    - {param: tools,   label: "Tools"}
+    - {param: minutes, label: "Access", values: {"0": "one call"}, suffix: " min"}
+    - {param: code,    label: "Code"}
+  details: [request]
 parts:
   - id: confirm
     title: "Confirm unlock"
